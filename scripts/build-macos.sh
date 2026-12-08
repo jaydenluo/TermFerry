@@ -58,7 +58,7 @@ cp -R "$STAGE/arm64.app/Contents/Resources/." "$STAGE/universal.app/Contents/Res
 echo "==> ad-hoc 签名（绑定 Info.plist，避免 Gatekeeper 报错）"
 codesign --force --deep --sign - "$STAGE/universal.app"
 codesign --verify --deep --strict --verbose=2 "$STAGE/universal.app"
-lipo -verify_arch arm64 x86_64 "$STAGE/universal.app/Contents/MacOS/$APP_NAME"
+lipo "$STAGE/universal.app/Contents/MacOS/$APP_NAME" -verify_arch arm64 x86_64
 
 echo "==> 复制到 dist"
 mkdir -p "$OUT"
