@@ -1,0 +1,608 @@
+import { diagnostic, t } from '../i18n';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { pickLocalFile, pickLocalFolder, pickSavePath, Workspace } from '../api';
+import { ClipboardSetText } from '../../wailsjs/runtime/runtime';
+import { fileTreeMenuItems } from './FileTreeMenu';
+import { useContextMenu } from '../components/ContextMenu';
+import ActionMenu from '../components/ActionMenu';
+import type { MenuAction } from './FileTreeMenu';
+import type { RemoteEntry } from '../types';
+
+interface Props {
+  workspaceId: string;
+  serverId: string;
+  homeDir: string;
+  onOpenFile(path: string, name: string): void;
+  onNotify(kind: 'success' | 'error', msg: string): void;
+  hasTerminal: boolean;
+  onTerminalDirectory(dir: string, create: boolean): void;
+  onPathChange(path: string, newPath?: string): void;
+}
+
+interface TreeNode {
+  path: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+  modTime: string;
+  isLink: boolean;
+}
+
+type FilePrompt = {
+  action: 'createFile' | 'createFolder' | 'rename' | 'chmod' | 'delete';
+  target: string;
+  directory: string;
+  title: string;
+  value: string;
+};
+
+function parentDirectory(path: string): string {
+  return path.slice(0, path.lastIndexOf('/')) || '/';
+}
+
+function savedDirectory(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function saveDirectory(key: string, path: string) {
+  try {
+    localStorage.setItem(key, path);
+  } catch {
+    // 本地存储不可用时仍可浏览目录。
+  }
+}
+
+const favoritesChanged = 'termferry:directory-favorites';
+
+function readFavorites(key: string): string[] {
+  try {
+    const paths: unknown = JSON.parse(savedDirectory(key) ?? '[]');
+    return Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 文件大小友好显示。 */
+function fmtSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
+}
+
+/**
+ * 展开/收起三角。
+ *
+ * 用 SVG 而不是文本字符 ▸：字符三角在 9px 下几乎看不清，
+ * 换个尺寸就得靠字体渲染，跨平台还会有形状差异。
+ */
+function Caret({ open }: { open: boolean }) {
+  return (
+    <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
+      <path
+        d={open ? 'M2 4.2 L9 4.2 L5.5 8.2 Z' : 'M3.4 1.6 L3.4 9.4 L8.8 5.5 Z'}
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
+/** 文件夹图标（暖黄色实心）。 */
+function FolderIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 15 15" aria-hidden="true">
+      <path
+        d="M1 4.2a1.2 1.2 0 0 1 1.2-1.2h3.1c.35 0 .68.15.9.42l.7.83h6.9A1.2 1.2 0 0 1 14 5.45v6.1a1.2 1.2 0 0 1-1.2 1.2H2.2A1.2 1.2 0 0 1 1 11.55Z"
+        fill="var(--folder-dark)"
+      />
+      <path
+        d="M1 6.35h13v5.2a1.2 1.2 0 0 1-1.2 1.2H2.2A1.2 1.2 0 0 1 1 11.55Z"
+        fill="var(--folder)"
+      />
+    </svg>
+  );
+}
+
+/** 文件图标（灰色）。 */
+function FileIcon() {
+  return (
+    <svg width="13" height="15" viewBox="0 0 13 15" aria-hidden="true">
+      <path
+        d="M1.5 1.2a1 1 0 0 1 1-1h5.1c.27 0 .53.11.72.3l2.98 2.98c.19.19.3.45.3.72v9.5a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1Z"
+        fill="var(--file)"
+      />
+      <path d="M7.4 .4 L11.4 4.4 H7.4Z" fill="#ffffff" opacity="0.55" />
+    </svg>
+  );
+}
+
+/**
+ * 远程文件树。
+ *
+ * 逐级加载：启动时只读树根这一层；点开某个目录时才去读它的下一层，
+ * 读到的子节点缓存下来，再次展开不需要重新请求服务器。
+ * 这样根目录有几百个条目也只发一次请求，不会出现整棵树反复加载。
+ */
+export default function FileTree({
+  workspaceId,
+  serverId,
+  homeDir,
+  onOpenFile,
+  onNotify,
+  hasTerminal,
+  onTerminalDirectory,
+  onPathChange,
+}: Props) {
+  const directoryKey = 'termferry.file-tree-directory.' + serverId;
+  const favoritesKey = 'termferry.file-tree-favorites.' + serverId;
+  const home = homeDir || '/';
+  const [initialPath] = useState(() => savedDirectory(directoryKey) || home);
+  // 树根路径（可手动输入跳转到别处）
+  const [rootPath, setRootPath] = useState(initialPath);
+  const [pathInput, setPathInput] = useState(rootPath);
+  // 目录路径 → 子节点（已加载层级的缓存）
+  const [children, setChildren] = useState<Record<string, TreeNode[]>>({});
+  // 已展开的目录
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  // 正在加载的目录
+  const [loading, setLoading] = useState<Set<string>>(new Set());
+  const [filter, setFilter] = useState('');
+  const [favorites, setFavorites] = useState(() => readFavorites(favoritesKey));
+  const currentFavorite = favorites.includes(rootPath);
+  const openContextMenu = useContextMenu();
+
+  const [copied, setCopied] = useState<TreeNode>();
+  const [prompt, setPrompt] = useState<FilePrompt>();
+  const [promptError, setPromptError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const promptRef = useRef<HTMLDialogElement>(null);
+  const notifyRef = useRef(onNotify);
+  notifyRef.current = onNotify;
+  const rootNodes = children[rootPath] ?? [];
+  const navigationRequest = useRef(0);
+  const hasNavigated = useRef(false);
+  const [loadingInitialPath, setLoadingInitialPath] = useState(true);
+
+  useEffect(() => {
+    const syncFavorites = (event: Event) => {
+      const update = (event as CustomEvent<{ key: string; paths: string[] }>).detail;
+      if (update.key === favoritesKey) setFavorites(update.paths);
+    };
+    window.addEventListener(favoritesChanged, syncFavorites);
+    return () => window.removeEventListener(favoritesChanged, syncFavorites);
+  }, [favoritesKey]);
+
+  const updateFavorites = (paths: string[]) => {
+    saveDirectory(favoritesKey, JSON.stringify(paths));
+    window.dispatchEvent(new CustomEvent(favoritesChanged, { detail: { key: favoritesKey, paths } }));
+  };
+
+  useEffect(() => {
+    if (promptRef.current && !promptRef.current.open) promptRef.current.showModal();
+  }, [Boolean(prompt)]);
+
+  const loadDir = useCallback(
+    async (path: string, reportError: (message: string) => void = (message) => notifyRef.current('error', message)): Promise<TreeNode[] | null> => {
+      try {
+        const list = await Workspace.ListDir(workspaceId, path);
+        return list.map((e: RemoteEntry) => ({
+          path: e.path,
+          name: e.name,
+          isDir: e.isDir,
+          size: e.size,
+          modTime: e.modTime,
+          isLink: e.isLink,
+        }));
+      } catch (err) {
+        reportError(diagnostic(err));
+        return null;
+      }
+    },
+    [workspaceId],
+  );
+
+  // 连接时恢复上次浏览的目录，失效时回到主目录。
+  useEffect(() => {
+    let alive = true;
+    const reportError = (message: string) => {
+      if (alive && !hasNavigated.current) notifyRef.current('error', message);
+    };
+    void (async () => {
+      await Promise.resolve();
+      if (!alive) return;
+      let path = initialPath;
+      let entries = await loadDir(path, path === home ? reportError : () => {});
+      if (!alive || hasNavigated.current) return;
+      if (!entries && path !== home) {
+        path = home;
+        entries = await loadDir(path, reportError);
+        if (!alive || hasNavigated.current) return;
+        setRootPath(path);
+        setPathInput((input) => input === initialPath ? path : input);
+      }
+      const loaded = entries;
+      if (loaded) setChildren((cur) => ({ ...cur, [path]: loaded }));
+      setLoadingInitialPath(false);
+    })();
+    return () => {
+      alive = false;
+      navigationRequest.current++;
+    };
+  }, [initialPath, home, loadDir]);
+
+  const navigateDirectory = async (path: string) => {
+    const request = ++navigationRequest.current;
+    const entries = await loadDir(path, (message) => {
+      if (request === navigationRequest.current) notifyRef.current('error', message);
+    });
+    if (!entries || request !== navigationRequest.current) return;
+    hasNavigated.current = true;
+    setLoadingInitialPath(false);
+    setChildren((cur) => ({ ...cur, [path]: entries }));
+    setRootPath(path);
+    setPathInput(path);
+    setExpanded(new Set());
+    saveDirectory(directoryKey, path);
+  };
+
+  // 展开 / 收起目录
+  const toggle = async (node: TreeNode) => {
+    if (!node.isDir) return;
+
+    if (expanded.has(node.path)) {
+      setExpanded((cur) => {
+        const next = new Set(cur);
+        next.delete(node.path);
+        return next;
+      });
+      return;
+    }
+
+    setLoading((cur) => new Set(cur).add(node.path));
+    if (!children[node.path]) {
+      // 只有第一次展开才请求服务器，之后用缓存
+      const loaded = await loadDir(node.path);
+      if (loaded) setChildren((cur) => ({ ...cur, [node.path]: loaded }));
+    }
+    setExpanded((cur) => new Set(cur).add(node.path));
+    setLoading((cur) => {
+      const next = new Set(cur);
+      next.delete(node.path);
+      return next;
+    });
+  };
+
+  // 点目录 → 展开它（逐级加载子目录）；点文件 → 打开
+  const activate = (node: TreeNode) => {
+    if (node.isDir) {
+      void toggle(node);
+    } else {
+      onOpenFile(node.path, node.name);
+    }
+  };
+
+  const refresh = async (directory: string) => {
+    const entries = await loadDir(directory);
+    if (entries) setChildren((cur) => ({ ...cur, [directory]: entries }));
+  };
+
+  const run = async (operation: () => Promise<void>, showError = (message: string) => onNotify('error', message)) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await operation();
+    } catch (err) {
+      showError(diagnostic(err));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const upload = (directory: string, folder: boolean) => run(async () => {
+    const localPath = await (folder ? pickLocalFolder() : pickLocalFile());
+    if (!localPath) return;
+    if (folder) await Workspace.FileAction(workspaceId, 'uploadFolder', directory, localPath);
+    else await Workspace.Upload(workspaceId, localPath, directory);
+    await refresh(directory);
+    onNotify('success', t("上传完成"));
+  });
+
+  const submit = (operation: FilePrompt) => run(async () => {
+    setPromptError('');
+    await Workspace.FileAction(workspaceId, operation.action, operation.target, operation.value);
+    setPrompt(undefined);
+    if (operation.action === 'rename' || operation.action === 'delete') {
+      const newPath = operation.action === 'rename'
+        ? operation.directory.replace(/\/$/, '') + '/' + operation.value
+        : undefined;
+      onPathChange(operation.target, newPath);
+      const matches = (p: string) => p === operation.target || p.startsWith(operation.target + '/');
+      const savedFavorites = readFavorites(favoritesKey);
+      if (savedFavorites.some(matches)) {
+        updateFavorites([...new Set(savedFavorites.flatMap((path) =>
+          matches(path) ? (newPath ? [newPath + path.slice(operation.target.length)] : []) : [path],
+        ))]);
+      }
+      setChildren((cur) => Object.fromEntries(Object.entries(cur).filter(([p]) => !matches(p))));
+      setExpanded((cur) => new Set([...cur].filter((p) => !matches(p))));
+      setCopied((cur) => cur && matches(cur.path)
+        ? newPath ? { ...cur, path: newPath + cur.path.slice(operation.target.length) } : undefined
+        : cur);
+      const remembered = savedDirectory(directoryKey);
+      if (remembered && matches(remembered)) {
+        saveDirectory(directoryKey, newPath ? newPath + remembered.slice(operation.target.length) : operation.directory);
+      }
+    }
+    await refresh(operation.directory);
+    if (operation.action === 'createFile' || operation.action === 'createFolder') {
+      setExpanded((cur) => new Set(cur).add(operation.directory));
+    }
+    onNotify('success', t("{0}完成", operation.title));
+  }, setPromptError);
+
+  const handleMenu = (action: MenuAction, entry?: TreeNode) => {
+    setPromptError('');
+    const directory = entry ? (entry.isDir ? entry.path : parentDirectory(entry.path)) : rootPath;
+    switch (action) {
+      case 'refresh':
+        void run(async () => {
+          await refresh(directory);
+          if (entry?.isDir) setExpanded((cur) => new Set(cur).add(directory));
+        });
+        break;
+      case 'createFile':
+      case 'createFolder':
+        setPrompt({ action, target: directory, directory, title: action === 'createFile' ? t("新建文件") : t("新建文件夹"), value: '' });
+        break;
+      case 'rename':
+      case 'chmod':
+      case 'delete':
+        if (entry) {
+          setPrompt({
+            action,
+            target: entry.path,
+            directory: parentDirectory(entry.path),
+            title: { rename: t("重命名"), chmod: t("修改权限"), delete: t("删除") }[action],
+            value: action === 'rename' ? entry.name : '',
+          });
+        }
+        break;
+      case 'copy':
+        if (entry) {
+          setCopied(entry);
+          onNotify('success', t("已复制 ") + entry.name);
+        }
+        break;
+      case 'paste':
+        if (copied) void run(async () => {
+          await Workspace.FileAction(workspaceId, 'copy', copied.path, directory);
+          await refresh(directory);
+          if (entry?.isDir) setExpanded((cur) => new Set(cur).add(directory));
+          onNotify('success', t("已粘贴到 ") + directory);
+        });
+        break;
+      case 'copyName':
+      case 'copyPath':
+        void run(async () => {
+          const value = action === 'copyName' ? entry?.name : entry?.path ?? rootPath;
+          if (!value) return;
+          if (await ClipboardSetText(value) === false) throw new Error(t("无法写入系统剪贴板"));
+          onNotify('success', t("已复制到系统剪贴板"));
+        });
+        break;
+      case 'uploadFile':
+      case 'uploadFolder':
+        void upload(directory, action === 'uploadFolder');
+        break;
+      case 'download':
+        if (entry) void run(async () => {
+          const localPath = await pickSavePath(entry.name);
+          if (!localPath) return;
+          if (entry.isDir && !entry.isLink) await Workspace.FileAction(workspaceId, 'downloadFolder', entry.path, localPath);
+          else if (entry.isDir) throw new Error(t("请打开链接指向的目录后下载"));
+          else await Workspace.Download(workspaceId, entry.path, localPath);
+          onNotify('success', t("已下载到 ") + localPath);
+        });
+        break;
+      case 'cd':
+      case 'newTerminal':
+        onTerminalDirectory(directory, action === 'newTerminal');
+        break;
+      case 'enterDirectory':
+        void navigateDirectory(directory);
+        break;
+    }
+  };
+
+  const keyword = filter.trim().toLowerCase();
+
+  const showFileMenu = (event: React.MouseEvent, node?: TreeNode) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (busy) return;
+    openContextMenu(event, t("远程文件操作"), fileTreeMenuItems({
+      entry: Boolean(node),
+      directory: node?.isDir ?? true,
+      canPaste: Boolean(copied),
+      hasTerminal,
+    }, (action) => handleMenu(action, node)));
+  };
+
+  const renderNode = (node: TreeNode, depth: number): React.ReactNode => {
+    const isOpen = expanded.has(node.path);
+    const isLoading = loading.has(node.path);
+    const kids = children[node.path] ?? [];
+    const visibleKids = keyword ? kids.filter((k) => k.name.toLowerCase().includes(keyword)) : kids;
+
+    return (
+      <React.Fragment key={node.path}>
+        <div
+          className="tree-row"
+          style={{ paddingLeft: 8 + depth * 14 }}
+          onClick={() => activate(node)}
+          onContextMenu={(event) => showFileMenu(event, node)}
+          title={`${node.path}${node.isDir ? '' : `　${fmtSize(node.size)}　${node.modTime}`}`}
+        >
+          <span
+            className={`tree-caret ${node.isDir ? '' : 'hidden'}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              void toggle(node);
+            }}
+          >
+            {isLoading ? <span className="tree-spinner" /> : <Caret open={isOpen} />}
+          </span>
+          <span className={`tree-icon ${node.isDir ? 'dir' : 'file'}`}>
+            {node.isDir ? <FolderIcon /> : <FileIcon />}
+          </span>
+          <span className="tree-name">{node.name}</span>
+          {!node.isDir && <span className="tree-size">{fmtSize(node.size)}</span>}
+        </div>
+
+        {isOpen && visibleKids.length > 0 && (
+          <div className="tree-children">{visibleKids.map((k) => renderNode(k, depth + 1))}</div>
+        )}
+        {isOpen && isLoading && visibleKids.length === 0 && (
+          <div className="tree-row tree-row-hint" style={{ paddingLeft: 34 + depth * 14 }}>
+            {t("加载中…")}
+          </div>
+        )}
+      </React.Fragment>
+    );
+  };
+
+  const visibleRoot = keyword
+    ? rootNodes.filter((n) => n.name.toLowerCase().includes(keyword))
+    : rootNodes;
+
+  return (
+    <div className="file-tree">
+      <div className="tree-toolbar">
+        <input
+          className="input input-sm"
+          placeholder={t("过滤当前层")}
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+        <button
+          className="btn btn-ghost btn-sm"
+          title={t("回到根目录")}
+          onClick={() => void navigateDirectory('/')}
+          disabled={rootPath === '/'}
+        >
+          /
+        </button>
+        <button
+          className="btn btn-ghost btn-sm"
+          title={t("回到主目录")}
+          onClick={() => void navigateDirectory(home)}
+          disabled={rootPath === home}
+        >
+          ⌂
+        </button>
+        <button type="button" className="btn btn-ghost btn-sm tree-icon-button" title={t("刷新当前目录")}
+          aria-label={t("刷新当前目录")} disabled={busy || loadingInitialPath} onClick={() => handleMenu('refresh')}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M20 4v5h-5M19.6 9A8 8 0 1 0 20 14" />
+          </svg>
+        </button>
+        <div className="tree-favorites">
+          <button type="button" className="btn btn-ghost btn-sm tree-icon-button"
+            aria-label={t("收藏当前目录")} aria-pressed={currentFavorite} title={currentFavorite ? t("取消收藏当前目录") : t("收藏当前目录")}
+            disabled={loadingInitialPath} onClick={() => updateFavorites(currentFavorite
+              ? favorites.filter((path) => path !== rootPath)
+              : [...favorites, rootPath])}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill={currentFavorite ? 'currentColor' : 'none'}
+              stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 21S3 15.5 3 9.4C3 4.9 8.6 3 12 7c3.4-4 9-2.1 9 2.4C21 15.5 12 21 12 21Z" />
+            </svg>
+          </button>
+          <ActionMenu label={t("收藏目录")} icon={
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" />
+            </svg>
+          }>
+            {favorites.length === 0 && <div className="tree-favorites-empty">{t("暂无收藏目录")}</div>}
+            {favorites.map((path) => (
+              <button type="button" key={path} title={path} onClick={() => void navigateDirectory(path)}>{path}</button>
+            ))}
+          </ActionMenu>
+        </div>
+      </div>
+
+      <div className="tree-path">
+        <input
+          className="tree-path-input"
+          value={pathInput}
+          spellCheck={false}
+          onChange={(e) => setPathInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              const p = e.currentTarget.value.trim();
+              if (p) {
+                void navigateDirectory(p);
+              }
+            }
+          }}
+          title={t("输入路径后回车可跳转到该目录")}
+        />
+      </div>
+
+      <div className="tree-scroll" onContextMenu={(event) => showFileMenu(event)}>
+        {loadingInitialPath && rootNodes.length === 0 && <div className="tree-hint">{t("加载中…")}</div>}
+        {!loadingInitialPath && visibleRoot.length === 0 && (
+          <div className="tree-hint">{keyword ? t("没有匹配的文件") : t("（空目录）")}</div>
+        )}
+        {visibleRoot.map((n) => renderNode(n, 0))}
+      </div>
+
+      {prompt && (
+        <dialog ref={promptRef} className="file-action-dialog" aria-label={prompt.title} onCancel={(event) => {
+          event.preventDefault();
+          if (!busy) setPrompt(undefined);
+        }}>
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            void submit(prompt);
+          }}>
+            <div className="modal-head modal-title">{prompt.title}</div>
+            <div className="modal-body">
+              <div className="file-action-path" title={prompt.target}>{prompt.target}</div>
+              {prompt.action === 'delete' ? (
+                <p>{t("确定删除此项及其包含的内容？")}</p>
+              ) : (
+                <label className="field">
+                  <span className="field-label">{prompt.action === 'chmod' ? t("八进制权限") : t("名称")}</span>
+                  <input
+                    className="input"
+                    autoFocus
+                    required
+                    disabled={busy}
+                    value={prompt.value}
+                    placeholder={prompt.action === 'chmod' ? t("例如 755 或 0644") : undefined}
+                    onChange={(event) => setPrompt({ ...prompt, value: event.target.value })}
+                  />
+                </label>
+              )}
+              {promptError && <p className="alert alert-error" role="alert">{promptError}</p>}
+              <div className="modal-footer">
+                <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setPrompt(undefined)}>{t("取消")}</button>
+                <button type="submit" className={'btn ' + (prompt.action === 'delete' ? 'btn-danger-ghost' : 'btn-primary')} disabled={busy}>
+                  {busy ? t("处理中…") : prompt.action === 'delete' ? t("删除") : t("确定")}
+                </button>
+              </div>
+            </div>
+          </form>
+        </dialog>
+      )}
+    </div>
+  );
+}

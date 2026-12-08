@@ -1,0 +1,408 @@
+import { diagnostic, t } from '../i18n';
+import Dropdown from './Dropdown';
+import React, { useEffect, useRef, useState } from 'react';
+import AppAPI from '../api';
+import ExpiryDateField, { normalizeExpiryDate } from './ExpiryDateField';
+import type { ConnectionSettings, Key, ServerInput, ServerWithKeys } from '../types';
+import { ConnectionChallenge, useConnectionChallenge } from './ConnectionChallenge';
+import { ToastProvider } from './Toast';
+
+interface Props {
+  mode: 'add' | 'edit';
+  server: ServerWithKeys | null;
+  servers: ServerWithKeys[];
+  groups: string[];
+  initialGroup: string;
+  keys: Key[];
+  vaultOk: boolean;
+  details?: React.ReactNode;
+  openDetails?: boolean;
+  onClose(): void;
+  onSaved(): void;
+}
+
+const pages = [
+  ['basic', '基本信息'],
+  ['details', '用户密钥'],
+  ['connection', '连接设置'],
+  ['startup', '初始化'],
+  ['jumps', '跳板机'],
+  ['proxy', '代理设置'],
+] as const;
+
+const methods = [
+  ['password', '密码'],
+  ['key', '密钥'],
+  ['credential', '登录凭证'],
+  ['interactive', '交互认证'],
+  ['ask', '每次询问'],
+] as const;
+
+const emptyConnection: ConnectionSettings = {
+  authMode: 'password', keyId: '', credentialServerId: '',
+  timeoutMs: 0, defaultPath: '', startupScript: '', jumpIds: [],
+  proxyDisabled: false, proxyUrl: '',
+};
+
+type Page = typeof pages[number][0];
+
+export default function ServerDialog({ mode, server, servers, groups, initialGroup, keys, vaultOk, details, openDetails, onClose, onSaved }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [page, setPage] = useState<Page>(openDetails && details ? 'details' : 'basic');
+  const [alias, setAlias] = useState(server?.alias ?? '');
+  const [host, setHost] = useState(server?.host ?? '');
+  const [port, setPort] = useState(String(server?.port ?? 22));
+  const [user, setUser] = useState(server?.user ?? 'root');
+  const [group, setGroup] = useState(server?.group ?? initialGroup);
+  const [note, setNote] = useState(server?.note ?? '');
+  const [expiryDate, setExpiryDate] = useState(server?.expiryDate ?? '');
+  const [connection, setConnection] = useState<ConnectionSettings>(() => ({
+    ...emptyConnection, authMode: server ? '' : 'password', ...server?.connection,
+    heartbeatMs: server?.connection?.heartbeatMs ?? undefined,
+    jumpIds: server?.connection?.jumpIds ?? [],
+  }));
+  const [password, setPassword] = useState('');
+  const [passwordEdited, setPasswordEdited] = useState(false);
+  const [hasPassword, setHasPassword] = useState(false);
+  const [remember, setRemember] = useState(false);
+  const [reveal, setReveal] = useState(false);
+  const [operation, setOperation] = useState<'save' | 'test'>();
+  const [pickingKey, setPickingKey] = useState(false);
+  const [showKeyPaste, setShowKeyPaste] = useState(false);
+  const [privateKeyText, setPrivateKeyText] = useState('');
+  const busy = !!operation || pickingKey;
+  const [error, setError] = useState('');
+  const [tested, setTested] = useState(false);
+  const auth = useConnectionChallenge();
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  useEffect(() => {
+    if (!server || !vaultOk) return;
+    let active = true;
+    void AppAPI.HasPassword(server.id).then((stored) => {
+      if (active) setHasPassword(stored);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [server?.id, vaultOk]);
+
+  useEffect(() => setTested(false), [alias, host, port, user, connection, passwordEdited, password, privateKeyText]);
+
+  const change = (patch: Partial<ConnectionSettings>) => setConnection((current) => ({ ...current, ...patch }));
+  const candidates = servers.filter((candidate) => candidate.id !== server?.id);
+  const localKeys = keys.filter((key) => key.privateKeyPath);
+  const passwordMode = connection.authMode === 'password' || connection.authMode === '';
+  const legacy = server && !server.connection?.authMode;
+  const fail = (message: string, target: Page) => { setError(message); setPage(target); };
+
+  const chooseKey = (keyId: string, privateKeyPath = '') => {
+    setPrivateKeyText('');
+    setShowKeyPaste(false);
+    change({ keyId, privateKeyPath });
+  };
+
+  const pickKey = async () => {
+    setPickingKey(true);
+    setError('');
+    try {
+      const path = await AppAPI.PickLocalPrivateKey();
+      if (path) chooseKey('', path);
+    } catch (error) {
+      setError(diagnostic(error));
+    } finally {
+      setPickingKey(false);
+    }
+  };
+
+  const revealPassword = async () => {
+    if (reveal || passwordEdited || password || !hasPassword || !server) {
+      setReveal(!reveal);
+      return;
+    }
+    try {
+      setPassword(await AppAPI.RevealPassword(server.id));
+      setReveal(true);
+    } catch (error) {
+      setError(diagnostic(error));
+    }
+  };
+
+  const run = async (action: 'save' | 'test') => {
+    setError('');
+    setTested(false);
+    const numberPort = Number(port);
+    if (!alias.trim() || !host.trim() || !user.trim() || !Number.isInteger(numberPort) || numberPort < 1 || numberPort > 65535) {
+      return fail(t("请填写名称、地址、登录用户和有效端口（1–65535）"), 'basic');
+    }
+    const renewalDate = normalizeExpiryDate(expiryDate);
+    if (action === 'save' && renewalDate === undefined) {
+      return fail(t("请输入有效的到期日期，例如 20271208 或 2027-12-08"), 'basic');
+    }
+    const pastedKey = connection.authMode === 'key' ? privateKeyText.trim() : '';
+    if (connection.authMode === 'key' && !pastedKey && !connection.privateKeyPath && !localKeys.some((key) => key.id === connection.keyId)) {
+      return fail(t("请选择已登记的密钥、本地私钥文件，或粘贴私钥"), 'basic');
+    }
+    if (connection.authMode === 'credential' && !candidates.some((item) => item.id === connection.credentialServerId)) {
+      return fail(t("请选择另一台服务器的登录凭证"), 'basic');
+    }
+    if ([connection.timeoutMs, connection.heartbeatMs ?? 0].some((value) => !Number.isSafeInteger(value) || value < 0 || value > 2147483647)) {
+      return fail(t("超时和心跳间隔必须在 0 到 2147483647 毫秒之间"), 'connection');
+    }
+    if (connection.proxyUrl.trim() && !/^(http|socks5?):\/\//.test(connection.proxyUrl.trim())) {
+      return fail(t("请输入 HTTP 或 SOCKS5 代理地址"), 'proxy');
+    }
+    if (connection.jumpIds.some((id) => !candidates.some((candidate) => candidate.id === id))) {
+      return fail(t("请选择链路中的每一台跳板机"), 'jumps');
+    }
+    const input: ServerInput = {
+      id: server?.id ?? '', alias: alias.trim(), host: host.trim(), user: user.trim(),
+      port: numberPort, group: group.trim(), note, connection, expiryDate: renewalDate,
+      privateKeyText: pastedKey || undefined,
+      password: passwordMode && (passwordEdited || action === 'test') ? password : '',
+      passwordEdited: passwordMode && passwordEdited,
+      rememberPassword: passwordMode && remember && vaultOk,
+    };
+
+    setOperation(action);
+    let flow: string | undefined;
+    try {
+      if (action === 'test') {
+        flow = auth.begin();
+        await AppAPI.TestServerConnection(input, flow);
+        setTested(true);
+      } else {
+        if (server) {
+          await AppAPI.UpdateServer(input);
+        } else {
+          await AppAPI.AddServer(input);
+        }
+        onSaved();
+      }
+    } catch (error) {
+      setError(diagnostic(error));
+    } finally {
+      if (flow) auth.stop(flow);
+      setOperation(undefined);
+    }
+  };
+
+  const setJump = (index: number, id: string) => change({ jumpIds: connection.jumpIds.map((value, i) => i === index ? id : value) });
+  const moveJump = (index: number, step: number) => {
+    const jumpIds = [...connection.jumpIds];
+    [jumpIds[index], jumpIds[index + step]] = [jumpIds[index + step], jumpIds[index]];
+    change({ jumpIds });
+  };
+
+  return (
+    <dialog ref={dialog} className="modal server-dialog" aria-labelledby="server-dialog-title"
+      onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
+      <ToastProvider>
+      <header className="modal-head">
+        <h2 className="modal-title" id="server-dialog-title">{mode === 'add' ? t("添加服务器") : (server?.alias ?? t("服务器"))}</h2>
+        <button type="button" className="server-close" aria-label={t("关闭")} onClick={onClose} disabled={busy}>×</button>
+      </header>
+      <div className="server-settings">
+        <nav className="server-settings-nav" aria-label={t("服务器设置")}>
+          {pages.filter(([id]) => id !== 'details' || details).map(([id, label]) => (
+            <button type="button" key={id} aria-current={id === page ? 'page' : undefined}
+              disabled={busy} onClick={() => setPage(id)}>
+              {t(label)}
+            </button>
+          ))}
+        </nav>
+        {page === 'details' ? (
+          <div className="server-settings-content server-users-content" aria-label={t("用户密钥")}>{details}</div>
+        ) : (
+        <div className="server-settings-content" aria-label={t(pages.find(([id]) => id === page)?.[1] ?? '')}>
+          <fieldset disabled={busy}>
+            {page === 'basic' && <>
+              <Field label={t("分组")}>
+                <Dropdown aria-label={t("分组")} suggestions={groups} value={group} onValueChange={setGroup} placeholder={t("未分组")} />
+              </Field>
+              <Field label={t("名称")}><input className="input" autoFocus={mode === 'add'} value={alias} onChange={(event) => setAlias(event.target.value)} placeholder="web-01" required /></Field>
+              <div className="server-address">
+                <Field label={t("地址")}><input className="input" value={host} onChange={(event) => setHost(event.target.value)} placeholder={t("IP 地址或域名")} required /></Field>
+                <Field label={t("端口")}><input className="input" type="number" min="1" max="65535" value={port} onChange={(event) => setPort(event.target.value)} required /></Field>
+              </div>
+              <div className="field">
+                <span className="field-label" id="server-auth-label">{t("验证方式")}</span>
+                <div className="server-auth" role="group" aria-labelledby="server-auth-label">
+                  {legacy && <button type="button" aria-pressed={!connection.authMode} onClick={() => change({ authMode: '' })}>{t("自动")}</button>}
+                  {methods.map(([method, label]) => <button type="button" key={method}
+                    aria-pressed={connection.authMode === method} onClick={() => change({ authMode: method })}>{t(label)}</button>)}
+                </div>
+              </div>
+              <Field label={t("登录用户")}><input className="input" value={user} onChange={(event) => setUser(event.target.value)} required /></Field>
+              {passwordMode && <div className="field">
+                <label className="field-label" htmlFor="server-password">{t("登录密码")}</label>
+                <div className="pw-field">
+                  <input id="server-password" className="input" type={reveal ? 'text' : 'password'} value={password}
+                    autoComplete="new-password" placeholder={hasPassword && !passwordEdited ? t("••••••••••（已保存在系统钥匙串）") : t("可选")}
+                    onChange={(event) => { setPasswordEdited(true); setPassword(event.target.value); }} />
+                  <button className="server-password-toggle" type="button" onClick={revealPassword} disabled={!password && (!hasPassword || passwordEdited)}>{reveal ? t("隐藏") : t("显示")}</button>
+                </div>
+                {mode === 'add' && <label className="checkbox-inline">
+                  <input type="checkbox" checked={remember} disabled={!vaultOk} onChange={(event) => setRemember(event.target.checked)} />
+                  {vaultOk ? t("记住密码到系统钥匙串") : t("系统钥匙串不可用")}
+                </label>}
+                {mode === 'edit' && vaultOk && hasPassword && !passwordEdited && <button type="button" className="server-clear-password"
+                  onClick={() => { setPassword(''); setPasswordEdited(true); setReveal(false); }}>{t("清除已保存密码")}</button>}
+              </div>}
+              {connection.authMode === 'key' && <div className="field">
+                <label className="field-label" htmlFor="server-login-key">{t("登录密钥")}</label>
+                <div className="server-key-source">
+                  <Dropdown id="server-login-key" className="input" value={connection.keyId}
+                    onValueChange={(value) => chooseKey(value)}>
+                    <option value="">{privateKeyText.trim() ? t("已粘贴私钥") : connection.privateKeyPath ? t("已选择本地文件") : t("选择已登记的密钥")}</option>
+                    {localKeys.map((key) => <option key={key.id} value={key.id}>{key.name}</option>)}
+                  </Dropdown>
+                  <button type="button" className="btn btn-ghost" onClick={pickKey}>{t("选择本地文件")}</button>
+                  <button type="button" className="btn btn-ghost" aria-expanded={showKeyPaste}
+                    aria-controls={showKeyPaste ? 'server-private-key-text' : undefined}
+                    onClick={() => setShowKeyPaste(!showKeyPaste)}>{t("粘贴密钥")}</button>
+                </div>
+                {showKeyPaste && <textarea id="server-private-key-text" className="input textarea" rows={4}
+                  aria-label={t("SSH 私钥内容")} placeholder={t("在此粘贴完整的 SSH 私钥")} value={privateKeyText}
+                  autoFocus spellCheck={false} autoComplete="off" autoCorrect="off" autoCapitalize="off"
+                  onChange={(event) => {
+                    setPrivateKeyText(event.target.value);
+                    if (event.target.value.trim() && (connection.keyId || connection.privateKeyPath)) {
+                      change({ keyId: '', privateKeyPath: '' });
+                    }
+                  }} />}
+                {!privateKeyText.trim() && connection.privateKeyPath && <span className="field-hint server-key-path">{connection.privateKeyPath}</span>}
+              </div>}
+              {connection.authMode === 'credential' && <Field label={t("登录凭证")} hint={t("使用所选服务器存于系统钥匙串的密码。登录用户使用上方设置。")}>
+                <Dropdown className="input" value={connection.credentialServerId} onValueChange={(value) => change({ credentialServerId: value })}>
+                  <option value="">{t("选择凭证来源")}</option>
+                  {candidates.map((item) => <option key={item.id} value={item.id}>{item.alias}</option>)}
+                </Dropdown>
+              </Field>}
+              {connection.authMode === 'interactive' && <p className="hint">{t("连接时回答 SSH 服务器发来的认证提示。")}</p>}
+              {connection.authMode === 'ask' && <p className="hint">{t("每次建立连接时输入登录密码。")}</p>}
+              <ExpiryDateField value={expiryDate} onChange={setExpiryDate} />
+              <Field label={t("主机备注")}><textarea className="input" rows={3} value={note} onChange={(event) => setNote(event.target.value)} /></Field>
+            </>}
+            {page === 'connection' && <>
+              <Field label={t("超时时间（毫秒）")}>
+                <input className="input" type="number" min="0" max="2147483647" placeholder={t("自动")} value={connection.timeoutMs || ''}
+                  onChange={(event) => change({ timeoutMs: Number(event.target.value) })} />
+              </Field>
+              <Field label={t("心跳间隔（毫秒）")} hint={t("填 0 关闭心跳。")}>
+                <input className="input" type="number" min="0" max="2147483647" placeholder="5000" value={connection.heartbeatMs ?? ''}
+                  onChange={(event) => change({ heartbeatMs: event.target.value === '' ? undefined : Number(event.target.value) })} />
+              </Field>
+            </>}
+            {page === 'startup' && <>
+              <Field label={t("默认路径")} hint={t("为远程文件和终端设置起始目录。")}>
+                <input className="input" value={connection.defaultPath} placeholder="~" spellCheck={false}
+                  onChange={(event) => change({ defaultPath: event.target.value })} />
+              </Field>
+              <Field label={t("初始执行")} hint={t("每个新终端打开时在远程主机执行。")}>
+                <textarea className="input server-startup-script" rows={9} value={connection.startupScript} placeholder="#!/bin/bash"
+                  spellCheck={false} onChange={(event) => change({ startupScript: event.target.value })} />
+              </Field>
+            </>}
+            {page === 'jumps' && <>
+              <div className="server-settings-notice">{t("从列表顶部开始逐跳转发，最后连接目标主机。")}</div>
+              <ol className="server-jumps">
+                {connection.jumpIds.map((id, index) => (
+                  <li key={index}>
+                    <span className="server-jump-number" aria-hidden="true">{index + 1}</span>
+                    <Dropdown className="input" aria-label={t("第 {0} 跳", index + 1)} value={id} onValueChange={(value) => setJump(index, value)}>
+                      <option value="">{t("选择服务器")}</option>
+                      {id && !candidates.some((item) => item.id === id) && <option value={id}>{t("服务器已删除")}</option>}
+                      {candidates.filter((item) => item.id === id || !connection.jumpIds.includes(item.id))
+                        .map((item) => <option key={item.id} value={item.id}>{item.alias} · {item.host}</option>)}
+                    </Dropdown>
+                    <button type="button" className="btn btn-ghost" aria-label={t("上移第 {0} 跳", index + 1)} disabled={index === 0} onClick={() => moveJump(index, -1)}>↑</button>
+                    <button type="button" className="btn btn-ghost" aria-label={t("下移第 {0} 跳", index + 1)} disabled={index === connection.jumpIds.length - 1} onClick={() => moveJump(index, 1)}>↓</button>
+                    <button type="button" className="btn btn-ghost" aria-label={t("移除第 {0} 跳", index + 1)}
+                      onClick={() => change({ jumpIds: connection.jumpIds.filter((_, i) => index !== i) })}>×</button>
+                  </li>
+                ))}
+              </ol>
+              <button type="button" className="btn btn-ghost server-add-hop" disabled={candidates.length === connection.jumpIds.length || connection.jumpIds.includes('')}
+                onClick={() => change({ jumpIds: [...connection.jumpIds, ''] })}>{t("＋ 添加跳板机")}</button>
+              {candidates.length === 0 && <p className="hint">{t("先添加一台可用作跳板机的服务器。")}</p>}
+            </>}
+            {page === 'proxy' && <>
+              <div className="server-settings-notice">{t("代理先接入，再按顺序连接跳板机。支持 HTTP CONNECT 和 SOCKS5。")}</div>
+              <label className="server-proxy-switch">
+                <input type="checkbox" role="switch" checked={connection.proxyDisabled}
+                  onChange={(event) => change({ proxyDisabled: event.target.checked })} />
+                {t("禁用代理")}
+              </label>
+              <Field label={t("代理地址")} hint={t("例如 socks5://127.0.0.1:10808 或 http://127.0.0.1:10809")}>
+                <input className="input" value={connection.proxyUrl} placeholder={t("未设置")} spellCheck={false} disabled={connection.proxyDisabled}
+                  onChange={(event) => change({ proxyUrl: event.target.value })} />
+              </Field>
+            </>}
+          </fieldset>
+          {auth.challenge && <ConnectionChallenge key={auth.challenge.id} challenge={auth.challenge} answer={auth.answer} />}
+        </div>
+        )}
+      </div>
+      {page !== 'details' && (
+      <footer className="modal-footer server-dialog-footer">
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => run('test')}>
+          {operation === 'test' ? t("测试中…") : t("测试连接")}
+        </button>
+        <div className={error ? 'server-test-error' : 'server-test-success'} role={error ? 'alert' : 'status'}>
+          {error || (tested ? t("SSH 连接成功") : '')}
+        </div>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => run('save')}>
+          {operation === 'save' ? t("保存中…") : t("保存")}
+        </button>
+      </footer>
+      )}
+      </ToastProvider>
+    </dialog>
+  );
+}
+
+export function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <label className="field">
+      <span className="field-label">{label}</span>
+      {children}
+      {hint && <span className="field-hint">{hint}</span>}
+    </label>
+  );
+}
+
+export function Modal({
+  title,
+  children,
+  onClose,
+  width,
+}: {
+  title: string;
+  children: React.ReactNode;
+  onClose(): void;
+  width?: number;
+}) {
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" style={width ? { width } : undefined} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <div className="modal-title">{title}</div>
+        </div>
+        <div className="modal-body">{children}</div>
+      </div>
+    </div>
+  );
+}

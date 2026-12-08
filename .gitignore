@@ -1,0 +1,24 @@
+# 构建产物
+build/bin/
+build/stage/
+build/windows/installer/tmp/
+dist/
+frontend/dist/
+frontend/node_modules/
+frontend/package.json.md5
+wailsjs/
+
+# 本地数据
+.DS_Store
+.workbuddy/
+screenshots/
+.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+keys/
+
+# 含本地凭据的辅助脚本
+/install_codex.sh

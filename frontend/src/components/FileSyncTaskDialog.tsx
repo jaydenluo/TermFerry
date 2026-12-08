@@ -1,0 +1,195 @@
+import { diagnostic, t } from '../i18n';
+import Dropdown from './Dropdown';
+import React, { useEffect, useRef, useState } from 'react';
+import * as api from '../../wailsjs/go/main/App';
+import { filesync } from '../../wailsjs/go/models';
+import { pickLocalFolder } from '../api';
+import type { ServerWithKeys } from '../types';
+
+export type SyncTask = Omit<filesync.Task, 'convertValues'>;
+export const newTask = (): SyncTask => ({
+  id: '', name: '', left: { serverId: '', path: '' }, right: { serverId: '', path: '' },
+  direction: 'right', policy: 'update', transport: 'sftp', syncEmptyDirectories: false, include: '', exclude: '', lastRun: '', lastResult: '',
+});
+
+export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: {
+  task: SyncTask;
+  servers: ServerWithKeys[];
+  onClose(): void;
+  onSaved(task: filesync.Task): void;
+}) {
+  const [draft, setDraft] = useState(task);
+  const [pending, setPending] = useState('');
+  const [error, setError] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  const busy = useRef(false);
+  const canSave = draft.left.path.trim() && draft.right.path.trim();
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  async function perform(label: string, run: () => Promise<void>) {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(label);
+    setError('');
+    try {
+      await run();
+    } catch (failure) {
+      setError(diagnostic(failure));
+    } finally {
+      busy.current = false;
+      setPending('');
+    }
+  }
+
+  function editEndpoint(side: 'left' | 'right', endpoint: SyncTask['left']) {
+    const next = { ...draft, [side]: endpoint };
+    const bothRemote = next.left.serverId && next.right.serverId;
+    if ((next.transport === 'direct' && !bothRemote) || (next.transport === 'rsync' && bothRemote)) {
+      next.transport = 'sftp';
+    }
+    setDraft(next);
+  }
+
+  function endpointEditor(side: 'left' | 'right') {
+    const endpoint = draft[side];
+    const title = side === 'left' ? t("左侧") : t("右侧");
+    const source = side === 'left' ? draft.direction === 'right' : draft.direction === 'left';
+    return (
+      <fieldset className="sync-endpoint" disabled={!!pending}>
+        <legend>{title} · {source ? t("源目录") : t("目标目录")}</legend>
+        <label className="field">
+          <span className="field-label">{title}{t("位置")}</span>
+          <Dropdown className="input" value={endpoint.serverId} onValueChange={(value) => editEndpoint(side, { serverId: value, path: '' })}>
+            <option value="">{t("本机")}</option>
+            {endpoint.serverId && !servers.some((server) => server.id === endpoint.serverId) && <option value={endpoint.serverId}>{t("主机已移除")}</option>}
+            {servers.map((server) => <option value={server.id} key={server.id}>{server.alias} · {server.host}</option>)}
+          </Dropdown>
+        </label>
+        <div className="sync-path">
+          <label className="field">
+            <span className="field-label">{title}{t("目录")}</span>
+            <input className="input mono" placeholder={endpoint.serverId ? '/srv/project' : t("本机绝对路径")} value={endpoint.path}
+              onChange={(event) => editEndpoint(side, { ...endpoint, path: event.target.value })} />
+          </label>
+          {!endpoint.serverId && <button type="button" className="btn btn-ghost" onClick={() => void perform(t("选择目录"), async () => {
+            const path = await pickLocalFolder();
+            if (path) editEndpoint(side, { ...endpoint, path });
+          })}>{t("浏览")}</button>}
+        </div>
+      </fieldset>
+    );
+  }
+
+  return (
+    <dialog ref={dialog} className="modal sync-task-dialog" aria-labelledby="sync-task-dialog-title" onCancel={(event) => {
+      event.preventDefault();
+      if (!busy.current) onClose();
+    }}>
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        if (!canSave) return;
+        void perform(t("正在保存…"), async () => {
+          onSaved(await api.SaveFileSyncTask(new filesync.Task(draft)));
+        });
+      }}>
+        <header className="modal-head">
+          <h2 className="modal-title" id="sync-task-dialog-title">{task.id ? t("编辑任务") : t("新建任务")}</h2>
+        </header>
+        <div className="modal-body sync-content">
+          <label className="field">
+            <span className="field-label">{t("任务名称")}</span>
+            <input className="input" value={draft.name} autoFocus placeholder={t("可留空，保存时按源目录 → 目标目录命名")}
+              disabled={!!pending} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+          </label>
+          <div className="sync-endpoints">
+            {endpointEditor('left')}
+            <button type="button" className="btn btn-ghost sync-direction" aria-label={draft.direction === 'right' ? t("向右同步，点击改为向左") : t("向左同步，点击改为向右")}
+              disabled={!!pending} onClick={() => setDraft({ ...draft, direction: draft.direction === 'right' ? 'left' : 'right' })}>
+              <strong aria-hidden="true">{draft.direction === 'right' ? '→' : '←'}</strong>
+              {draft.direction === 'right' ? t("向右同步") : t("向左同步")}
+            </button>
+            {endpointEditor('right')}
+          </div>
+          <label className="field">
+            <span className="field-label">{t("策略")}</span>
+            <Dropdown className="input" value={draft.policy} disabled={!!pending} onValueChange={(value) => setDraft({ ...draft, policy: value })}>
+              <option value="update">{t("增量更新")}</option>
+              <option value="mirror">{t("文件镜像")}</option>
+            </Dropdown>
+            <span className="field-hint">{draft.policy === 'mirror' ? t("覆盖有差异的文件。目标侧独有文件需在预览中勾选后才会删除。") : t("复制缺失文件，更新源侧较新的文件，保留目标侧独有文件。")}</span>
+          </label>
+          <label className="field">
+            <span className="checkbox-inline">
+              <input type="checkbox" checked={!!draft.syncEmptyDirectories} disabled={!!pending}
+                onChange={(event) => setDraft({ ...draft, syncEmptyDirectories: event.target.checked })} />
+              {t("同步空文件夹")}
+            </span>
+            <span className="field-hint">{t("将源端的空文件夹列入预览，并按过滤规则创建目标端缺少的文件夹。")}</span>
+          </label>
+          <section className="sync-options" aria-labelledby="sync-transport-title">
+            <h2 id="sync-transport-title">{t("传输方式")}</h2>
+            <label className="field">
+              <Dropdown className="input" aria-labelledby="sync-transport-title" aria-describedby="sync-transport-help"
+                value={draft.transport || 'sftp'} disabled={!!pending}
+                onValueChange={(value) => setDraft({ ...draft, transport: value })}>
+                <option value="sftp">{t("SFTP 加速")}</option>
+                <option value="rsync" disabled={!!draft.left.serverId && !!draft.right.serverId}>{t("rsync 差量传输")}</option>
+                <option value="direct" disabled={!draft.left.serverId || !draft.right.serverId}>{t("服务器直传（rsync）")}</option>
+              </Dropdown>
+              <span className="field-hint" id="sync-transport-help">
+                {draft.transport === 'direct'
+                  ? t("适合两台远程主机之间同步。文件由源主机直接发到目标主机，已有文件可按数据块更新。两台主机都需安装 rsync 3.x，且源主机能用 SSH 密钥登录目标主机。")
+                  : draft.transport === 'rsync'
+                    ? t("适合反复同步只改动一部分的大文件。目标侧已有文件时会复用相同的数据块，新文件会完整传输。本机需安装 rsync 3.x。连接远程主机时，远端也需安装 rsync 3.x，并能用本机 OpenSSH 的密钥登录。")
+                    : t("适合日常同步，无需安装 rsync。大文件分块流水写入，多个小文件并行传输。两台远程主机之间的文件会经本机中转。")}
+              </span>
+            </label>
+          </section>
+          <section className="sync-options" aria-labelledby="sync-filters-title">
+            <h2 id="sync-filters-title">{t("过滤规则")}</h2>
+            <p className="field-hint">{t("左右两侧各自从所选目录开始匹配，切换同步方向时沿用同一套规则。每行写一条，目录之间用")}{' '}<code>/</code>{' '}{t("分隔，匹配区分大小写。")}</p>
+            <div className="sync-filter-fields">
+              <label className="field">
+                <span className="field-label">{t("包含")}</span>
+                <textarea className="input mono" rows={3} value={draft.include} placeholder="**/*.pdf" disabled={!!pending}
+                  aria-describedby="sync-include-help"
+                  onChange={(event) => setDraft({ ...draft, include: event.target.value })} />
+                <span className="field-hint" id="sync-include-help">{t("留空时允许所有文件参与比较。填写后，命中任意一条包含规则即可参与比较。")}</span>
+              </label>
+              <label className="field">
+                <span className="field-label">{t("排除")}</span>
+                <textarea className="input mono" rows={3} value={draft.exclude} placeholder={'.git/**\n**/*.log'} disabled={!!pending}
+                  aria-describedby="sync-exclude-help"
+                  onChange={(event) => setDraft({ ...draft, exclude: event.target.value })} />
+                <span className="field-hint" id="sync-exclude-help">{t("命中任意一条排除规则就跳过，即使也命中包含规则。留空时跳过这一步。")}</span>
+              </label>
+            </div>
+            <dl className="sync-filter-examples field-hint" aria-label={t("过滤规则示例")}>
+              <dt><code>docs/README.md</code></dt>
+              <dd>{t("只匹配同步根目录下的这一个文件。")}</dd>
+              <dt><code>*.pdf</code></dt>
+              <dd><code>*</code>{' '}{t("可匹配零个或多个字符。这里仅匹配根目录的 PDF。")}</dd>
+              <dt><code>report-?.csv</code></dt>
+              <dd><code>?</code>{' '}{t("匹配一个字符，例如")}{' '}<code>report-1.csv</code>。</dd>
+              <dt><code>**/*.pdf</code></dt>
+              <dd><code>**</code>{' '}{t("可跨目录匹配。这里包括根目录和所有子目录的 PDF。")}</dd>
+              <dt><code>**/node_modules/**</code></dt>
+              <dd>{t("写在「排除」里，跳过任意层级的")}{' '}<code>node_modules</code>{' '}{t("及其内容。")}</dd>
+            </dl>
+            <p className="field-hint">{t("例如「包含」填")}{' '}<code>**/*.pdf</code>{t("，「排除」填")}{' '}<code>archive/**</code>{t("，就只处理归档目录以外的 PDF。「比较并预览」会列出需要执行的变更，过滤范围之外的文件在镜像模式下也会保留。")}</p>
+          </section>
+          {error && <div role="alert" className="alert alert-error">{error}</div>}
+        </div>
+        <footer className="modal-footer">
+          <button type="button" className="btn btn-ghost" disabled={!!pending} onClick={onClose}>{t("取消")}</button>
+          <button type="submit" className="btn btn-primary" disabled={!!pending || !canSave}>{pending || t("保存任务")}</button>
+        </footer>
+      </form>
+    </dialog>
+  );
+}

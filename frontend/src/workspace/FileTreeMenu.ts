@@ -1,0 +1,52 @@
+import { t } from '../i18n';
+import type { ContextMenuItem } from '../components/ContextMenu';
+
+const actions = [
+  [
+    { id: 'enterDirectory', label: '进入此目录' },
+    { id: 'refresh', label: '刷新' },
+    { id: 'createFile', label: '新建文件…' },
+    { id: 'createFolder', label: '新建文件夹…' },
+    { id: 'rename', label: '重命名…' },
+    { id: 'chmod', label: '修改权限…' },
+  ],
+  [
+    { id: 'copy', label: '复制' },
+    { id: 'paste', label: '粘贴' },
+    { id: 'copyName', label: '复制文件名' },
+    { id: 'copyPath', label: '复制绝对路径' },
+  ],
+  [
+    { id: 'uploadFile', label: '上传文件…' },
+    { id: 'uploadFolder', label: '上传文件夹…' },
+    { id: 'download', label: '下载到本机…' },
+  ],
+  [
+    { id: 'cd', label: '在当前终端进入此目录' },
+    { id: 'newTerminal', label: '在此目录新建终端' },
+  ],
+  [{ id: 'delete', label: '删除…' }],
+] as const;
+
+export type MenuAction = (typeof actions)[number][number]['id'];
+
+export function fileTreeMenuItems(
+  { canPaste, hasTerminal, directory, entry }: {
+    canPaste: boolean;
+    hasTerminal: boolean;
+    directory: boolean;
+    entry: boolean;
+  },
+  onAction: (action: MenuAction) => void,
+): ContextMenuItem[][] {
+  return actions.map((group) => group.flatMap(({ id, label }) => {
+    if (!entry && (id === 'rename' || id === 'chmod' || id === 'copy' || id === 'copyName' || id === 'download' || id === 'delete')) return [];
+    if (id === 'enterDirectory' && (!entry || !directory)) return [];
+    return [{
+      label: t(label),
+      danger: id === 'delete',
+      disabled: (id === 'paste' && !canPaste) || (id === 'cd' && !hasTerminal),
+      run: () => onAction(id),
+    }];
+  }));
+}
