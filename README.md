@@ -1,247 +1,103 @@
 # TermFerry
 
-桌面 SSH 终端，支持多服务器会话切换、SFTP 文件传输和 SSH 密钥管理。
+中文 · [English](README.en.md)
 
-输入 IP 和密码，剩下的交给它：创建密钥、上传公钥、验证登录、记住对应关系，  
-并持续检查每台服务器还能不能登录。
+> [!TIP]
+> **🤝 赞助商 · [TokenFLS GPT 中转站](https://www.tokenfls.com/register?aff=6C336V8Y23QX)**
+>
+> **让 AI 编程更尽兴，让调用成本更轻。不降智，不 Overload。**
+>
+> 限量开放开发者用户，专注服务质量与调用稳定性。**¥1 人民币即可获得 $1 美金额度**，叠加超低模型计费倍率，让每一份预算支持更多开发尝试。
+>
+> [前往 TokenFLS，了解模型与价格 →](https://www.tokenfls.com/register?aff=6C336V8Y23QX)
 
+**TermFerry 是一款面向多服务器日常运维的桌面 SSH 客户端，集成终端、SFTP 文件管理和可保存的目录同步任务。**
 
+在多台服务器之间检查日志、修改配置或发布文件时，可以从最近连接恢复常用工作位置，用标签切换已打开的 SSH 会话。临时传文件可以直接使用工作台里的 SFTP 文件树。反复发布构建文件或备份目录时，保存一份同步任务，下次比较变化后再执行。
 
-./scripts/dev.sh                    # 干净日志启动（推荐）
+[下载安装包](https://github.com/jaydenluo/TermFerry/releases/latest) · [升级日志](CHANGELOG.md)
 
-DEV_VERBOSE=1 ./scripts/dev.sh      # 需要排查问题时，看完整调试日志
+## 主要功能
 
----
+以下截图来自 TermFerry v1.0.0 的界面，使用演示服务器和文件数据。
 
-## 技术选型
+### 最近连接与多服务器 SSH 工作台
 
-| 层    | 选型                               | 理由                                                       |
-| ---- | -------------------------------- | -------------------------------------------------------- |
-| 桌面框架 | **Wails v2**（Go + 系统 WebView）    | 打包成 13MB 原生 `.app`；后端直接是 Go，无需跨语言桥接                      |
-| 后端   | **Go 1.23+**                     | `golang.org/x/crypto/ssh` 是最成熟的 Go SSH 客户端；单静态二进制，跨平台零依赖 |
-| 数据库  | **SQLite**（`modernc.org/sqlite`） | 纯 Go 实现，无需 CGO，交叉编译无障碍；单文件易备份迁移                          |
-| 前端   | **React + TypeScript + Vite**    | 组件化状态管理，日志流/批量队列等复杂交互维护成本低                               |
-| 凭据存储 | **系统钥匙串**（`go-keyring`）          | macOS Keychain / Windows 凭据管理器 / Linux SecretService     |
-| 定时任务 | **robfig/cron**                  | 标准 5 段 cron 表达式                                          |
+首页展示最多 24 台最近连接的服务器。打开多台服务器后，可以通过标签切换，每台服务器的终端和文件标签会保留。一个工作台可以打开多个交互式终端，运行 `vim`、`top` 等需要终端交互的程序。
 
----
+![最近连接页面，展示四台可直接打开的演示服务器](docs/readme-images/zh-CN/recent-connections.png)
 
-## 核心特性
+![SSH 工作台，顶部是服务器标签，左侧是远程文件树，右侧是交互式终端](docs/readme-images/zh-CN/ssh-workspace.png)
 
-### 远程工作台（双击服务器即连接）
+### SFTP 文件传输与远程编辑
 
-在服务器列表里**双击**任意一台机器，直接进入远程工作台：
+在文件树中浏览和筛选远程目录，上传或下载文件与文件夹。右键菜单提供新建、重命名、复制和权限修改等操作。文本文件可在工作台内编辑，保存时备份原文件为 `.bak`。
 
-- **左侧远程文件树**：SFTP 浏览目录，按需懒加载展开，支持目录过滤与快捷跳转
-- **右侧标签区**：打开的文件用 CodeMirror 6 编辑（JSON / JS / YAML 语法高亮，Cmd/Ctrl+S 保存，
-  保存前自动把原文件备份为 `.bak`）；标签页可开多个交互式终端
-- **交互式终端**：xterm.js + SSH PTY，能跑 `vim`、`top` 这类需要 TTY 的程序，
-  窗口尺寸变化会同步给远端（相当于发 SIGWINCH）
-- **底部命令面板**：执行单条远程命令并查看输出
+![SFTP 文件树及文件操作菜单](docs/readme-images/zh-CN/sftp-files.png)
 
-连接凭据按顺序尝试：已绑定的主密钥 → 系统钥匙串里的密码。
-前端与后端之间的终端数据走本地 WebSocket（`127.0.0.1` 随机端口），
-不走 Wails 事件——事件是单向的，不适合高频字节流。
+### 可保存的目录同步任务
 
-### 开通密钥登录（9 步流水线）
+选择本机或已保存的服务器作为两侧端点，支持本机与远程互传，也支持在两台远程主机间复制目录。每次运行按选定方向单向同步，箭头可切换为 `→` 或 `←`。任务名称可留空，保存时自动按源目录和目标目录命名。
 
-```
-1. 上传公钥到 ~/.ssh/authorized_keys
-2. 修正 ~/.ssh (700) 与家目录权限
-3. 确保 sshd 开启公钥认证 (PubkeyAuthentication yes)
-4. sshd -t 校验配置语法
-5. reload sshd（不是 restart，避免踢掉当前会话）
-6. 纯密钥登录验证 ← 此时密码仍开着，先证明密钥可用
-7. 关闭密码登录 ← 仅在第 6 步成功后执行
-8. 关闭后再次纯密钥验证 ← 确认没把自己锁在外面
-9. 探测最终密码登录状态
-```
+先比较目录。界面会显示两侧扫描进度和发现的子目录，随后列出新增、覆盖、创建目录和适用的删除项。勾选所需变更后执行。任务及最近一次比较记录会保留，执行前用新的比较结果确认当前变更。
 
-任一步失败都会**自动回滚配置**并 reload，服务端恢复到操作前状态。
+![文件同步页面，左侧是已保存任务，右侧是两侧目录及可勾选的变更预览](docs/readme-images/zh-CN/sync-preview.png)
 
-### 三条不可妥协的安全底线
+| 设置 | 用途 |
+| --- | --- |
+| 增量更新 | 复制目标端缺失的文件，更新源端较新的文件，保留目标端独有文件。 |
+| 文件镜像 | 覆盖有差异的文件。目标端独有文件可在预览中单独勾选删除。 |
+| 包含与排除 | 每行一条规则，按两侧各自根目录的相对路径匹配，使用 `/` 分隔并区分大小写。包含留空时允许所有文件。排除规则优先，例如 `.git/**` 和 `**/*.log`。 |
+| 同步空文件夹 | 将符合规则的空文件夹列入预览，并在目标侧创建缺少的目录。 |
 
-1. **纯密钥验证绝不回落密码**  
-   `KeyOnly` 模式下客户端只提供 publickey 认证方法。  
-   若私钥不可用，验证会**立即失败**而不是偷偷用密码蒙混过关——  
-   否则"关闭密码登录"的验证结论毫无意义。
-2. **先证明密钥可用，再动密码**  
-   关闭密码登录前必须已通过第 6 步的纯密钥验证。  
-   关闭后再验证一次，失败立即回滚。
-3. **配置改动前必备份，失败必回滚**  
-   远端配置备份写入 `/var/backups/skmanager/`，  
-   回滚时把备份内容写回并 reload。
+![同步任务编辑弹窗，包含源和目标、方向、策略、传输方式及过滤规则](docs/readme-images/zh-CN/sync-settings.png)
 
-### sshd_config 的 first-match-wins
+#### 传输方式
 
-OpenSSH 的规则是**同一关键字第一次出现的值生效**，后面的被忽略。  
-这意味着「在文件末尾追加 `PasswordAuthentication no`」通常**根本不会生效**——  
-如果文件前面已经有 `PasswordAuthentication yes`，或者 `Include` 指令在前。
+- **SFTP 加速**适合日常同步。大文件分块流水写入，多个小文件并行传输。两台远程主机之间的 SFTP 传输经桌面端中转。
+- **rsync 差量传输**适合反复更新大型文件。目标已有文件时可复用相同数据块。本机需安装 rsync 3.x，涉及远程端点时远端也需安装，并支持本机通过 OpenSSH 密钥登录。
+- **服务器直传（rsync）**由源主机直接发送到目标主机。两端均需 rsync 3.x，源主机需能通过 SSH 密钥登录目标主机。
 
-本工具的做法：
+### 服务器与 SSH 密钥管理
 
-- 解析主配置 + 全部 `Include` 文件，按 OpenSSH 语义求出真正生效的值
-- 定位**决定生效值的那一行**，**原地修改**它（保留注释与格式）
-- 关键字完全缺失时，插入到主配置**第一个 Include 之前**——这样它才最早生效
-- `Match` 块内的赋值单独隔离，不参与全局默认值比较
-- 同时处理 `KbdInteractiveAuthentication` / `ChallengeResponseAuthentication`，  
-  因为在多数发行版上只关 `PasswordAuthentication` 并不足以真正关闭密码登录
+在服务器列表按组筛选，查看连接延迟、认证状态和最近检查结果。可批量检查服务器或开通密钥登录，也可导出 OpenSSH 配置。密钥页可以创建或导入密钥、查看绑定关系和验证登录。换钥时先验证新密钥可以登录，再移除旧公钥。需要关闭密码登录时，TermFerry 会在变更前后验证纯密钥登录，并在验证失败时尝试回滚。
 
-### 换钥遵循「先加后减」
+![服务器列表，展示分组、认证状态、连接延迟与批量操作入口](docs/readme-images/zh-CN/servers.png)
 
-```
-写入新公钥 → 用新私钥验证登录成功 → 才移除旧公钥 → 再次验证
-```
+![SSH 密钥管理页，展示密钥指纹和使用情况入口](docs/readme-images/zh-CN/ssh-keys.png)
 
-新密钥验证失败时旧公钥原样保留，机器始终可用。  
-删除旧公钥按**公钥指纹**精确定位，不会误伤用户手工添加的其他公钥。
+## 安装与快速开始
 
----
+1. 从 GitHub 下载对应平台的安装包。 [GitHub Releases](https://github.com/jaydenluo/TermFerry/releases/latest)
+   - **macOS** 打开通用 DMG，将 TermFerry 拖入「应用程序」。发布包使用 ad-hoc 签名，首次启动如被拦截，可到「系统设置 → 隐私与安全性」手动放行。
+   - **Windows x64** 运行 `setup.exe` 安装，或直接运行 `portable.exe`。应用使用 Microsoft Edge WebView2，缺少运行时时可通过安装包引导安装。
+2. 在「服务器」添加主机地址、端口和登录账户，选用 SSH 密钥或密码。首次连接时核对主机指纹。
+3. 打开远程工作台使用终端和文件树，或进入「文件同步」新建任务，选择目录、比较并预览，再执行选中的变更。
 
-## 数据与安全
+## 本地数据与凭据
 
-| 项目    | 策略                                 |
-| ----- | ---------------------------------- |
-| 私钥    | **只记录路径**，不复制、不外传、不写入数据库           |
-| 带口令私钥 | 通过 `ssh-agent` 解锁（`SSH_AUTH_SOCK`） |
-| 服务器密码 | 默认**只用一次即弃**，绝不落盘                  |
-| 记住密码  | 仅在用户明确勾选时存入**系统钥匙串**               |
-| 数据库   | 本地 SQLite 单文件，可直接复制备份/迁移           |
-| 主机密钥  | 首次连接 TOFU 记录指纹，后续严格比对（防中间人）        |
+服务器列表、同步任务和操作记录存放在本地 SQLite 数据库。TermFerry 记录已有私钥的路径，工具生成的私钥放在数据目录的 `keys/` 中。选择「记住密码」时使用系统凭据存储。首次信任主机后，后续连接会校验已保存的 SSH 主机指纹。
 
-### 数据目录
+| 平台 | 默认数据目录 |
+| --- | --- |
+| macOS | `~/Library/Application Support/ServerKeyManager/` |
+| Windows | `%APPDATA%\ServerKeyManager\` |
+| Linux | `$XDG_DATA_HOME/ServerKeyManager/` 或 `~/.local/share/ServerKeyManager/` |
 
-TermFerry 沿用原来的数据目录、数据库文件名和系统钥匙串条目。
+应用沿用原来的目录名。备份时退出应用，再复制数据目录。可用 `SKM_DATA_DIR` 指定其他位置。
 
-- macOS：`~/Library/Application Support/ServerKeyManager/`
-- Linux：`$XDG_DATA_HOME/ServerKeyManager/` 或 `~/.local/share/ServerKeyManager/`
-- Windows：`%APPDATA%\ServerKeyManager\`
+## 开发、测试与发布
 
-```
-ServerKeyManager/
-├── skmanager.db       # 台账数据
-└── keys/              # 本工具生成的私钥（0600）
-```
-
-可用环境变量 `SKM_DATA_DIR` 覆盖数据目录。
-
----
-
-## 安装与使用
-
-从 [GitHub Releases](https://github.com/jaydenluo/TermFerry/releases/latest) 下载对应平台的版本。每版的改动记录在 [升级日志](CHANGELOG.md)。
-
-- macOS（Apple Silicon / Intel）下载 `macOS-universal.dmg`，打开后把 TermFerry 拖到「应用程序」。
-- Windows x64 下载 `Windows-x64-setup.exe` 安装，也可以下载 `Windows-x64-portable.exe` 直接运行。应用使用 Microsoft Edge WebView2，安装包可以在缺少运行时的时候引导安装。
-
-首次打开若提示「无法验证开发者」，两种处理方式：
-
-- 右键点击应用 → 选择「打开」→ 再点「打开」（一次即可）
-- 或到「系统设置 → 隐私与安全性」点击「仍要打开」
-
-> 这是因为当前使用的是 ad-hoc 签名。若要分发给其他人且不想让对方看到提示，  
-> 需购买 Apple Developer 证书（$99/年）做正式签名 + Apple 公证（notarization），  
-> 详见下方「分发给他人」。
-
-### 系统要求
-
-- macOS 10.13 或更高（Apple Silicon 与 Intel 通用，universal 二进制）
-- Windows x64，需 Microsoft Edge WebView2 运行时
-- 目标服务器需可从本机访问 SSH
-
-### 窗口拖动
-
-macOS 上可按住窗口顶部的空白标题栏拖动窗口。
-
-> 实现说明：使用 Wails 内置的 `--wails-draggable: drag` CSS 标记，  
-> 由原生层调用 `performWindowDragWithEvent:` 完成拖动。  
-> 注意 WKWebView 不支持 Chromium 的 `-webkit-app-region: drag`，该方案在 macOS 上无效。
-
-### 数据位置
-
-- macOS：`~/Library/Application Support/ServerKeyManager/`
-- Linux：`$XDG_DATA_HOME/ServerKeyManager/` 或 `~/.local/share/ServerKeyManager/`
-- Windows：`%APPDATA%\ServerKeyManager\`
-
-```
-ServerKeyManager/
-├── skmanager.db       # 台账数据
-└── keys/              # 本工具生成的私钥（0600）
-```
-
-可用环境变量 `SKM_DATA_DIR` 覆盖数据目录。
-
----
-
-## 构建
+使用 Go 1.26、Wails v2、React、TypeScript 和 SQLite。macOS 构建需安装 Xcode Command Line Tools。
 
 ```bash
-# 依赖：Go 1.26、Node.js 22、Xcode Command Line Tools（macOS）
 go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
 export PATH="$(go env GOPATH)/bin:$PATH"
-
-# 一键构建发行包（universal 二进制 + ad-hoc 签名 + DMG）
-./scripts/build-macos.sh
-# 产物：dist/TermFerry.app、dist/TermFerry.dmg
-
-# 全新检出时为 Go 的前端嵌入目录创建占位文件，再启动开发模式
 mkdir -p frontend/dist
 touch frontend/dist/.gitkeep
 wails dev
 ```
 
-### 发布新版本
+前端构建使用 Node.js 22。运行 `go test ./internal/...` 执行常规测试，运行 `bash scripts/build-macos.sh` 生成 macOS 通用 DMG。
 
-修改 `wails.json` 中的 `info.productVersion`。将升级日志中 `Unreleased` 下的条目移到新版本标题下，标题格式为 `## [vX.Y.Z] - YYYY-MM-DD`，并保留空的 `Unreleased` 小节。提交并推送这两个文件后，创建同版本的标签，例如：
-
-```bash
-git tag -a v1.0.1 -m "TermFerry v1.0.1"
-git push origin v1.0.1
-```
-
-GitHub Actions 会打包 macOS 和 Windows。两个平台的文件就绪后，工作流会把安装包及对应版本的升级日志发布到 GitHub Releases。
-
-### 分发给他人
-
-当前为 ad-hoc 签名，对方首次打开需手动放行。要做到「双击即开、无任何提示」：
-
-1. 注册 Apple Developer Program（$99/年）
-2. 用 Developer ID Application 证书签名：
-   ```bash
-   codesign --force --deep --options runtime \
-     --sign "Developer ID Application: YOUR NAME (TEAMID)" \
-     TermFerry.app
-   ```
-3. 提交 Apple 公证（notarization）：
-   ```bash
-   xcrun notarytool submit TermFerry.dmg \
-     --keychain-profile "AC_NOTARY" --wait
-   xcrun stapler staple TermFerry.dmg
-   ```
-
-未做公证的应用会被 Gatekeeper 拦截，这是 macOS 的安全机制，不是应用缺陷。
-
----
-
-## 测试
-
-```bash
-# 单元测试：sshd_config 解析与编辑语义
-go test ./internal/...
-
-# 端到端测试：需要真实 OpenSSH 服务器
-docker build -t skm-testssh:latest tests/fixtures/
-docker run -d --name skm-ssh1 -p 2222:22 skm-testssh:latest
-go test -tags e2e ./internal/e2e/ -v
-```
-
-端到端测试覆盖：完整托管流程、关闭密码登录、纯密钥验证不回落密码、  
-换钥先加后减、删除精确性、告警持续触发、配置回滚、完整业务流。
-
----
-
-## 明确不做
-
-- 不做堡垒机、不做会话录像与命令审计
-- 不代理、不转发流量，只管「配置和记录」
-- 不负责密码定期轮换策略的具体执行（只做提醒）
+发布时更新 `wails.json` 的 `info.productVersion`，将升级日志中 `Unreleased` 的条目移入新版本小节，标题格式为 `## [vX.Y.Z] - YYYY-MM-DD`，并保留空的 `Unreleased` 小节。提交并推送后，创建并推送同版本的标签。GitHub Actions 会构建 macOS 与 Windows 安装包，并将该版本的升级日志附在 Release 中。 [升级日志](CHANGELOG.md) · [发布工作流](.github/workflows/release.yml)

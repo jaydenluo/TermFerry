@@ -1,0 +1,103 @@
+# TermFerry
+
+[中文](README.md) · English
+
+> [!TIP]
+> **🤝 Sponsor · [TokenFLS GPT API Gateway](https://www.tokenfls.com/register?aff=6C336V8Y23QX)**
+>
+> **Code with AI for less, with consistent model quality and reliable API access.**
+>
+> TokenFLS offers limited developer registrations and focuses on API stability. **¥1 CNY buys $1 USD in credits**. Low model pricing multipliers help stretch your development budget.
+>
+> [Explore models and pricing at TokenFLS →](https://www.tokenfls.com/register?aff=6C336V8Y23QX)
+
+**TermFerry is a desktop SSH client for day-to-day work across multiple servers. It combines interactive terminals, SFTP file management, and reusable folder sync tasks.**
+
+Use recent connections and session tabs to move between servers while checking logs, editing configuration, or deploying files. For one-off transfers, use the SFTP file tree in the workspace. For recurring deployments or backups, save a folder sync task and review what has changed before each run.
+
+[Download TermFerry](https://github.com/jaydenluo/TermFerry/releases/latest) · [Changelog](CHANGELOG.md)
+
+## Main features
+
+The screenshots show the TermFerry v1.0.0 interface with demo servers and files.
+
+### Recent connections and multi-server SSH sessions
+
+The home screen shows up to 24 recently connected servers. Each open server has its own tab and retains its terminal and editor tabs as you switch. Open multiple interactive terminals in a workspace and run programs such as `vim` and `top`.
+
+![Recent connections with four demo servers ready to open](docs/readme-images/en/recent-connections.png)
+
+![SSH workspace with server tabs, a remote file tree, and an interactive terminal](docs/readme-images/en/ssh-workspace.png)
+
+### SFTP transfers and remote editing
+
+Browse and filter remote folders, then upload or download files and folders from the file tree. The context menu provides actions for creating, renaming, copying, and changing permissions. Edit remote text files in the workspace. Saving creates a `.bak` backup of the original file.
+
+![SFTP file tree and file actions menu](docs/readme-images/en/sftp-files.png)
+
+### Reusable folder sync tasks
+
+Choose a local folder or a saved server for each endpoint. Sync between your computer and a remote host, or between two remote hosts. Each run follows the selected direction, which can be switched between `→` and `←`. Leave the task name blank to generate it from the source and destination folders.
+
+Compare the folders first. TermFerry shows scan progress and discovered subfolders on both sides, followed by the planned additions, replacements, folder creation, and applicable deletions. Select the changes to apply. TermFerry keeps the task and the last comparison for reference. Run a fresh comparison before applying changes.
+
+![Saved tasks on the left, with paths and selectable file changes on the right](docs/readme-images/en/sync-preview.png)
+
+| Setting | Behavior |
+| --- | --- |
+| Incremental update | Copy missing files and update files that are newer at the source. Keep files that exist only at the destination. |
+| File mirror | Replace files that differ. Select destination-only files in the preview to delete them. |
+| Include and exclude | Enter one case-sensitive pattern per line. Patterns match paths relative to each root, using `/` as the separator. An empty include list allows all files. Exclusions take priority. Examples include `.git/**` and `**/*.log`. |
+| Sync empty folders | Preview eligible empty folders and create missing ones at the destination. |
+
+![Sync task editor with folders, direction, strategy, transport, and filters](docs/readme-images/en/sync-settings.png)
+
+#### Transfer methods
+
+- **Accelerated SFTP** suits everyday sync. It pipelines writes for large files and transfers multiple small files in parallel. For two remote hosts, the desktop client relays the data.
+- **rsync delta transfer** suits repeated updates to large files. It can reuse matching blocks when a destination file already exists. The local machine needs rsync 3.x. A remote endpoint also needs rsync 3.x and must accept key-based login from the local OpenSSH client.
+- **Direct server transfer (rsync)** sends files from the source host to the destination host. Both hosts need rsync 3.x, and the source must be able to log in to the destination using an SSH key.
+
+### Server and SSH key management
+
+Filter servers by group and review latency, authentication status, and recent check results. Run health checks or provision key-based login in batches, and export OpenSSH configuration. Create or import SSH keys, inspect their server associations, and test login. Key rotation verifies the new key before removing the old public key. When disabling password login, TermFerry tests key-only access before and after the change and attempts to roll back if verification fails.
+
+![Server list with groups, authentication status, latency, and batch actions](docs/readme-images/en/servers.png)
+
+![SSH key manager showing fingerprints and key usage controls](docs/readme-images/en/ssh-keys.png)
+
+## Install and get started
+
+1. Download the package for your platform. [GitHub Releases](https://github.com/jaydenluo/TermFerry/releases/latest)
+   - **macOS** Open the universal DMG and drag TermFerry into Applications. The app uses ad-hoc signing. If macOS blocks it on first launch, allow it in **System Settings → Privacy & Security**.
+   - **Windows x64** Run `setup.exe` or launch `portable.exe` directly. TermFerry uses Microsoft Edge WebView2, and the installer can guide you through installing the runtime.
+2. Add a host address, port, and login account in **Servers**, then select SSH key or password authentication. Verify the server fingerprint on first connection.
+3. Open the remote workspace to use the terminal and file tree. To sync folders, create a task in **File sync**, compare both sides, and apply the selected changes.
+
+## Local data and credentials
+
+Server records, sync tasks, and activity logs are stored in a local SQLite database. TermFerry keeps the paths to existing private keys and stores generated private keys in the data directory under `keys/`. If you choose to remember a password, TermFerry uses your operating system's credential store. Subsequent connections check the SSH host fingerprint saved when you first trusted the server.
+
+| Platform | Default data directory |
+| --- | --- |
+| macOS | `~/Library/Application Support/ServerKeyManager/` |
+| Windows | `%APPDATA%\ServerKeyManager\` |
+| Linux | `$XDG_DATA_HOME/ServerKeyManager/` or `~/.local/share/ServerKeyManager/` |
+
+TermFerry retains the original data directory name. Quit the app before copying the directory for a backup. Set `SKM_DATA_DIR` to use a different location.
+
+## Develop, test, and release
+
+TermFerry uses Go 1.26, Wails v2, React, TypeScript, and SQLite. Building on macOS requires Xcode Command Line Tools.
+
+```bash
+go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
+export PATH="$(go env GOPATH)/bin:$PATH"
+mkdir -p frontend/dist
+touch frontend/dist/.gitkeep
+wails dev
+```
+
+The frontend builds with Node.js 22. Run `go test ./internal/...` for the regular test suite and `bash scripts/build-macos.sh` to build the universal macOS DMG.
+
+To release a version, update `info.productVersion` in `wails.json`. Move the relevant changelog entries into a section titled `## [vX.Y.Z] - YYYY-MM-DD` and keep an empty `Unreleased` section. Commit and push the changes, then create and push the matching tag. GitHub Actions builds the macOS and Windows packages and attaches the version's changelog to the release. [Changelog](CHANGELOG.md) · [Release workflow](.github/workflows/release.yml)
