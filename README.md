@@ -122,11 +122,21 @@
 ## 安装与快速开始
 
 1. 从 GitHub 下载对应平台的安装包。 [GitHub Releases](https://github.com/jaydenluo/TermFerry/releases/latest)
-   - **macOS** 打开通用 DMG，将 TermFerry 拖入「应用程序」。发布包使用 ad-hoc 签名，首次启动如被拦截，可到「系统设置 → 隐私与安全性」手动放行。
+   - **macOS** 打开通用 DMG，将 TermFerry 拖入「应用程序」，然后从「应用程序」打开。首次启动如被拦截，请按下方的放行步骤操作。
    - **Windows x64** 运行 `setup.exe` 安装，或直接运行 `portable.exe`。应用使用 Microsoft Edge WebView2，缺少运行时时可通过安装包引导安装。
    - **Linux x86-64 / ARM64** Ubuntu 22.04 及更新版、Debian 12 及更新版使用 `.deb`，下载后运行 `sudo apt install ./TermFerry-*.deb`。Fedora 使用 `.rpm`，运行 `sudo dnf install ./TermFerry-*.rpm`。安装后从应用菜单启动 TermFerry。Linux 升级时下载新版本的同类安装包，再通过系统包管理器安装。
 2. 在「服务器」添加主机地址、端口和登录账户，选用 SSH 密钥或密码。首次连接时核对主机指纹。
 3. 打开远程工作台使用终端和文件树，或进入「文件同步」新建任务，选择目录、比较并预览，再执行选中的变更。
+
+### macOS 首次启动时放行 TermFerry
+
+GitHub 发布的 macOS 安装包使用 ad-hoc 签名。首次打开时，如果 macOS 提示无法验证 TermFerry，请按以下步骤操作。
+
+1. 关闭提示，打开「系统设置 → 隐私与安全性」，向下滚动到「安全性」。
+2. 找到「已阻止 ‘TermFerry’ 以保护 Mac」的提示，点击右侧的 **「仍要打开」**。
+3. 在确认窗口中再次选择「打开」或「仍要打开」。如系统要求，请验证身份。
+
+![macOS 隐私与安全性界面中，TermFerry 被拦截后的「仍要打开」按钮](docs/readme-images/macos-open-anyway.png)
 
 ## 本地数据与凭据
 

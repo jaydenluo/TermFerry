@@ -87,11 +87,21 @@ Filter servers by group and review latency, authentication status, and recent ch
 ## Install and get started
 
 1. Download the package for your platform. [GitHub Releases](https://github.com/jaydenluo/TermFerry/releases/latest)
-   - **macOS** Open the universal DMG and drag TermFerry into Applications. The app uses ad-hoc signing. If macOS blocks it on first launch, allow it in **System Settings → Privacy & Security**.
+   - **macOS** Open the universal DMG, drag TermFerry into Applications, and launch it from there. If macOS blocks the first launch, follow the steps below.
    - **Windows x64** Run `setup.exe` or launch `portable.exe` directly. TermFerry uses Microsoft Edge WebView2, and the installer can guide you through installing the runtime.
    - **Linux x86-64 / ARM64** On Ubuntu 22.04 or later and Debian 12 or later, download the `.deb` and run `sudo apt install ./TermFerry-*.deb`. On Fedora, download the `.rpm` and run `sudo dnf install ./TermFerry-*.rpm`. Launch TermFerry from the applications menu. To upgrade, download and install the new package through your package manager.
 2. Add a host address, port, and login account in **Servers**, then select SSH key or password authentication. Verify the server fingerprint on first connection.
 3. Open the remote workspace to use the terminal and file tree. To sync folders, create a task in **File sync**, compare both sides, and apply the selected changes.
+
+### Allow TermFerry to open on macOS
+
+The macOS package on GitHub uses ad-hoc signing. If macOS says it cannot verify TermFerry on first launch, follow these steps.
+
+1. Dismiss the alert, open **System Settings → Privacy & Security**, and scroll to **Security**.
+2. Find the message that TermFerry was blocked and click **Open Anyway**.
+3. Confirm in the next dialog and authenticate if prompted.
+
+![Open Anyway button for TermFerry in macOS Privacy & Security, shown in Chinese](docs/readme-images/macos-open-anyway.png)
 
 ## Local data and credentials
 
