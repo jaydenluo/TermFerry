@@ -56,7 +56,7 @@ export default function ImportDialog(p: Props) {
           {result.errors.length > 0 && (
             <ul className="error-list">
               {result.errors.map((e, i) => (
-                <li key={i}>{e}</li>
+                <li key={i}>{diagnostic(e)}</li>
               ))}
             </ul>
           )}

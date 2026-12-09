@@ -11,7 +11,7 @@
 >
 > [前往 TokenFLS，了解模型与价格 →](https://www.tokenfls.com/register?aff=6C336V8Y23QX)
 
-**TermFerry 是一款面向多服务器日常运维的桌面 SSH 客户端，集成终端、SFTP 文件管理和可保存的目录同步任务。**
+**TermFerry 是一款桌面 SSH 客户端，帮助你把服务器从密码登录切换到密钥登录，并为不同账号分配密钥和访问限制。它也集成了多服务器终端、SFTP 文件管理和目录同步。**
 
 在多台服务器之间检查日志、修改配置或发布文件时，可以从最近连接恢复常用工作位置，用标签切换已打开的 SSH 会话。临时传文件可以直接使用工作台里的 SFTP 文件树。反复发布构建文件或备份目录时，保存一份同步任务，下次比较变化后再执行。
 
@@ -19,7 +19,19 @@
 
 ## 主要功能
 
-以下截图来自 TermFerry v1.0.0 的界面，使用演示服务器和文件数据。
+以下截图使用演示服务器、文件和配置。密钥登录、用户授权、命令建议、Codex 与 Docker 的截图来自当前开发版本。
+
+### 从密码登录切换到 SSH 密钥登录，按用户配置密钥权限
+
+1. 在「密钥」中创建或导入 SSH 密钥，然后到「服务器」列表点击服务器名称，打开「用户密钥」。
+2. 点击「开通密钥登录」，选择密钥并按需输入服务器的登录密码。TermFerry 会为当前登录账号写入公钥，并验证密钥能否登录。
+3. 验证成功后，需要停用服务器密码认证时，再点击「关闭密码登录」。此操作需要 root 或免交互 sudo 权限。TermFerry 会在修改 SSH 配置前后验证纯密钥登录，失败时尝试恢复配置。
+
+![在服务器的用户密钥页面为当前账号开通 SSH 密钥登录](docs/readme-images/zh-CN/ssh-key-setup.png)
+
+在同一页面可以新建普通用户、将新用户加入服务器的管理员组，或纳管已有账号。选择账号后点击「绑定密钥」，为该公钥设置允许登录的来源 IP 或 CIDR，也可禁用 SSH 转发或禁止分配交互式终端。每个账号可以绑定多把密钥，分别配置限制，并按需验证或撤销授权。
+
+![为 release 用户绑定公钥并配置来源、转发和终端限制](docs/readme-images/zh-CN/ssh-key-access.png)
 
 ### 最近连接与多服务器 SSH 工作台
 
@@ -28,6 +40,41 @@
 ![最近连接页面，展示四台可直接打开的演示服务器](docs/readme-images/zh-CN/recent-connections.png)
 
 ![SSH 工作台，顶部是服务器标签，左侧是远程文件树，右侧是交互式终端](docs/readme-images/zh-CN/ssh-workspace.png)
+
+### 终端输入建议
+
+在 SSH 终端输入命令前缀，例如 `git `，即可看到来自快捷命令、使用历史和内置 Linux 命令的候选项。按 `↑` / `↓` 切换候选，按 `→` 或点击填入，按 `Esc` 关闭。填入后可继续编辑，按回车才执行。
+
+![SSH 终端输入 git 后显示命令建议和键盘操作提示](docs/readme-images/zh-CN/command-suggestions.png)
+
+### 可视化安装 Codex 与更换 API Key
+
+连接服务器后，点击工作台工具栏的「安装 Codex」。弹窗会检测服务器能否访问官方安装地址，可选择官方脚本或 npm 安装。填写 API 地址和 API Key，也可指定模型 ID，再点击「安装并配置」。
+
+![Codex 安装弹窗，展示官方脚本和 npm 选项、API 地址及模型设置](docs/readme-images/zh-CN/codex-install.png)
+
+检测到 Codex 已安装后，同一弹窗会显示版本和安装来源。点击「换 API Key」，填写新密钥并保存即可更新远程配置，无需重装。
+
+![Codex 已安装时的 API Key 更换表单，密钥以掩码显示](docs/readme-images/zh-CN/codex-change-key.png)
+
+### 可视化安装 Docker 与更换镜像源
+
+点击工作台工具栏的「安装 Docker」，查看远程服务器的系统、Docker Engine、Compose 和服务状态。Docker 尚未安装时，可先检查「Docker Hub 镜像源」中的配置，再点「确定」，通过服务器的软件包管理器安装 Docker 和 Compose，并应用镜像源。
+
+![Docker 未安装时的弹窗，展示远程服务器状态、预填的镜像源 JSON 配置和确定按钮](docs/readme-images/zh-CN/docker-install.png)
+
+「Docker Hub 镜像源」现在使用 JSON 数组编辑。弹窗会读取服务器已有的镜像源。首次配置时会预填默认地址，确认后才会应用。可以在编辑框中增删 HTTP 或 HTTPS 地址，每个地址用双引号括起，地址之间用逗号分隔，写法如下。
+
+```json
+[
+  "https://registry.example.com/",
+  "https://mirror.example.com/"
+]
+```
+
+将数组改为 `[]` 并点击「确定」，即可清除镜像源并直连 Docker Hub。应用镜像源变更会重启已安装的 Docker 服务，运行中的容器可能短暂中断。
+
+![Docker 已安装时的镜像源设置，展示 JSON 数组、重启提示和确定按钮](docs/readme-images/zh-CN/docker-mirrors.png)
 
 ### SFTP 文件传输与远程编辑
 
@@ -60,7 +107,7 @@
 
 ### 服务器与 SSH 密钥管理
 
-在服务器列表按组筛选，查看连接延迟、认证状态和最近检查结果。可批量检查服务器或开通密钥登录，也可导出 OpenSSH 配置。密钥页可以创建或导入密钥、查看绑定关系和验证登录。换钥时先验证新密钥可以登录，再移除旧公钥。需要关闭密码登录时，TermFerry 会在变更前后验证纯密钥登录，并在验证失败时尝试回滚。
+在服务器列表按组筛选，查看连接延迟、认证状态和最近检查结果。可批量检查服务器或开通密钥登录，也可导出 OpenSSH 配置。密钥页可以创建或导入密钥、查看绑定关系和验证登录。换钥时先验证新密钥可以登录，再移除旧公钥。
 
 ![服务器列表，展示分组、认证状态、连接延迟与批量操作入口](docs/readme-images/zh-CN/servers.png)
 
@@ -71,6 +118,7 @@
 1. 从 GitHub 下载对应平台的安装包。 [GitHub Releases](https://github.com/jaydenluo/TermFerry/releases/latest)
    - **macOS** 打开通用 DMG，将 TermFerry 拖入「应用程序」。发布包使用 ad-hoc 签名，首次启动如被拦截，可到「系统设置 → 隐私与安全性」手动放行。
    - **Windows x64** 运行 `setup.exe` 安装，或直接运行 `portable.exe`。应用使用 Microsoft Edge WebView2，缺少运行时时可通过安装包引导安装。
+   - **Linux x86-64 / ARM64** Ubuntu 22.04 及更新版、Debian 12 及更新版使用 `.deb`，下载后运行 `sudo apt install ./TermFerry-*.deb`。Fedora 使用 `.rpm`，运行 `sudo dnf install ./TermFerry-*.rpm`。安装后从应用菜单启动 TermFerry。Linux 升级时下载新版本的同类安装包，再通过系统包管理器安装。
 2. 在「服务器」添加主机地址、端口和登录账户，选用 SSH 密钥或密码。首次连接时核对主机指纹。
 3. 打开远程工作台使用终端和文件树，或进入「文件同步」新建任务，选择目录、比较并预览，再执行选中的变更。
 
@@ -98,6 +146,13 @@ touch frontend/dist/.gitkeep
 wails dev
 ```
 
+也可以在项目根目录使用调试脚本。
+
+```bash
+./scripts/dev.sh       # 桌面调试，打开 TermFerry 窗口
+./scripts/dev.sh web   # 网页调试，在浏览器中访问 http://localhost:34115
+```
+
 前端构建使用 Node.js 22。运行 `go test ./internal/...` 执行常规测试，运行 `bash scripts/build-macos.sh` 生成 macOS 通用 DMG。
 
-发布时更新 `wails.json` 的 `info.productVersion`，将升级日志中 `Unreleased` 的条目移入新版本小节，标题格式为 `## [vX.Y.Z] - YYYY-MM-DD`，并保留空的 `Unreleased` 小节。提交并推送后，创建并推送同版本的标签。GitHub Actions 会构建 macOS 与 Windows 安装包，并将该版本的升级日志附在 Release 中。 [升级日志](CHANGELOG.md) · [发布工作流](.github/workflows/release.yml)
+发布时更新 `wails.json` 的 `info.productVersion`，将升级日志中 `Unreleased` 的条目移入新版本小节，标题格式为 `## [vX.Y.Z] - YYYY-MM-DD`，并保留空的 `Unreleased` 小节。提交并推送后，创建并推送同版本的标签。GitHub Actions 会构建 macOS、Windows 和 Linux 安装包，并将该版本的升级日志附在 Release 中。 [升级日志](CHANGELOG.md) · [发布工作流](.github/workflows/release.yml)

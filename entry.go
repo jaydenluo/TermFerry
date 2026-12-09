@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -27,19 +29,29 @@ func main() {
 	}
 
 	app := NewApp(svc)
+	window := loadWindowPreferences(filepath.Join(dataDir, "window.json"))
+	startState := options.Normal
+	if window.geometry.Maximised {
+		startState = options.Maximised
+	}
 
 	err = wails.Run(&options.App{
-		Title:     "TermFerry",
-		Width:     1360,
-		Height:    880,
-		MinWidth:  1080,
-		MinHeight: 640,
+		Title:            "TermFerry",
+		Width:            window.geometry.Width,
+		Height:           window.geometry.Height,
+		MinWidth:         minWindowWidth,
+		MinHeight:        minWindowHeight,
+		WindowStartState: startState,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
 		BackgroundColour: &options.RGBA{R: 16, G: 16, B: 16, A: 255},
-		OnStartup:        app.startup,
-		OnShutdown:       app.shutdown,
+		OnStartup: func(ctx context.Context) {
+			go window.track(ctx)
+			app.startup(ctx)
+		},
+		OnBeforeClose: window.beforeClose,
+		OnShutdown:    app.shutdown,
 		Bind: []interface{}{
 			app,
 		},

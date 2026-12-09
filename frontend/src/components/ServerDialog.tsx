@@ -18,7 +18,7 @@ interface Props {
   details?: React.ReactNode;
   openDetails?: boolean;
   onClose(): void;
-  onSaved(): void;
+  onSaved(id: string, action: SaveAction, password: string): Promise<ServerWithKeys | undefined>;
 }
 
 const pages = [
@@ -45,9 +45,30 @@ const emptyConnection: ConnectionSettings = {
 };
 
 type Page = typeof pages[number][0];
+type SaveAction = 'save' | 'save-close' | 'save-connect';
+
+function parseServerClipboard(text: string) {
+  const fields = new Map<string, string>();
+  const labels = new Map([
+    ['名称', 'alias'], ['name', 'alias'],
+    ['地址', 'host'], ['host', 'host'], ['ip', 'host'],
+    ['端口', 'port'], ['port', 'port'],
+    ['用户', 'user'], ['用户名', 'user'], ['登录用户', 'user'], ['user', 'user'], ['username', 'user'],
+    ['密码', 'password'], ['登录密码', 'password'], ['password', 'password'],
+  ]);
+  for (const line of text.split(/\r\n?|\n/)) {
+    const match = /^\s*([^:：]+)[:：][ \t]*(.*)$/.exec(line);
+    if (!match) continue;
+    const field = labels.get(match[1].trim().toLowerCase());
+    const value = match[2].trim();
+    if (field && value) fields.set(field, value);
+  }
+  return fields.has('host') && fields.size > 1 ? fields : undefined;
+}
 
 export default function ServerDialog({ mode, server, servers, groups, initialGroup, keys, vaultOk, details, openDetails, onClose, onSaved }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [savedId, setSavedId] = useState(server?.id ?? '');
   const [page, setPage] = useState<Page>(openDetails && details ? 'details' : 'basic');
   const [alias, setAlias] = useState(server?.alias ?? '');
   const [host, setHost] = useState(server?.host ?? '');
@@ -64,15 +85,16 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
   const [password, setPassword] = useState('');
   const [passwordEdited, setPasswordEdited] = useState(false);
   const [hasPassword, setHasPassword] = useState(false);
-  const [remember, setRemember] = useState(false);
+  const [remember, setRemember] = useState(true);
   const [reveal, setReveal] = useState(false);
-  const [operation, setOperation] = useState<'save' | 'test'>();
+  const [operation, setOperation] = useState<SaveAction | 'test'>();
   const [pickingKey, setPickingKey] = useState(false);
   const [showKeyPaste, setShowKeyPaste] = useState(false);
   const [privateKeyText, setPrivateKeyText] = useState('');
   const busy = !!operation || pickingKey;
   const [error, setError] = useState('');
   const [tested, setTested] = useState(false);
+  const [saved, setSaved] = useState(false);
   const auth = useConnectionChallenge();
 
   useEffect(() => {
@@ -93,11 +115,33 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
   useEffect(() => setTested(false), [alias, host, port, user, connection, passwordEdited, password, privateKeyText]);
 
   const change = (patch: Partial<ConnectionSettings>) => setConnection((current) => ({ ...current, ...patch }));
-  const candidates = servers.filter((candidate) => candidate.id !== server?.id);
+  const candidates = servers.filter((candidate) => candidate.id !== savedId);
   const localKeys = keys.filter((key) => key.privateKeyPath);
   const passwordMode = connection.authMode === 'password' || connection.authMode === '';
   const legacy = server && !server.connection?.authMode;
   const fail = (message: string, target: Page) => { setError(message); setPage(target); };
+
+  const pasteServer = (event: React.ClipboardEvent<HTMLDialogElement>) => {
+    if (mode !== 'add' || busy || event.defaultPrevented) return;
+    const fields = parseServerClipboard(event.clipboardData.getData('text/plain'));
+    if (!fields) return;
+    event.preventDefault();
+    const setters = { alias: setAlias, host: setHost, port: setPort, user: setUser };
+    for (const [field, setValue] of Object.entries(setters)) {
+      const value = fields.get(field);
+      if (value !== undefined) setValue(value);
+    }
+    const pastedPassword = fields.get('password');
+    if (pastedPassword !== undefined) {
+      change({ authMode: 'password' });
+      setPassword(pastedPassword);
+      setPasswordEdited(true);
+      setReveal(false);
+    }
+    setError('');
+    setTested(false);
+    setPage('basic');
+  };
 
   const chooseKey = (keyId: string, privateKeyPath = '') => {
     setPrivateKeyText('');
@@ -131,15 +175,16 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
     }
   };
 
-  const run = async (action: 'save' | 'test') => {
+  const run = async (action: SaveAction | 'test') => {
     setError('');
     setTested(false);
+    setSaved(false);
     const numberPort = Number(port);
     if (!alias.trim() || !host.trim() || !user.trim() || !Number.isInteger(numberPort) || numberPort < 1 || numberPort > 65535) {
       return fail(t("请填写名称、地址、登录用户和有效端口（1–65535）"), 'basic');
     }
     const renewalDate = normalizeExpiryDate(expiryDate);
-    if (action === 'save' && renewalDate === undefined) {
+    if (action !== 'test' && renewalDate === undefined) {
       return fail(t("请输入有效的到期日期，例如 20271208 或 2027-12-08"), 'basic');
     }
     const pastedKey = connection.authMode === 'key' ? privateKeyText.trim() : '';
@@ -159,12 +204,12 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
       return fail(t("请选择链路中的每一台跳板机"), 'jumps');
     }
     const input: ServerInput = {
-      id: server?.id ?? '', alias: alias.trim(), host: host.trim(), user: user.trim(),
+      id: savedId, alias: alias.trim(), host: host.trim(), user: user.trim(),
       port: numberPort, group: group.trim(), note, connection, expiryDate: renewalDate,
       privateKeyText: pastedKey || undefined,
-      password: passwordMode && (passwordEdited || action === 'test') ? password : '',
-      passwordEdited: passwordMode && passwordEdited,
-      rememberPassword: passwordMode && remember && vaultOk,
+      password: passwordMode && (passwordEdited || action === 'test' || action === 'save-connect') ? password : '',
+      passwordEdited: passwordMode && passwordEdited && (mode === 'edit' || action === 'test' || remember && vaultOk),
+      rememberPassword: mode === 'add' && passwordMode && remember && vaultOk,
     };
 
     setOperation(action);
@@ -175,12 +220,27 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
         await AppAPI.TestServerConnection(input, flow);
         setTested(true);
       } else {
-        if (server) {
+        let id = savedId;
+        let persistedConnection: ConnectionSettings | undefined;
+        if (id) {
           await AppAPI.UpdateServer(input);
         } else {
-          await AppAPI.AddServer(input);
+          const created = await AppAPI.AddServer(input);
+          id = created.id;
+          setSavedId(id);
+          persistedConnection = created.connection;
         }
-        onSaved();
+        const profile = await onSaved(id, action, passwordMode ? password : '');
+        if (action === 'save') {
+          const keyPath = (profile?.connection ?? persistedConnection)?.privateKeyPath;
+          if (pastedKey && keyPath) chooseKey('', keyPath);
+          if (mode === 'edit' && passwordEdited && passwordMode) {
+            setHasPassword(!!password);
+            setPasswordEdited(false);
+            setReveal(false);
+          }
+          setSaved(true);
+        }
       }
     } catch (error) {
       setError(diagnostic(error));
@@ -199,10 +259,11 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
 
   return (
     <dialog ref={dialog} className="modal server-dialog" aria-labelledby="server-dialog-title"
+      onPaste={pasteServer}
       onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
       <ToastProvider>
       <header className="modal-head">
-        <h2 className="modal-title" id="server-dialog-title">{mode === 'add' ? t("添加服务器") : (server?.alias ?? t("服务器"))}</h2>
+        <h2 className="modal-title" id="server-dialog-title">{savedId ? alias : t("添加服务器")}</h2>
         <button type="button" className="server-close" aria-label={t("关闭")} onClick={onClose} disabled={busy}>×</button>
       </header>
       <div className="server-settings">
@@ -246,7 +307,7 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
                   <button className="server-password-toggle" type="button" onClick={revealPassword} disabled={!password && (!hasPassword || passwordEdited)}>{reveal ? t("隐藏") : t("显示")}</button>
                 </div>
                 {mode === 'add' && <label className="checkbox-inline">
-                  <input type="checkbox" checked={remember} disabled={!vaultOk} onChange={(event) => setRemember(event.target.checked)} />
+                  <input type="checkbox" checked={remember && vaultOk} disabled={!vaultOk} onChange={(event) => setRemember(event.target.checked)} />
                   {vaultOk ? t("记住密码到系统钥匙串") : t("系统钥匙串不可用")}
                 </label>}
                 {mode === 'edit' && vaultOk && hasPassword && !passwordEdited && <button type="button" className="server-clear-password"
@@ -353,11 +414,17 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
           {operation === 'test' ? t("测试中…") : t("测试连接")}
         </button>
         <div className={error ? 'server-test-error' : 'server-test-success'} role={error ? 'alert' : 'status'}>
-          {error || (tested ? t("SSH 连接成功") : '')}
+          {error || (tested ? t("SSH 连接成功") : saved ? t("已保存") : '')}
         </div>
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => run('save')}>
-          {operation === 'save' ? t("保存中…") : t("保存")}
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => run('save')}>
+          {operation === 'save' ? t("保存中…") : t("仅保存")}
+        </button>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => run('save-close')}>
+          {operation === 'save-close' ? t("保存中…") : t("保存并关闭")}
+        </button>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => run('save-connect')}>
+          {operation === 'save-connect' ? t("保存中…") : t("保存并连接")}
         </button>
       </footer>
       )}

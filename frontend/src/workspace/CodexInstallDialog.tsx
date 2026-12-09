@@ -1,50 +1,136 @@
 import { diagnostic, t } from '../i18n';
-import { useEffect, useRef, useState } from 'react';
-import { CodexVersion, InstallCodex, RemoveCodex } from '../../wailsjs/go/main/App';
+import { useEffect, useId, useRef, useState } from 'react';
+import { CanDownloadCodexInstaller, DeleteCodexAPIKey, GetCodexInstallation, InstallCodex, ReadCodexAPIKey, RemoveCodex, SaveCodexAPIKey } from '../../wailsjs/go/main/App';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import type { WorkspaceInfo } from '../types';
 
+const defaultAddress = 'https://www.tokenfls.com';
+const addressHistoryKey = 'termferry.codex-api-addresses';
+
+function readAddressHistory(): string[] {
+  try {
+    const value = JSON.parse(localStorage.getItem(addressHistoryKey) ?? '[]');
+    return Array.isArray(value) ? value.filter((address): address is string => typeof address === 'string' && address !== '') : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceInfo; onClose(): void }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [version, setVersion] = useState<string>();
-  const [method, setMethod] = useState<'official' | 'npm'>('official');
-  const [baseURL, setBaseURL] = useState('');
+  const [installation, setInstallation] = useState<Awaited<ReturnType<typeof GetCodexInstallation>>>();
+  const version = installation?.version;
+  const source = installation?.source;
+  const [methodChoice, setMethodChoice] = useState<'official' | 'npm'>();
+  const [officialReachable, setOfficialReachable] = useState<boolean>();
+  const method = methodChoice ?? (officialReachable === undefined ? undefined : officialReachable ? 'official' : 'npm');
+  const [addresses, setAddresses] = useState(readAddressHistory);
+  const [baseURL, setBaseURL] = useState(() => addresses[0] ?? defaultAddress);
   const [apiKey, setAPIKey] = useState('');
+  const [showAPIKey, setShowAPIKey] = useState(false);
+  const [showAddresses, setShowAddresses] = useState(false);
+  const [deletingAddress, setDeletingAddress] = useState<string>();
+  const keyRequest = useRef(0);
+  const addressId = useId();
+  const apiKeyId = useId();
   const [model, setModel] = useState('');
   const [changingKey, setChangingKey] = useState(false);
+  const [confirmingRemoval, setConfirmingRemoval] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  function loadKey(address: string) {
+    const request = ++keyRequest.current;
+    setShowAPIKey(false);
+    setAPIKey('');
+    void ReadCodexAPIKey(address).then((key) => {
+      if (request === keyRequest.current) setAPIKey(key);
+    }).catch(() => {
+      if (request === keyRequest.current) setError(t("无法读取已保存的 API Key"));
+    });
+  }
+
+  function selectAddress(address: string) {
+    setBaseURL(address);
+    setShowAddresses(false);
+    loadKey(address);
+  }
+
+  function persistAddresses(next: string[]) {
+    localStorage.setItem(addressHistoryKey, JSON.stringify(next));
+    setAddresses(next);
+  }
+
+  async function deleteAddress(address: string) {
+    setDeletingAddress(address);
+    setError('');
+    try {
+      await DeleteCodexAPIKey(address);
+      persistAddresses(readAddressHistory().filter((saved) => saved !== address));
+      if (baseURL.trim().replace(/\/+$/, '') === address) selectAddress(defaultAddress);
+    } catch {
+      setError(t("无法删除 API 地址记录"));
+    } finally {
+      setDeletingAddress(undefined);
+    }
+  }
+
   useEffect(() => {
     dialog.current?.showModal();
+    loadKey(readAddressHistory()[0] ?? defaultAddress);
     let active = true;
-    CodexVersion(info.workspaceId).then((installed) => {
-      if (active) setVersion(installed);
+    GetCodexInstallation(info.workspaceId).then((installed) => {
+      if (active) setInstallation(installed);
     }).catch((failure) => {
       if (active) setError(diagnostic(failure));
     });
-    const unsubscribe = EventsOn('codex:install:' + info.workspaceId, setStage);
-    return () => { active = false; unsubscribe(); };
+    const unsubscribe = EventsOn('codex:install:' + info.workspaceId, (message: string) => setStage(t(message)));
+    return () => { active = false; keyRequest.current++; unsubscribe(); };
   }, [info.workspaceId]);
 
+  useEffect(() => {
+    if (version !== '') return;
+    let active = true;
+    setOfficialReachable(undefined);
+    void CanDownloadCodexInstaller(info.workspaceId).catch(() => false).then((reachable) => {
+      if (active) setOfficialReachable(reachable);
+    });
+    return () => { active = false; };
+  }, [version, info.workspaceId]);
+
   async function save() {
+    const installMethod = version ? 'configure' : method;
+    if (!installMethod) return;
     setError('');
     setNotice('');
+    setShowAddresses(false);
+    setShowAPIKey(false);
     setStage(version ? t("正在更新 API Key…") : t("正在准备安装…"));
     setBusy(true);
     try {
-      setVersion(await InstallCodex(info.workspaceId, version ? 'configure' : method, baseURL.trim(), apiKey.trim(), version ? '' : model.trim()));
-      setAPIKey('');
+      const address = baseURL.trim().replace(/\/+$/, '');
+      const key = apiKey.trim();
+      const installedVersion = await InstallCodex(info.workspaceId, installMethod, address, key, version ? '' : model.trim());
+      const detected = await GetCodexInstallation(info.workspaceId).catch(() => undefined);
+      setInstallation(detected?.version ? detected : { version: installedVersion, source: source ?? 'unknown' });
       setChangingKey(false);
       setNotice(version ? t("API Key 已更新") : t("Codex 已安装并配置。请在新终端运行 codex。"));
+      if (address) {
+        try {
+          await SaveCodexAPIKey(address, key);
+          persistAddresses([address, ...readAddressHistory().filter((saved) => saved !== address)]);
+        } catch {
+          setError(t("无法记住 API 地址和 API Key"));
+        }
+      }
     } catch (failure) {
       setError(diagnostic(failure));
       try {
-        const installed = await CodexVersion(info.workspaceId);
-        if (installed) {
-          setVersion(installed);
+        const installed = await GetCodexInstallation(info.workspaceId);
+        if (installed.version) {
+          setInstallation(installed);
           setChangingKey(true);
         }
       } catch { /* Keep the installation error visible. */ }
@@ -55,17 +141,19 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
   }
 
   async function remove() {
-    if (!window.confirm(t("删除 {0}@{1} 上的 Codex？配置和会话会保留。", info.user, info.host))) return;
+    if (busy) return;
     setError('');
     setNotice('');
     setStage(t("正在删除 Codex…"));
     setBusy(true);
     try {
       await RemoveCodex(info.workspaceId);
-      const installed = await CodexVersion(info.workspaceId);
-      setVersion(installed);
+      const installed = await GetCodexInstallation(info.workspaceId);
+      setInstallation(installed);
+      setMethodChoice(undefined);
       setChangingKey(false);
-      setNotice(installed ? t("已移除当前安装，服务器上还有另一份 Codex。") : t("Codex 已删除"));
+      setConfirmingRemoval(false);
+      setNotice(installed.version ? t("已移除当前安装，服务器上还有另一份 Codex。") : t("Codex 已删除"));
     } catch (failure) {
       setError(diagnostic(failure));
     } finally {
@@ -76,7 +164,12 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
 
   return (
     <dialog ref={dialog} className="file-action-dialog codex-install-dialog" aria-label={t("安装 Codex")}
-      onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
+      onCancel={(event) => {
+        event.preventDefault();
+        if (busy) return;
+        if (confirmingRemoval) setConfirmingRemoval(false);
+        else onClose();
+      }}>
       <header className="modal-head">
         <h2 className="modal-title">{t("安装 Codex")}</h2>
         <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={onClose}>{t("关闭")}</button>
@@ -85,38 +178,110 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
         <div className="codex-install-target">
           <code>{info.user}@{info.host}</code>
           {version && <span className="tag tag-primary">{version}</span>}
+          {version && <span className="tag">
+            {source === 'official' ? t("官方安装脚本") : source === 'npm' ? t("npm 安装") : t("安装来源未知")}
+          </span>}
         </div>
         {version === undefined && !error && <p className="hint" role="status">{t("正在检测 Codex…")}</p>}
-        {!changingKey && version && (
+        {confirmingRemoval && (
+          <>
+            <p>{t("删除 {0}@{1} 上的 Codex？配置和会话会保留。", info.user, info.host)}</p>
+            <div className="page-actions">
+              <button type="button" className="btn btn-ghost" autoFocus disabled={busy}
+                onClick={() => setConfirmingRemoval(false)}>{t("取消")}</button>
+              <button type="button" className="btn btn-danger" disabled={busy}
+                onClick={() => void remove()}>{t("确认删除")}</button>
+            </div>
+          </>
+        )}
+        {!confirmingRemoval && !changingKey && version && (
           <div className="page-actions">
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => {
               setChangingKey(true);
               setNotice('');
               setError('');
+              selectAddress(readAddressHistory()[0] ?? defaultAddress);
             }}>{t("换 API Key")}</button>
-            <button type="button" className="btn btn-danger-ghost" disabled={busy} onClick={() => void remove()}>{t("删除 Codex")}</button>
+            <button type="button" className="btn btn-danger" disabled={busy} onClick={() => {
+              setNotice('');
+              setError('');
+              setConfirmingRemoval(true);
+            }}>{t("删除 Codex")}</button>
           </div>
         )}
         {(version === '' || changingKey) && (
           <form onSubmit={(event) => { event.preventDefault(); if (!busy) void save(); }}>
-            <fieldset disabled={busy}>
+            <fieldset disabled={busy || !!deletingAddress}>
               {!version && (
                 <div className="codex-install-methods" role="group" aria-label={t("安装方式")}>
                   <label><input type="radio" name="codex-install-method" checked={method === 'official'}
-                    onChange={() => setMethod('official')} /><span>{t("官方安装脚本")}<small>{t("适合未安装 Node.js 的服务器")}</small></span></label>
+                    onChange={() => setMethodChoice('official')} /><span>{t("官方安装脚本")}<small>{t("适合能访问 OpenAI 官方安装地址的服务器")}</small></span></label>
                   <label><input type="radio" name="codex-install-method" checked={method === 'npm'}
-                    onChange={() => setMethod('npm')} /><span>{t("npm 安装")}<small>{t("使用服务器已有的 Node.js 和 npm")}</small></span></label>
+                    onChange={() => setMethodChoice('npm')} /><span>{t("npm 安装")}<small>{t("官方脚本不可达时使用，自动补齐 Node.js 和 npm。")}</small></span></label>
                 </div>
               )}
-              <label className="field"><span className="field-label">{t("API 地址")}</span>
-                <input className="input" type="url" required={!version} value={baseURL}
-                  placeholder={version ? t("留空沿用现有地址") : 'https://api.example.com/v1'}
-                  onChange={(event) => setBaseURL(event.target.value)} />
-              </label>
-              <label className="field"><span className="field-label">API Key</span>
-                <input className="input" type="password" required autoComplete="off" value={apiKey}
-                  onChange={(event) => setAPIKey(event.target.value)} />
-              </label>
+              {!version && <p className="hint" role="status">
+                {officialReachable === undefined ? t("正在从服务器检测 OpenAI 官方安装地址…")
+                  : officialReachable ? t("服务器可访问官方安装地址，建议使用官方脚本。")
+                    : t("服务器未能下载官方安装脚本，建议使用 npm。")}
+              </p>}
+              <div className="field" onKeyDown={(event) => {
+                if (event.key === 'Escape' && showAddresses) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setShowAddresses(false);
+                  document.getElementById(addressId)?.focus();
+                }
+              }}>
+                <label className="field-label" htmlFor={addressId}>{t("API 地址")}</label>
+                <div className="dropdown">
+                  <input id={addressId} className="input dropdown-control" type="url" required={!version} value={baseURL}
+                    placeholder={version ? t("留空沿用现有地址") : defaultAddress}
+                    onChange={(event) => {
+                      keyRequest.current++;
+                      setBaseURL(event.target.value);
+                      setShowAPIKey(false);
+                      setAPIKey('');
+                    }} />
+                  <button className="dropdown-toggle" type="button" aria-label={t("API 地址历史")} aria-expanded={showAddresses}
+                    aria-controls={addressId + '-history'} onClick={() => setShowAddresses(!showAddresses)}>
+                    <span className="dropdown-arrow" aria-hidden="true" />
+                  </button>
+                </div>
+                {showAddresses && (
+                  <ul id={addressId + '-history'} className="codex-address-history" aria-label={t("API 地址历史")}>
+                    {[defaultAddress, ...addresses.filter((address) => address !== defaultAddress)].map((address) => (
+                      <li key={address}>
+                        <button type="button" className="codex-address-option" aria-current={address === baseURL || undefined}
+                          onClick={() => selectAddress(address)}>{address}</button>
+                        {address !== defaultAddress && (
+                          <button type="button" className="btn btn-danger-ghost btn-sm" aria-label={t("删除 API 地址 {0}", address)}
+                            onClick={() => void deleteAddress(address)}>×</button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor={apiKeyId}>API Key</label>
+                <div className="pw-field">
+                  <input id={apiKeyId} className="input" type={showAPIKey ? 'text' : 'password'} required
+                    autoComplete="off" spellCheck={false} value={apiKey}
+                    onChange={(event) => { keyRequest.current++; setAPIKey(event.target.value); }} />
+                  <button type="button" className="pw-eye" aria-controls={apiKeyId}
+                    aria-label={showAPIKey ? t("隐藏 API Key") : t("显示 API Key")}
+                    title={showAPIKey ? t("隐藏 API Key") : t("显示 API Key")}
+                    onClick={() => setShowAPIKey((visible) => !visible)}>
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z" />
+                      <circle cx="12" cy="12" r="2.5" />
+                      {showAPIKey && <path d="m3 3 18 18" />}
+                    </svg>
+                  </button>
+                </div>
+              </div>
               {!version && <label className="field"><span className="field-label">{t("模型 ID（可选）")}</span>
                 <input className="input" value={model} onChange={(event) => setModel(event.target.value)} />
               </label>}
@@ -125,7 +290,7 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
                   setChangingKey(false);
                   setAPIKey('');
                 }}>{t("取消")}</button>}
-                <button className="btn btn-primary" type="submit" disabled={!apiKey.trim()}>
+                <button className="btn btn-primary" type="submit" disabled={!apiKey.trim() || (!version && !method)}>
                   {version ? t("保存 API Key") : t("安装并配置")}
                 </button>
               </div>

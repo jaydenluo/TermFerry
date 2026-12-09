@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/base64"
 	"fmt"
 	"path"
 	"strings"
@@ -37,15 +38,18 @@ type TerminalInfo struct {
 
 // workspace 一台服务器的工作台会话：一条 SSH 连接 + 一个 SFTP 客户端 + 若干终端。
 type workspace struct {
-	serverID      string
-	conn          *ssh.Client
-	sftp          *sshx.SFTPClient
-	auth          string
-	hostKey       string
-	connected     time.Time
-	startDir      string
-	terminalDir   string
-	startupScript string
+	serverID       string
+	transferTarget WorkspaceTransferTarget
+	disconnected   bool // protected by Service.wsMu
+	conn           *ssh.Client
+	sftp           *sshx.SFTPClient
+	auth           string
+	hostKey        string
+	connected      time.Time
+	startDir       string
+	terminalDir    string
+	startupScript  string
+	dockerMu       sync.Mutex
 
 	mu        sync.Mutex
 	terminals map[string]*sshx.StreamSession
@@ -112,16 +116,17 @@ func (s *Service) openWorkspace(workspaceID, serverID, password, username, keyID
 		terminalDir = startDir
 	}
 	ws := &workspace{
-		serverID:      serverID,
-		startDir:      startDir,
-		terminalDir:   terminalDir,
-		startupScript: srv.Connection.StartupScript,
-		conn:          conn,
-		sftp:          sftpClient,
-		auth:          auth,
-		hostKey:       hostKey,
-		connected:     time.Now(),
-		terminals:     map[string]*sshx.StreamSession{},
+		serverID:       serverID,
+		transferTarget: WorkspaceTransferTarget{ServerID: serverID, Alias: srv.Alias, Host: srv.Host, Port: srv.Port, User: srv.User, HostKey: hostKey},
+		startDir:       startDir,
+		terminalDir:    terminalDir,
+		startupScript:  srv.Connection.StartupScript,
+		conn:           conn,
+		sftp:           sftpClient,
+		auth:           auth,
+		hostKey:        hostKey,
+		connected:      time.Now(),
+		terminals:      map[string]*sshx.StreamSession{},
 	}
 
 	s.wsMu.Lock()
@@ -150,6 +155,19 @@ func (w *workspace) info(workspaceID string, srv *model.Server) *WorkspaceInfo {
 		HostKey:     w.hostKey,
 		ConnectedAt: w.connected.Format("15:04:05"),
 	}
+}
+
+// WaitForWorkspaceDisconnect 等待 SSH 连接中断。主动关闭时工作台已被移除。
+func (s *Service) WaitForWorkspaceDisconnect(workspaceID string) (error, bool) {
+	ws, err := s.getWorkspace(workspaceID)
+	if err != nil {
+		return nil, false
+	}
+	err = ws.conn.Wait()
+	s.wsMu.Lock()
+	defer s.wsMu.Unlock()
+	ws.disconnected = true
+	return err, s.workspaces[workspaceID] == ws
 }
 
 // CloseWorkspace 关闭工作台连接与其中所有终端。
@@ -219,13 +237,30 @@ func (s *Service) ListRemoteDir(workspaceID, path string) ([]sshx.FileEntry, err
 	return ws.sftp.ListDir(path)
 }
 
-// RemoteFileAction 在指定工作台的 SFTP 连接上操作文件。
+// RemoteFileAction 在指定工作台上操作文件。
 func (s *Service) RemoteFileAction(workspaceID, action, target, value string) error {
 	ws, err := s.getWorkspace(workspaceID)
 	if err != nil {
 		return err
 	}
-	return ws.sftp.FileAction(action, target, value)
+	if action != "forceDelete" {
+		return ws.sftp.FileAction(action, target, value)
+	}
+	if !path.IsAbs(target) || strings.ContainsRune(target, 0) {
+		return fmt.Errorf("需要有效的远程绝对路径")
+	}
+	target = path.Clean(target)
+	if target == "/" {
+		return fmt.Errorf("不能删除根目录")
+	}
+	out, status, err := sshx.RunOn(ws.conn, "rm -rf -- "+quoteUserCommand(target))
+	if err != nil {
+		return err
+	}
+	if status != 0 {
+		return fmt.Errorf("删除失败（退出码 %d）: %s", status, strings.TrimSpace(out))
+	}
+	return nil
 }
 
 // ReadRemoteFile 读取远程文件内容。
@@ -239,6 +274,20 @@ func (s *Service) ReadRemoteFile(workspaceID, path string) (string, error) {
 		return "", err
 	}
 	return string(data), nil
+}
+
+// ReadRemoteImage returns the original image bytes encoded for the frontend bridge.
+func (s *Service) ReadRemoteImage(workspaceID, path string) (string, error) {
+	ws, err := s.getWorkspace(workspaceID)
+	if err != nil {
+		return "", err
+	}
+	const previewLimit = 20 << 20
+	data, err := ws.sftp.ReadFileLimited(path, previewLimit)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(data), nil
 }
 
 // WriteRemoteFile 写回远程文件（保存前自动备份为 .bak）。

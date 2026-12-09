@@ -1,7 +1,9 @@
 import { diagnostic, t } from '../i18n';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { pickLocalFile, pickLocalFolder, pickSavePath, Workspace } from '../api';
-import { ClipboardSetText } from '../../wailsjs/runtime/runtime';
+import { EnqueueWorkspaceTransfer } from '../../wailsjs/go/main/App';
+import type { main } from '../../wailsjs/go/models';
+import { ClipboardSetText, EventsOn } from '../../wailsjs/runtime/runtime';
 import { fileTreeMenuItems } from './FileTreeMenu';
 import { useContextMenu } from '../components/ContextMenu';
 import ActionMenu from '../components/ActionMenu';
@@ -12,6 +14,8 @@ interface Props {
   workspaceId: string;
   serverId: string;
   homeDir: string;
+  initialDirectory?: string;
+  onDirectoryChange?(path: string): void;
   onOpenFile(path: string, name: string): void;
   onNotify(kind: 'success' | 'error', msg: string): void;
   hasTerminal: boolean;
@@ -29,7 +33,7 @@ interface TreeNode {
 }
 
 type FilePrompt = {
-  action: 'createFile' | 'createFolder' | 'rename' | 'chmod' | 'delete';
+  action: 'createFile' | 'createFolder' | 'rename' | 'chmod';
   target: string;
   directory: string;
   title: string;
@@ -132,6 +136,8 @@ export default function FileTree({
   workspaceId,
   serverId,
   homeDir,
+  initialDirectory,
+  onDirectoryChange,
   onOpenFile,
   onNotify,
   hasTerminal,
@@ -141,7 +147,7 @@ export default function FileTree({
   const directoryKey = 'termferry.file-tree-directory.' + serverId;
   const favoritesKey = 'termferry.file-tree-favorites.' + serverId;
   const home = homeDir || '/';
-  const [initialPath] = useState(() => savedDirectory(directoryKey) || home);
+  const [initialPath] = useState(() => initialDirectory || savedDirectory(directoryKey) || home);
   // 树根路径（可手动输入跳转到别处）
   const [rootPath, setRootPath] = useState(initialPath);
   const [pathInput, setPathInput] = useState(rootPath);
@@ -158,6 +164,8 @@ export default function FileTree({
 
   const [copied, setCopied] = useState<TreeNode>();
   const [prompt, setPrompt] = useState<FilePrompt>();
+  const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
+  const [deletion, setDeletion] = useState<{ paths: string[]; checked: string[]; force: boolean }>();
   const [promptError, setPromptError] = useState('');
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -185,7 +193,7 @@ export default function FileTree({
 
   useEffect(() => {
     if (promptRef.current && !promptRef.current.open) promptRef.current.showModal();
-  }, [Boolean(prompt)]);
+  }, [Boolean(prompt || deletion)]);
 
   const loadDir = useCallback(
     async (path: string, reportError: (message: string) => void = (message) => notifyRef.current('error', message)): Promise<TreeNode[] | null> => {
@@ -229,12 +237,13 @@ export default function FileTree({
       const loaded = entries;
       if (loaded) setChildren((cur) => ({ ...cur, [path]: loaded }));
       setLoadingInitialPath(false);
+      onDirectoryChange?.(path);
     })();
     return () => {
       alive = false;
       navigationRequest.current++;
     };
-  }, [initialPath, home, loadDir]);
+  }, [initialPath, home, loadDir, onDirectoryChange]);
 
   const navigateDirectory = async (path: string) => {
     const request = ++navigationRequest.current;
@@ -248,7 +257,9 @@ export default function FileTree({
     setRootPath(path);
     setPathInput(path);
     setExpanded(new Set());
+    setSelectedPaths([]);
     saveDirectory(directoryKey, path);
+    onDirectoryChange?.(path);
   };
 
   // 展开 / 收起目录
@@ -292,6 +303,13 @@ export default function FileTree({
     if (entries) setChildren((cur) => ({ ...cur, [directory]: entries }));
   };
 
+  useEffect(() => EventsOn('workspace:transfer', (job: main.WorkspaceTransfer) => {
+    if (job.workspaceId !== workspaceId || job.status !== 'completed' || job.direction !== 'upload') return;
+    void loadDir(job.remotePath).then((entries) => {
+      if (entries) setChildren((current) => ({ ...current, [job.remotePath]: entries }));
+    });
+  }), [workspaceId, loadDir]);
+
   const run = async (operation: () => Promise<void>, showError = (message: string) => onNotify('error', message)) => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -309,37 +327,68 @@ export default function FileTree({
   const upload = (directory: string, folder: boolean) => run(async () => {
     const localPath = await (folder ? pickLocalFolder() : pickLocalFile());
     if (!localPath) return;
-    if (folder) await Workspace.FileAction(workspaceId, 'uploadFolder', directory, localPath);
-    else await Workspace.Upload(workspaceId, localPath, directory);
-    await refresh(directory);
-    onNotify('success', t("上传完成"));
+    await EnqueueWorkspaceTransfer(workspaceId, 'upload', localPath, directory, folder);
+    onNotify('success', t("已加入传输队列"));
   });
+
+  const updatePaths = (target: string, directory: string, newPath?: string) => {
+    onPathChange(target, newPath);
+    const matches = (p: string) => p === target || p.startsWith(target + '/');
+    const savedFavorites = readFavorites(favoritesKey);
+    if (savedFavorites.some(matches)) {
+      updateFavorites([...new Set(savedFavorites.flatMap((path) =>
+        matches(path) ? (newPath ? [newPath + path.slice(target.length)] : []) : [path],
+      ))]);
+    }
+    setChildren((cur) => Object.fromEntries(Object.entries(cur).filter(([p]) => !matches(p))));
+    setExpanded((cur) => new Set([...cur].filter((p) => !matches(p))));
+    setCopied((cur) => cur && matches(cur.path)
+      ? newPath ? { ...cur, path: newPath + cur.path.slice(target.length) } : undefined
+      : cur);
+    const remembered = savedDirectory(directoryKey);
+    if (remembered && matches(remembered)) {
+      saveDirectory(directoryKey, newPath ? newPath + remembered.slice(target.length) : directory);
+    }
+    setSelectedPaths((current) => current.filter((p) => !matches(p)));
+  };
+
+  const submitDeletion = () => run(async () => {
+    if (!deletion?.checked.length) return;
+    setPromptError('');
+    const targets = deletion.checked.filter((target) =>
+      !deletion.checked.some((parent) => parent !== target && target.startsWith(parent + '/')));
+    const remaining = new Set(deletion.paths);
+    const failed: string[] = [];
+    const directories = new Set<string>();
+    for (const target of targets) {
+      const directory = parentDirectory(target);
+      directories.add(directory);
+      try {
+        await Workspace.FileAction(workspaceId, deletion.force ? 'forceDelete' : 'delete', target, '');
+        updatePaths(target, directory);
+        for (const item of remaining) {
+          if (item === target || item.startsWith(target + '/')) remaining.delete(item);
+        }
+      } catch (error) {
+        failed.push(target + ' · ' + diagnostic(error));
+      }
+    }
+    await Promise.all([...directories].map(refresh));
+    if (failed.length) {
+      setDeletion({ ...deletion, paths: [...remaining], checked: deletion.checked.filter((target) => remaining.has(target)) });
+      setPromptError(failed.join('\n'));
+    } else {
+      setDeletion(undefined);
+      onNotify('success', t("{0}完成", t("删除")));
+    }
+  }, setPromptError);
 
   const submit = (operation: FilePrompt) => run(async () => {
     setPromptError('');
     await Workspace.FileAction(workspaceId, operation.action, operation.target, operation.value);
     setPrompt(undefined);
-    if (operation.action === 'rename' || operation.action === 'delete') {
-      const newPath = operation.action === 'rename'
-        ? operation.directory.replace(/\/$/, '') + '/' + operation.value
-        : undefined;
-      onPathChange(operation.target, newPath);
-      const matches = (p: string) => p === operation.target || p.startsWith(operation.target + '/');
-      const savedFavorites = readFavorites(favoritesKey);
-      if (savedFavorites.some(matches)) {
-        updateFavorites([...new Set(savedFavorites.flatMap((path) =>
-          matches(path) ? (newPath ? [newPath + path.slice(operation.target.length)] : []) : [path],
-        ))]);
-      }
-      setChildren((cur) => Object.fromEntries(Object.entries(cur).filter(([p]) => !matches(p))));
-      setExpanded((cur) => new Set([...cur].filter((p) => !matches(p))));
-      setCopied((cur) => cur && matches(cur.path)
-        ? newPath ? { ...cur, path: newPath + cur.path.slice(operation.target.length) } : undefined
-        : cur);
-      const remembered = savedDirectory(directoryKey);
-      if (remembered && matches(remembered)) {
-        saveDirectory(directoryKey, newPath ? newPath + remembered.slice(operation.target.length) : operation.directory);
-      }
+    if (operation.action === 'rename') {
+      updatePaths(operation.target, operation.directory, operation.directory.replace(/\/$/, '') + '/' + operation.value);
     }
     await refresh(operation.directory);
     if (operation.action === 'createFile' || operation.action === 'createFolder') {
@@ -364,15 +413,20 @@ export default function FileTree({
         break;
       case 'rename':
       case 'chmod':
-      case 'delete':
         if (entry) {
           setPrompt({
             action,
             target: entry.path,
             directory: parentDirectory(entry.path),
-            title: { rename: t("重命名"), chmod: t("修改权限"), delete: t("删除") }[action],
+            title: action === 'rename' ? t("重命名") : t("修改权限"),
             value: action === 'rename' ? entry.name : '',
           });
+        }
+        break;
+      case 'delete':
+        if (entry) {
+          const paths = selectedPaths.includes(entry.path) ? selectedPaths : [entry.path];
+          setDeletion({ paths, checked: [], force: false });
         }
         break;
       case 'copy':
@@ -406,10 +460,9 @@ export default function FileTree({
         if (entry) void run(async () => {
           const localPath = await pickSavePath(entry.name);
           if (!localPath) return;
-          if (entry.isDir && !entry.isLink) await Workspace.FileAction(workspaceId, 'downloadFolder', entry.path, localPath);
-          else if (entry.isDir) throw new Error(t("请打开链接指向的目录后下载"));
-          else await Workspace.Download(workspaceId, entry.path, localPath);
-          onNotify('success', t("已下载到 ") + localPath);
+          if (entry.isDir && entry.isLink) throw new Error(t("请打开链接指向的目录后下载"));
+          await EnqueueWorkspaceTransfer(workspaceId, 'download', localPath, entry.path, entry.isDir);
+          onNotify('success', t("已加入传输队列"));
         });
         break;
       case 'cd':
@@ -445,9 +498,17 @@ export default function FileTree({
     return (
       <React.Fragment key={node.path}>
         <div
-          className="tree-row"
+          className="tree-row" data-selected={selectedPaths.includes(node.path) || undefined}
           style={{ paddingLeft: 8 + depth * 14 }}
-          onClick={() => activate(node)}
+          onClick={(event) => {
+            if (event.metaKey || event.ctrlKey) {
+              setSelectedPaths((current) => current.includes(node.path)
+                ? current.filter((target) => target !== node.path) : [...current, node.path]);
+              return;
+            }
+            setSelectedPaths([]);
+            activate(node);
+          }}
           onContextMenu={(event) => showFileMenu(event, node)}
           title={`${node.path}${node.isDir ? '' : `　${fmtSize(node.size)}　${node.modTime}`}`}
         >
@@ -564,6 +625,50 @@ export default function FileTree({
         {visibleRoot.map((n) => renderNode(n, 0))}
       </div>
 
+      {deletion && (
+        <dialog ref={promptRef} className="file-action-dialog file-delete-dialog" aria-labelledby="file-delete-title"
+          onCancel={(event) => { event.preventDefault(); if (!busy) setDeletion(undefined); }}>
+          <form onSubmit={(event) => { event.preventDefault(); void submitDeletion(); }}>
+            <span className="file-delete-warning" aria-hidden="true">!</span>
+            <div className="file-delete-content">
+              <h2 id="file-delete-title">{t("请勾选确认需要删除的项目")}</h2>
+              <ul className="file-delete-list">
+                {deletion.paths.map((target) => (
+                  <li key={target}>
+                    <label><input type="checkbox" disabled={busy} checked={deletion.checked.includes(target)}
+                      onChange={(event) => setDeletion({ ...deletion, checked: event.target.checked
+                        ? [...deletion.checked, target] : deletion.checked.filter((item) => item !== target) })} />
+                      <span>{target}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+              {promptError && <p className="alert alert-error file-delete-error" role="alert">{promptError}</p>}
+              <footer className="file-delete-footer">
+                <label><input type="checkbox" disabled={busy}
+                  checked={deletion.checked.length === deletion.paths.length}
+                  ref={(input) => {
+                    if (input) input.indeterminate = deletion.checked.length > 0 && deletion.checked.length < deletion.paths.length;
+                  }}
+                  onChange={(event) => setDeletion({ ...deletion, checked: event.target.checked ? deletion.paths : [] })} />
+                  {t("全选")}
+                </label>
+                <label><input type="checkbox" disabled={busy} checked={deletion.force}
+                  onChange={(event) => setDeletion({ ...deletion, force: event.target.checked })} />
+                  {t("强制删除（rm -rf）")}
+                </label>
+                <div className="file-delete-buttons">
+                  <button type="button" className="btn btn-ghost" autoFocus disabled={busy}
+                    onClick={() => setDeletion(undefined)}>{t("取消")}</button>
+                  <button type="submit" className="btn btn-danger-ghost" disabled={busy || !deletion.checked.length}>
+                    {busy ? t("处理中…") : t("删除")}
+                  </button>
+                </div>
+              </footer>
+            </div>
+          </form>
+        </dialog>
+      )}
       {prompt && (
         <dialog ref={promptRef} className="file-action-dialog" aria-label={prompt.title} onCancel={(event) => {
           event.preventDefault();
@@ -576,27 +681,23 @@ export default function FileTree({
             <div className="modal-head modal-title">{prompt.title}</div>
             <div className="modal-body">
               <div className="file-action-path" title={prompt.target}>{prompt.target}</div>
-              {prompt.action === 'delete' ? (
-                <p>{t("确定删除此项及其包含的内容？")}</p>
-              ) : (
-                <label className="field">
-                  <span className="field-label">{prompt.action === 'chmod' ? t("八进制权限") : t("名称")}</span>
-                  <input
-                    className="input"
-                    autoFocus
-                    required
-                    disabled={busy}
-                    value={prompt.value}
-                    placeholder={prompt.action === 'chmod' ? t("例如 755 或 0644") : undefined}
-                    onChange={(event) => setPrompt({ ...prompt, value: event.target.value })}
-                  />
-                </label>
-              )}
+              <label className="field">
+                <span className="field-label">{prompt.action === 'chmod' ? t("八进制权限") : t("名称")}</span>
+                <input
+                  className="input"
+                  autoFocus
+                  required
+                  disabled={busy}
+                  value={prompt.value}
+                  placeholder={prompt.action === 'chmod' ? t("例如 755 或 0644") : undefined}
+                  onChange={(event) => setPrompt({ ...prompt, value: event.target.value })}
+                />
+              </label>
               {promptError && <p className="alert alert-error" role="alert">{promptError}</p>}
               <div className="modal-footer">
                 <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setPrompt(undefined)}>{t("取消")}</button>
-                <button type="submit" className={'btn ' + (prompt.action === 'delete' ? 'btn-danger-ghost' : 'btn-primary')} disabled={busy}>
-                  {busy ? t("处理中…") : prompt.action === 'delete' ? t("删除") : t("确定")}
+                <button type="submit" className="btn btn-primary" disabled={busy}>
+                  {busy ? t("处理中…") : t("确定")}
                 </button>
               </div>
             </div>

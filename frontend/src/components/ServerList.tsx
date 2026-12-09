@@ -121,7 +121,7 @@ export default function ServerList(p: Props) {
       if (!left.expiryDate || !right.expiryDate) return Number(!left.expiryDate) - Number(!right.expiryDate);
       return left.expiryDate.localeCompare(right.expiryDate) * direction;
     }
-    return left[field].localeCompare(right[field], currentLanguage(), { numeric: true }) * direction;
+    return left[field].localeCompare(right[field], locale, { numeric: true }) * direction;
   }) : filtered;
   const groupedRows = new Map<string, ServerWithKeys[]>();
   if (groupedView) {

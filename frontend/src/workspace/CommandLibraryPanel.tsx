@@ -2,14 +2,23 @@ import { currentLanguage, t } from '../i18n';
 import Dropdown from '../components/Dropdown';
 import { copyMenuText, useContextMenu } from '../components/ContextMenu';
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { commandRunsOnSend, defaultGroup } from './commandLibrary';
+import { commandRunsOnSend, commandText, commandUsage, defaultGroup } from './commandLibrary';
 import type { CommandLibrary, Shortcut } from './commandLibrary';
+
+const compactHistoryCount = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+
+function formatHistoryCount(count: number) {
+  if (count < 100) return String(count);
+  if (count < 1000) return `${Math.round(count / 100) / 10}K`;
+  return compactHistoryCount.format(count);
+}
 
 interface Props {
   shortcuts: Shortcut[];
   groups: string[];
   collapsedGroups: string[];
   history: string[];
+  historyCounts: CommandLibrary['historyCounts'];
   canSend: boolean;
   onSelect(command: string): void;
   onPasteToInput(command: string): void;
@@ -19,12 +28,14 @@ interface Props {
   onDeleteHistory(command: string): void;
   onClearHistory(): void;
   onChange(update: (current: CommandLibrary) => CommandLibrary): void;
-  onClose(): void;
+  view: 'shortcuts' | 'history';
 }
 
 const commandIcons = {
   chevron: 'm9 6 6 6-6 6',
   add: 'M12 5v14M5 12h14',
+  check: 'm5 12 4 4L19 6',
+  close: 'm6 6 12 12M18 6 6 18',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z',
   run: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM10 8l6 4-6 4Z',
   terminal: 'M3 5h18v14H3zM7 9l3 3-3 3m6 0h4',
@@ -39,8 +50,9 @@ function commandIcon(icon: keyof typeof commandIcons) {
     strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={commandIcons[icon]} /></svg>;
 }
 
-function CommandDialog({ title, onClose, children }: {
+function CommandDialog({ title, groupDialog = false, onClose, children }: {
   title: string;
+  groupDialog?: boolean;
   onClose(): void;
   children: React.ReactNode;
 }) {
@@ -54,10 +66,18 @@ function CommandDialog({ title, onClose, children }: {
   }, []);
 
   return (
-    <dialog ref={dialog} className="modal command-dialog" aria-labelledby={titleId}
+    <dialog ref={dialog} className={`modal command-dialog${groupDialog ? ' command-group-dialog' : ''}`} aria-labelledby={titleId}
       onCancel={(event) => { event.preventDefault(); onClose(); }}>
       <header className="modal-head">
-        <h2 className="modal-title" id={titleId}>{title}</h2>
+        <div className="command-dialog-heading">
+          {groupDialog && <span className="command-group-heading-icon">{commandIcon('folder')}</span>}
+          <h2 className="modal-title" id={titleId}>{title}</h2>
+        </div>
+        {groupDialog && (
+          <button type="button" className="icon-btn command-group-close" aria-label={t("关闭")} title={t("关闭")} onClick={onClose}>
+            {commandIcon('close')}
+          </button>
+        )}
       </header>
       <div className="modal-body">{children}</div>
     </dialog>
@@ -66,13 +86,14 @@ function CommandDialog({ title, onClose, children }: {
 
 export default function CommandLibraryPanel(p: Props) {
   const openContextMenu = useContextMenu();
-  const [view, setView] = useState<'shortcuts' | 'history'>('shortcuts');
+  const { view } = p;
   const [filter, setFilter] = useState('');
   const [editing, setEditing] = useState<Shortcut>();
   const [managing, setManaging] = useState(false);
   const [renaming, setRenaming] = useState<string>();
   const [groupName, setGroupName] = useState('');
   const [groupError, setGroupError] = useState('');
+  const groupInputId = useId();
   const [draggedCommandId, setDraggedCommandId] = useState<string>();
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' | 'inside' }>();
   const query = filter.trim().toLowerCase();
@@ -80,7 +101,8 @@ export default function CommandLibraryPanel(p: Props) {
   const groups = [...namedGroups, defaultGroup];
   const groupLabel = (group: string) => group === defaultGroup ? t(defaultGroup) : group;
   const history = p.history.filter((command) => command.toLowerCase().includes(query));
-  const shortcuts = p.shortcuts.filter((item) => [item.name, item.command, item.group].some((value) => value.toLowerCase().includes(query)));
+  const shortcuts = p.shortcuts.filter((item) =>
+    [item.name, item.command, item.group, t(item.note ?? '')].some((value) => value.toLowerCase().includes(query)));
 
   const editGroup = (group?: string) => {
     setRenaming(group);
@@ -171,12 +193,12 @@ export default function CommandLibraryPanel(p: Props) {
     stopDragging();
   };
 
-  const sendTarget = (command: string, name?: string) => {
+  const sendTarget = (command: string, name?: string, note?: string) => {
     const runs = commandRunsOnSend(command);
     const actionHint = p.canSend ? (runs ? t("双击发送并执行") : t("双击填入终端")) : t("等待终端连接");
     return (
       <button type="button" className="command-library-text" aria-disabled={!p.canSend}
-        title={name ? name + '\n' + actionHint : actionHint}
+        title={[name, note && t(note), actionHint].filter(Boolean).join('\n')}
         onDoubleClick={() => { if (p.canSend) p.onSelect(command); }}
         onClick={(event) => { if (p.canSend && event.detail === 0) p.onSelect(command); }}>
         {name
@@ -205,14 +227,6 @@ export default function CommandLibraryPanel(p: Props) {
 
   return (
     <section className="command-library" aria-label={t("命令库")}>
-      <div className="command-library-toolbar">
-        <button className={'btn btn-sm ' + (view === 'shortcuts' ? 'btn-primary' : 'btn-ghost')}
-          aria-pressed={view === 'shortcuts'} onClick={() => { setView('shortcuts'); setEditing(undefined); setManaging(false); }}>{t("快捷命令")}</button>
-        <button className={'btn btn-sm ' + (view === 'history' ? 'btn-primary' : 'btn-ghost')}
-          aria-pressed={view === 'history'} onClick={() => { setView('history'); setEditing(undefined); setManaging(false); }}>{t("命令历史")}</button>
-        <button className="btn btn-ghost btn-sm command-library-close" type="button" aria-label={t("收起命令库")}
-          title={t("收起命令库")} onClick={p.onClose}>×</button>
-      </div>
       <div className="command-library-content">
         <div className="command-library-search">
           <input className="input" type="search" aria-label={t("搜索命令")} placeholder={t("搜索命令")} value={filter}
@@ -287,7 +301,7 @@ export default function CommandLibraryPanel(p: Props) {
                             }
                           }}
                           onDragLeave={clearDropTarget} onDrop={(event) => moveShortcut(event, group, item.id)}>
-                          {sendTarget(item.command, item.name)}
+                          {sendTarget(item.command, item.name, item.note)}
                           <button type="button" className="btn btn-ghost btn-sm command-row-menu" aria-haspopup="menu"
                             aria-label={t("打开「{0}」的操作菜单", item.name)}
                             onClick={(event) => openCommandMenu(event, item)}>⋯</button>
@@ -304,6 +318,8 @@ export default function CommandLibraryPanel(p: Props) {
             {!history.length && <p className="hint">{t("没有匹配的历史命令")}</p>}
             {history.map((command) => {
               const saved = p.shortcuts.some((item) => item.command === command);
+              const saveLabel = saved ? t("已加入") : t("加入快捷命令");
+              const count = commandUsage(p.historyCounts, commandText(command));
               return (
                 <div className="command-library-row" key={command}
                   onContextMenu={(event) => openContextMenu(event, t("历史命令操作"), [
@@ -311,10 +327,14 @@ export default function CommandLibraryPanel(p: Props) {
                     [{ label: t("增加到快捷命令"), icon: commandIcon('add'), disabled: saved, run: () => p.onAddHistory(command) }],
                   ])}>
                   {sendTarget(command)}
-                  <button className="btn btn-ghost btn-sm" disabled={saved} onClick={() => p.onAddHistory(command)}>
-                    {saved ? t("已加入") : t("加入快捷命令")}
+                  <span className="command-history-count" title={t("使用次数 {0}", count.toLocaleString(currentLanguage()))}>
+                    {t("{0} 次", formatHistoryCount(count))}
+                  </span>
+                  <button type="button" className="btn command-history-action command-history-save"
+                    aria-label={saveLabel} title={saveLabel} disabled={saved} onClick={() => p.onAddHistory(command)}>
+                    {commandIcon(saved ? 'check' : 'add')}
                   </button>
-                  <button type="button" className="btn btn-danger-ghost btn-sm command-history-delete"
+                  <button type="button" className="btn btn-danger-ghost command-history-action"
                     aria-label={t("删除此条历史命令")} title={t("删除此条历史命令")} onClick={() => p.onDeleteHistory(command)}>
                     {commandIcon('delete')}
                   </button>
@@ -325,26 +345,37 @@ export default function CommandLibraryPanel(p: Props) {
         )}
       </div>
       {(managing || renaming) && (
-        <CommandDialog title={managing ? t("管理分组") : t("编辑分组")} onClose={() => { setManaging(false); editGroup(); }}>
+        <CommandDialog groupDialog title={managing ? t("管理分组") : t("编辑分组")}
+          onClose={() => { setManaging(false); editGroup(); }}>
           <form className="command-group-actions" onSubmit={saveGroup}>
-            <input className="input input-sm" autoFocus aria-label={renaming ? t("修改分组名称") : t("新分组名称")}
-              placeholder={renaming ? t("修改分组名称") : t("新分组名称")} value={groupName}
-              onChange={(event) => { setGroupName(event.target.value); setGroupError(''); }} />
-            <button className="btn btn-primary btn-sm" disabled={!groupName.trim()}>{renaming ? t("保存") : t("新建分组")}</button>
-            {renaming && <button type="button" className="btn btn-ghost btn-sm" onClick={() => editGroup()}>{t("取消")}</button>}
-          </form>
-          {groupError && <p className="hint" role="alert">{groupError}</p>}
-          {managing && namedGroups.map((group) => (
-            <div className="command-library-row" key={group}>
-              <strong className="command-group-name" title={group}>{group}</strong>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => editGroup(group)}>{t("重命名")}</button>
-              <button type="button" className="btn btn-danger-ghost btn-sm" onClick={() => changeGroup(group)}>{t("删除分组")}</button>
+            <label htmlFor={groupInputId}>{renaming ? t("修改分组名称") : t("新分组名称")}</label>
+            <div className="command-group-fields">
+              <input id={groupInputId} key={renaming ?? ''} className="input" autoFocus value={groupName}
+                aria-invalid={!!groupError} aria-describedby={groupError ? groupInputId + '-error' : undefined}
+                onChange={(event) => { setGroupName(event.target.value); setGroupError(''); }} />
+              <button type="submit" className="btn btn-primary" disabled={!groupName.trim()}>
+                {!renaming && commandIcon('add')}{renaming ? t("保存") : t("新建分组")}
+              </button>
+              {renaming && <button type="button" className="btn btn-ghost" onClick={() => editGroup()}>{t("取消")}</button>}
             </div>
-          ))}
+            {groupError && <p className="command-group-error" id={groupInputId + '-error'} role="alert">{groupError}</p>}
+          </form>
           {managing && (
             <>
-              <p className="hint">{t("删除分组后，组内命令移到「未分组」。")}</p>
-              <footer className="modal-footer">
+              {namedGroups.length ? (
+                <ul className="command-group-list" aria-label={t("分组")}>
+                  {namedGroups.map((group) => (
+                    <li className="command-group-row" key={group}>
+                      {commandIcon('folder')}
+                      <strong className="command-group-name" title={group}>{group}</strong>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => editGroup(group)}>{t("重命名")}</button>
+                      <button type="button" className="btn btn-danger-ghost btn-sm" onClick={() => changeGroup(group)}>{t("删除分组")}</button>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="command-group-empty">{t("还没有自定义分组")}</p>}
+              <footer className="modal-footer command-group-footer">
+                {namedGroups.length > 0 && <p>{t("删除分组后，组内命令移到「未分组」。")}</p>}
                 <button className="btn btn-ghost" type="button" onClick={() => { setManaging(false); editGroup(); }}>{t("完成")}</button>
               </footer>
             </>
@@ -369,6 +400,10 @@ export default function CommandLibraryPanel(p: Props) {
               <textarea className="input mono" rows={3} required value={editing.command}
                 onChange={(event) => setEditing({ ...editing, command: event.target.value })} />
               <span className="field-hint">{t("命令末尾留一个回车，双击发送时直接执行。")}</span>
+            </label>
+            <label className="field command-library-command">{t("备注")}
+              <textarea className="input" rows={2} value={t(editing.note ?? '')}
+                onChange={(event) => setEditing({ ...editing, note: event.target.value })} />
             </label>
             <footer className="modal-footer">
               <button className="btn btn-ghost" type="button" onClick={() => setEditing(undefined)}>{t("取消")}</button>

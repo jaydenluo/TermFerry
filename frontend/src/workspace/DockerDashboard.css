@@ -1,0 +1,191 @@
+.docker-dashboard {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px;
+}
+
+.docker-dashboard[hidden] { display: none; }
+
+.docker-dashboard-toolbar,
+.docker-container-heading,
+.docker-log-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.docker-container-heading strong,
+.docker-log-heading strong,
+.docker-project h3,
+.docker-container-image {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.docker-dashboard-list {
+  overflow-y: auto;
+  min-height: 0;
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+
+.docker-project {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  min-width: 0;
+}
+
+.docker-project h3 {
+  margin: 0;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 8px 8px 0 0;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+
+.docker-project ul { margin: 0; padding: 0; list-style: none; }
+.docker-project li { display: grid; min-width: 0; gap: 4px; padding: 7px 9px; }
+.docker-project li + li { border-top: 1px solid var(--border); }
+
+.docker-container-heading strong,
+.docker-log-heading strong { font: 600 12px/1.4 var(--mono); }
+
+.docker-container-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.docker-container-state [data-health] {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--panel-2);
+}
+
+.docker-container-state[data-state="running"] > span:first-child,
+.docker-container-state [data-health="healthy"] { color: var(--accent); }
+
+.docker-container-state [data-health="unhealthy"] { color: var(--danger); }
+
+.docker-container-image,
+.docker-container-ports {
+  color: var(--text-2);
+  font: 11px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.docker-log-live { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+
+.docker-log-output {
+  flex: 1;
+  min-height: 70px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  font: 11px/1.5 var(--mono);
+}
+
+.docker-dashboard-message { margin: 0; color: var(--text-2); overflow-wrap: anywhere; font-size: 12px; }
+.docker-dashboard-message[role="alert"] { color: var(--danger); }
+
+.docker-dashboard {
+  background: var(--bg);
+  gap: 12px;
+  padding: 18px 22px;
+  overflow: auto;
+}
+
+.container-page-header,
+.container-page-controls,
+.container-host-status,
+.container-detail-tabs,
+.container-control {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.container-page-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.container-page-header h1 { margin: 0; font-size: 22px; }
+.container-page-header h1 span { margin-inline-start: 8px; color: var(--text-3); font: 13px var(--mono); }
+.container-page-controls, .container-host-status { flex-wrap: wrap; }
+.container-control { gap: 6px; color: var(--text-2); font-size: 12px; }
+.container-control select { width: auto; max-width: min(280px, 55vw); }
+.container-host-status { color: var(--text-2); font-size: 12px; }
+.container-connection::before { content: ''; display: inline-block; margin-inline-end: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+.container-connection[data-connected="true"]::before { background: var(--accent); }
+.container-monitor-toggle { display: inline-flex; align-items: center; gap: 5px; margin-inline-start: auto; }
+.container-detail-tabs [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.container-table { width: 100%; border-collapse: collapse; text-align: start; }
+.container-table :is(th, td) { text-align: start; padding: 8px 10px; border-top: 1px solid var(--border); }
+.container-table th { font-size: 12px; color: var(--text-2); }
+.container-table td:nth-child(4) { white-space: nowrap; }
+.container-name {
+  padding: 0;
+  text-align: start;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font: 600 13px var(--mono);
+  overflow-wrap: anywhere;
+}
+.container-name:hover { text-decoration: underline; }
+.container-trends { display: grid; gap: 12px; }
+.container-summaries, .container-trend-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.container-summaries section, .resource-trend {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.container-summaries h3, .resource-trend h3 { margin: 0 0 8px; font-size: 13px; }
+.container-summaries dl { display: flex; flex-wrap: wrap; gap: 12px 22px; margin: 0; }
+.container-summaries dt { color: var(--text-3); font-size: 11px; }
+.container-summaries dd { margin: 3px 0 0; font: 600 15px var(--mono); }
+.resource-trend {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 8px;
+}
+.resource-trend h3, .resource-trend-legend { grid-column: 1 / -1; }
+.resource-trend canvas { display: block; width: 100%; height: 105px; }
+.resource-trend-scale, .resource-trend-times, .resource-trend-legend { color: var(--text-3); font-size: 10px; }
+.resource-trend-scale { display: flex; flex-direction: column; justify-content: space-between; padding-block: 2px; }
+.resource-trend-times { display: flex; justify-content: space-between; gap: 5px; grid-column: 2; margin-top: 4px; }
+.resource-trend-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; min-height: 16px; }
+.resource-trend-legend span { display: inline-flex; gap: 4px; align-items: center; }
+.resource-trend-legend i { width: 9px; height: 2px; }
+.resource-trend-legend strong { color: var(--text); }
+.docker-dashboard .docker-log-output { min-height: 230px; white-space: pre-wrap; font-size: 12px; }
+@media (max-width: 750px) {
+  .container-summaries, .container-trend-grid { grid-template-columns: minmax(0, 1fr); }
+}

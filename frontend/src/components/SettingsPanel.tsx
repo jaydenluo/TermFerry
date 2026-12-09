@@ -1,6 +1,10 @@
 import { diagnostic, t } from '../i18n';
 import React from 'react';
 import Dropdown from './Dropdown';
+import AppUpdateSettings from './AppUpdateSettings';
+import ConfigurationBackupSettings from './ConfigurationBackupSettings';
+import type { CommandLibrary } from '../workspace/commandLibrary';
+import type { useAppUpdate } from './useAppUpdate';
 import type { LanguagePreference } from '../i18n';
 import type { AppInfo, ScheduleConfig } from '../types';
 import type { Theme } from '../theme';
@@ -11,10 +15,14 @@ interface Props {
   theme: Theme;
   onThemeChange(theme: Theme): void;
   info: AppInfo | null;
+  update: ReturnType<typeof useAppUpdate>;
   schedule: ScheduleConfig;
   onScheduleChange(cfg: ScheduleConfig): Promise<void>;
   onOpenDataDir(): void;
   onOpenKeyDir(): void;
+  commandLibrary: CommandLibrary;
+  onCommandLibraryChange(update: (current: CommandLibrary) => CommandLibrary): void;
+  onConfigurationImported(): Promise<unknown>;
 }
 
 export default function SettingsPanel(p: Props) {
@@ -123,7 +131,7 @@ export default function SettingsPanel(p: Props) {
             {saved && <span className="tone-ok" role="status">{t("已保存")}</span>}
           </div>
           <p className="settings-cron-hint" id="settings-cron-hint">
-            {t("使用标准 5 段格式。")}<code>0 3 * * *</code>{' '}{t("表示每天凌晨 3 点。")}
+            {t("使用标准 5 段格式。")}{' '}<code>0 3 * * *</code>{' '}{t("表示每天凌晨 3 点。")}
           </p>
           {error && <p className="settings-save-error" role="alert">{error}</p>}
         </form>
@@ -156,6 +164,11 @@ export default function SettingsPanel(p: Props) {
             </ul>
           </details>
         </section>
+
+        <ConfigurationBackupSettings commandLibrary={p.commandLibrary}
+          onCommandLibraryChange={p.onCommandLibraryChange} onImported={p.onConfigurationImported} />
+
+        <AppUpdateSettings update={p.update} currentVersion={p.info?.version} />
 
         <section className="settings-card" aria-labelledby="about-title">
           <h2 id="about-title">{t("应用信息")}</h2>

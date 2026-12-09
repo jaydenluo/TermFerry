@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [v1.1.0] - 2026-12-09
+
+- 新增 Linux 桌面安装包，提供 x86-64 和 ARM64 的 Debian/Ubuntu `.deb` 与 Fedora `.rpm`。
+- 新增软件更新。macOS 和 Windows 可检查 GitHub 稳定版，经确认后下载、校验、安装并重启。
+
+- SSH 工作台新增终端输入建议、终端搜索和断线重连入口，更新文件编辑与右侧栏操作。
+- 支持从工作台安装 Codex、修改 API Key，以及安装 Docker 和 Compose、编辑 Docker Hub 镜像源与查看容器。
+- SFTP 工作台新增传输队列与远程图片预览。设置新增配置备份和恢复入口。
+- 更新中英文 README，加入从密码切换到 SSH 密钥登录及按用户配置密钥限制的步骤和截图。
+
 ## [v1.0.0] - 2026-12-09
 
 - 首次发布 TermFerry，提供 macOS 通用 DMG、Windows x64 安装包和便携版。

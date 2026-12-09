@@ -2,9 +2,8 @@ import { diagnostic, t } from '../i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import AppAPI from '../api';
 import type { service } from '../../wailsjs/go/models';
-import { bytes, cpuUsage, networkRates } from '../workspace/WorkspaceMonitor';
+import { bytes, cpuUsage, networkRates, resourceWarningThreshold } from '../workspace/WorkspaceMonitor';
 
-const warningThreshold = 85;
 const batchSize = 4;
 const refreshInterval = 15000;
 const realtimeKey = 'termferry.server-metrics-realtime';
@@ -79,7 +78,7 @@ export function useServerMetrics(active: boolean, ids: string[]) {
 }
 
 function Usage({ label, percent, title }: { label: string; percent?: number; title?: string }) {
-  const high = percent !== undefined && percent >= warningThreshold;
+  const high = percent !== undefined && percent >= resourceWarningThreshold;
   return (
     <div className="inventory-metric" title={title}>
       <span>{label}</span>
@@ -93,7 +92,7 @@ function Usage({ label, percent, title }: { label: string; percent?: number; tit
 
 export default function ServerMetrics({ reading, realtime = true }: { reading?: Reading; realtime?: boolean }) {
   if (!reading?.sample) {
-    return <span className="inventory-metric-unavailable" title={reading?.error}>{reading?.error ? t("暂无指标") : t("采集中…")}</span>;
+    return <span className="inventory-metric-unavailable" title={reading?.error ? diagnostic(reading.error) : undefined}>{reading?.error ? t("暂无指标") : t("采集中…")}</span>;
   }
   const { sample, previous } = reading;
   const cpu = cpuUsage(sample, previous).get('cpu');

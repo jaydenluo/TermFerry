@@ -62,6 +62,7 @@ func (s *Service) InstallCodex(ctx context.Context, workspaceID, method, baseURL
 	}
 	staging := path.Join(configDir, ".termferry-"+uuid.NewString())
 	installPrefix := path.Join(ws.sftp.HomeDir(), ".local")
+	nodePath := codexNodePath(ws.sftp.HomeDir())
 	binary := path.Join(installPrefix, "bin", "codex")
 	q := quoteUserCommand
 	// Serialize installers that target the same remote configuration directory.
@@ -90,12 +91,15 @@ func (s *Service) InstallCodex(ctx context.Context, workspaceID, method, baseURL
 			return "", fmt.Errorf("未找到已安装的 Codex")
 		}
 		if method == "npm" {
-			progress("通过 npm 安装 Codex…")
-			if _, err := runCodexInstallCommand(ctx, ws.conn, "command -v node >/dev/null && command -v npm >/dev/null", ""); err != nil {
-				return "", fmt.Errorf("服务器需要已安装的 Node.js 和 npm，并且 SSH 非交互环境能找到它们")
+			if err := ensureCodexNode(ctx, ws, arch, staging, progress); err != nil {
+				return "", err
 			}
-			if _, err := runCodexInstallCommand(ctx, ws.conn, "npm install --global --prefix "+q(installPrefix)+" --registry https://registry.npmjs.org @openai/codex", ""); err != nil {
+			progress("通过 npm 安装 Codex…")
+			if _, err := runCodexInstallCommand(ctx, ws.conn, nodePath+"npm install --global --prefix "+q(installPrefix)+" --registry https://registry.npmjs.org @openai/codex", ""); err != nil {
 				return "", fmt.Errorf("npm 安装失败，请检查服务器访问 npm 仓库的网络和当前用户目录权限")
+			}
+			if err := linkCodexNodeLauncher(ctx, ws, installPrefix, staging, binary); err != nil {
+				return "", err
 			}
 		} else {
 			progress("运行 Codex 官方安装脚本…")
@@ -104,7 +108,7 @@ func (s *Service) InstallCodex(ctx context.Context, workspaceID, method, baseURL
 			}
 		}
 	}
-	version, err := runCodexInstallCommand(ctx, ws.conn, q(binary)+" --version", "")
+	version, err := runCodexInstallCommand(ctx, ws.conn, nodePath+q(binary)+" --version", "")
 	if err != nil {
 		return "", fmt.Errorf("Codex 无法在当前 Linux 环境运行（%s）", arch)
 	}
@@ -143,7 +147,7 @@ func (s *Service) InstallCodex(ctx context.Context, workspaceID, method, baseURL
 	if err := ws.sftp.WriteFile(stagedConfig, content, false); err != nil {
 		return "", fmt.Errorf("上传 Codex 配置失败: %w", err)
 	}
-	login := "env CODEX_HOME=" + q(staging) + " " + q(binary) + " login "
+	login := nodePath + "env CODEX_HOME=" + q(staging) + " " + q(binary) + " login "
 	if _, err := runCodexInstallCommand(ctx, ws.conn, "umask 077; "+login+"--with-api-key", apiKey+"\n"); err != nil {
 		return "", fmt.Errorf("Codex 写入 API Key 失败")
 	}
@@ -196,20 +200,46 @@ func findCodex(ctx context.Context, ws *workspace) (string, error) {
 	return "", nil
 }
 
-func (s *Service) CodexVersion(ctx context.Context, workspaceID string) (string, error) {
+type CodexInstallation struct {
+	Version string `json:"version"`
+	Source  string `json:"source"`
+}
+
+func (s *Service) GetCodexInstallation(ctx context.Context, workspaceID string) (CodexInstallation, error) {
 	ws, err := s.getWorkspace(workspaceID)
 	if err != nil {
-		return "", err
+		return CodexInstallation{}, err
 	}
 	binary, err := findCodex(ctx, ws)
 	if err != nil || binary == "" {
-		return "", err
+		return CodexInstallation{}, err
 	}
-	version, err := runCodexInstallCommand(ctx, ws.conn, quoteUserCommand(binary)+" --version", "")
+	quotedBinary := quoteUserCommand(binary)
+	version, err := runCodexInstallCommand(ctx, ws.conn, codexNodePath(ws.sftp.HomeDir())+quotedBinary+" --version", "")
 	if err != nil {
-		return "", fmt.Errorf("检测到 Codex，但无法读取版本")
+		return CodexInstallation{}, fmt.Errorf("检测到 Codex，但无法读取版本")
 	}
-	return strings.TrimSpace(version), nil
+	target, _ := runCodexInstallCommand(ctx, ws.conn, "readlink -f "+quotedBinary+" 2>/dev/null || readlink "+quotedBinary+" 2>/dev/null", "")
+	return CodexInstallation{Version: strings.TrimSpace(version), Source: codexInstallationSource(binary, target)}, nil
+}
+
+func codexInstallationSource(binary, target string) string {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = binary
+	} else if !path.IsAbs(target) {
+		target = path.Join(path.Dir(binary), target)
+	}
+	switch {
+	case strings.Contains(target, "/node_modules/@openai/codex/"):
+		return "npm"
+	case strings.HasSuffix(target, "/.local/share/termferry/codex-npm"):
+		return "npm"
+	case strings.Contains(target, "/packages/standalone/"):
+		return "official"
+	default:
+		return "unknown"
+	}
 }
 
 func (s *Service) RemoveCodex(ctx context.Context, workspaceID string) error {
@@ -227,6 +257,10 @@ func (s *Service) RemoveCodex(ctx context.Context, workspaceID string) error {
 	script := `set -eu
 tf_target=$(readlink "$1" 2>/dev/null || true)
 case "$tf_target" in
+  "$3/share/termferry/codex-npm")
+    npm uninstall --global --prefix "$2" @openai/codex
+    if [ "$(readlink "$1" 2>/dev/null || true)" = "$tf_target" ]; then rm -f "$1"; fi
+    ;;
   */node_modules/@openai/codex/*)
     npm uninstall --global --prefix "$2" @openai/codex
     ;;
@@ -245,20 +279,34 @@ case "$tf_target" in
 esac
 [ ! -e "$1" ]`
 	q := quoteUserCommand
-	if _, err := runCodexInstallCommand(ctx, ws.conn, "sh -c "+q(script)+" termferry "+q(binary)+" "+q(prefix)+" "+q(localPrefix), ""); err != nil {
+	if _, err := runCodexInstallCommand(ctx, ws.conn, codexNodePath(ws.sftp.HomeDir())+"sh -c "+q(script)+" termferry "+q(binary)+" "+q(prefix)+" "+q(localPrefix), ""); err != nil {
 		return fmt.Errorf("无法卸载此 Codex，请检查安装来源和当前用户权限")
 	}
 	return nil
 }
 
+const codexInstallerURL = "https://chatgpt.com/codex/install.sh"
+
+// CanDownloadCodexInstaller checks the installer URL through the target server's SSH session.
+func (s *Service) CanDownloadCodexInstaller(ctx context.Context, workspaceID string) (bool, error) {
+	ws, err := s.getWorkspace(workspaceID)
+	if err != nil {
+		return false, err
+	}
+	command := "if command -v curl >/dev/null 2>&1; then " +
+		"curl -fsSL --connect-timeout 3 --max-time 6 -o /dev/null " + quoteUserCommand(codexInstallerURL) +
+		"; else wget -q -T 5 -t 1 -O /dev/null " + quoteUserCommand(codexInstallerURL) + "; fi"
+	_, err = runCodexInstallCommand(ctx, ws.conn, command, "")
+	return err == nil, nil
+}
+
 func installCodexOfficial(ctx context.Context, ws *workspace, configDir, staging, binDir string) error {
-	const installerURL = "https://chatgpt.com/codex/install.sh"
 	q := quoteUserCommand
 	installer := q(path.Join(staging, "install.sh"))
-	download := "curl -fsSL --connect-timeout 8 --max-time 30 " + q(installerURL) + " -o " + installer +
-		" || wget -q -T 15 -O " + installer + " " + q(installerURL)
+	download := "curl -fsSL --connect-timeout 8 --max-time 30 " + q(codexInstallerURL) + " -o " + installer +
+		" || wget -q -T 15 -O " + installer + " " + q(codexInstallerURL)
 	if _, err := runCodexInstallCommand(ctx, ws.conn, download, ""); err != nil {
-		for _, source := range []string{installerURL, "https://raw.githubusercontent.com/openai/codex/rust-v0.174.0/scripts/install/install.sh"} {
+		for _, source := range []string{codexInstallerURL, "https://raw.githubusercontent.com/openai/codex/rust-v0.174.0/scripts/install/install.sh"} {
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 			if err != nil {
 				return err

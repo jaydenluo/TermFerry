@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TermFerry
+Comment=SSH terminal, SFTP transfers, and folder synchronization
+Comment[zh_CN]=SSH 终端、SFTP 文件传输与目录同步
+Exec=termferry
+Icon=termferry
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=SSH;SFTP;Terminal;Sync;

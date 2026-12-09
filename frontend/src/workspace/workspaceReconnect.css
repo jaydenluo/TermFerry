@@ -1,0 +1,29 @@
+.workspace-reconnection {
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-2);
+  padding: 6px 10px;
+}
+
+.workspace-reconnection > form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.workspace-reconnection-message {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.workspace-reconnection-message small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-3);
+}
+
+.workspace-reconnection > form .input {
+  width: min(180px, 100%);
+}

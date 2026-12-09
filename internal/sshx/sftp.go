@@ -93,15 +93,31 @@ func (c *SFTPClient) ListDir(dir string) ([]FileEntry, error) {
 
 // ReadFile 读取远程文件内容。
 func (c *SFTPClient) ReadFile(p string) ([]byte, error) {
+	return c.readFile(p, 0)
+}
+
+// ReadFileLimited rejects files larger than the preview limit.
+func (c *SFTPClient) ReadFileLimited(p string, limit int64) ([]byte, error) {
+	return c.readFile(p, limit)
+}
+
+func (c *SFTPClient) readFile(p string, limit int64) ([]byte, error) {
 	p = normalizeRemotePath(p)
 	f, err := c.sftp.Open(p)
 	if err != nil {
 		return nil, fmt.Errorf("打开文件 %s 失败: %w", p, err)
 	}
 	defer f.Close()
-	data, err := io.ReadAll(f)
+	var reader io.Reader = f
+	if limit > 0 {
+		reader = io.LimitReader(f, limit+1)
+	}
+	data, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, fmt.Errorf("读取文件 %s 失败: %w", p, err)
+	}
+	if limit > 0 && int64(len(data)) > limit {
+		return nil, fmt.Errorf("文件太大，无法预览，请下载后打开")
 	}
 	return data, nil
 }
@@ -269,4 +285,3 @@ func normalizeRemotePath(p string) string {
 	}
 	return path.Clean(p)
 }
-

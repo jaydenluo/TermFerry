@@ -274,6 +274,12 @@ func scanServer(row interface{ Scan(...any) error }) (*model.Server, error) {
 
 // Create 插入服务器。
 func (r *ServerRepo) Create(s *model.Server) error {
+	return insertServer(r.db.sql, s)
+}
+
+func insertServer(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, s *model.Server) error {
 	now := time.Now()
 	if s.CreatedAt.IsZero() {
 		s.CreatedAt = now
@@ -283,7 +289,7 @@ func (r *ServerRepo) Create(s *model.Server) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.db.sql.Exec(`INSERT INTO servers (`+serverCols+`)
+	_, err = db.Exec(`INSERT INTO servers (`+serverCols+`)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.ID, s.Alias, s.Host, s.Port, s.User, s.Group, boolInt(s.PasswordLoginDisabled),
 		s.PasswordAuthState, timeStrPtr(s.LastVerifiedAt), timeStrPtr(s.LastCheckAt),

@@ -71,7 +71,7 @@ export default function DetailPanel(p: Props) {
             <button disabled={p.busy} onClick={async () => {
               try {
                 const res = await AppAPI.EnablePasswordLogin({ serverId: s.id });
-                p.onNotify(res.success ? 'success' : 'error', res.message);
+                p.onNotify(res.success ? 'success' : 'error', diagnostic(res.message));
                 await p.onRefresh();
               } catch (error) {
                 p.onNotify('error', diagnostic(error));
@@ -134,7 +134,7 @@ export default function DetailPanel(p: Props) {
         )}
 
         <div className="section">
-          <div className="section-title">{t("绑定密钥（")}{s.keys.length}）</div>
+          <div className="section-title">{t("绑定密钥（{0}）", s.keys.length)}</div>
           {s.keys.length === 0 ? (
             <div className="empty-inline">{t("尚未绑定任何密钥。执行「开通密钥登录」可为这台机器下发公钥。")}</div>
           ) : (

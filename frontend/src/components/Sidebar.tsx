@@ -5,6 +5,7 @@ import appMark from '../assets/images/app-mark.png';
 const PAGES = [
   { id: 'workspace', label: '远程工作台' },
   { id: 'servers', label: '服务器' },
+  { id: 'containers', label: '容器' },
   { id: "sync", label: "文件同步" },
   { id: 'keys', label: '密钥' },
   { id: 'logs', label: '日志' },
@@ -12,10 +13,12 @@ const PAGES = [
 ] as const;
 
 export type ViewMode = typeof PAGES[number]['id'];
+const sidebarCollapsedKey = 'termferry.sidebar-collapsed';
 
 const NAV_ICON_PATHS: Record<ViewMode, string> = {
   workspace: 'M3 2h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM6 6.5 9 10l-3 3.5m5-.5h3',
   servers: 'M3 2h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Zm-1 8h16M6 6h.1M6 14h.1m4-8h4m-4 8h4',
+  containers: 'm10 2 8 4v8l-8 4-8-4V6l8-4Zm0 8 8-4m-8 4L2 6m8 4v8',
   sync: 'M3 7h14m-5-5 5 5-5 5m5 1H3m5-5-5 5 5 5',
   keys: 'M10.5 10.2a5 5 0 1 0-3.7-3.7L2 11.3V18h5v-3h3v-3l1.8-1.8M14 6h.01',
   logs: 'M4 2h8l4 4v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V2Zm8 0v4h4M7 9h6m-6 3h6m-6 3h4',
@@ -31,8 +34,23 @@ export default function Sidebar({
   runningTaskCount: number;
   onViewChange(view: ViewMode): void;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(sidebarCollapsedKey) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const toggleLabel = collapsed ? t("展开侧栏") : t("折叠侧栏");
+  const toggleCollapsed = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    try {
+      localStorage.setItem(sidebarCollapsedKey, String(next));
+    } catch {
+      // 无法保存时，本次会话仍可折叠或展开。
+    }
+  };
 
   return (
     <aside className={`app-sidebar${collapsed ? ' is-collapsed' : ''}`}>
@@ -68,7 +86,7 @@ export default function Sidebar({
         aria-label={toggleLabel}
         title={toggleLabel}
         aria-expanded={!collapsed}
-        onClick={() => setCollapsed((current) => !current)}
+        onClick={toggleCollapsed}
       >
         <span className="sidebar-icon sidebar-toggle-icon" aria-hidden="true" />
         <span className="sidebar-link-label">{toggleLabel}</span>

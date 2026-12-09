@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/google/uuid"
@@ -76,7 +78,21 @@ func (a *App) OpenWorkspaceForUser(serverID, password, username, keyID, flow str
 	if srv.Connection.TimeoutMS > 0 {
 		timeout = time.Duration(srv.Connection.TimeoutMS) * time.Millisecond
 	}
-	return a.svc.OpenWorkspaceForUser(serverID, password, username, keyID, a.authPrompt(flow, timeout))
+	info, err := a.svc.OpenWorkspaceForUser(serverID, password, username, keyID, a.authPrompt(flow, timeout))
+	if err == nil && flow != "" && a.ctx != nil {
+		go func() {
+			reason, disconnected := a.svc.WaitForWorkspaceDisconnect(info.WorkspaceID)
+			if !disconnected {
+				return
+			}
+			message := ""
+			if reason != nil && !errors.Is(reason, io.EOF) {
+				message = reason.Error()
+			}
+			wailsruntime.EventsEmit(a.ctx, "ssh:disconnected:"+flow, message)
+		}()
+	}
+	return info, err
 }
 
 func (a *App) ListServerUsers(serverID string) ([]service.ServerUser, error) {

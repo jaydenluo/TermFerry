@@ -1,6 +1,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
     <dict>
+        <key>CFBundleDevelopmentRegion</key>
+        <string>en</string>
+        <key>CFBundleLocalizations</key>
+        <array>
+            <string>en</string>
+            <string>zh-Hans</string>
+        </array>
         <key>CFBundlePackageType</key>
         <string>APPL</string>
         <key>CFBundleName</key>
@@ -29,7 +36,7 @@
         <key>NSSupportsAutomaticGraphicsSwitching</key>
         <true/>
         <key>NSLocalNetworkUsageDescription</key>
-        <string>需要访问局域网内的服务器以完成 SSH 托管与健康检查。</string>
+        <string>TermFerry accesses servers on your local network for SSH connections and health checks.</string>
         <key>NSHumanReadableCopyright</key>
         <string>{{.Info.Copyright}}</string>
         {{if .Info.FileAssociations}}

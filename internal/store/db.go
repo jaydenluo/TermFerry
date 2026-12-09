@@ -158,6 +158,32 @@ CREATE TABLE IF NOT EXISTS settings (
     k TEXT PRIMARY KEY,
     v TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS container_samples (
+    source       TEXT NOT NULL,
+    container_id TEXT NOT NULL,
+    ts           INTEGER NOT NULL,
+    name         TEXT NOT NULL,
+    started      TEXT NOT NULL,
+    cpu          REAL NOT NULL,
+    memory       INTEGER NOT NULL,
+    memory_limit INTEGER NOT NULL,
+    net_rx       INTEGER NOT NULL,
+    net_tx       INTEGER NOT NULL,
+    disk_read    INTEGER NOT NULL,
+    disk_write   INTEGER NOT NULL,
+    PRIMARY KEY (source, container_id, ts)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS container_samples_retention ON container_samples(ts);
+
+CREATE TABLE IF NOT EXISTS container_sources (
+    id       TEXT PRIMARY KEY,
+    endpoint TEXT NOT NULL,
+    updated  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS container_sources_endpoint ON container_sources(endpoint, updated DESC);
 `
 
 func (d *DB) migrate() error {

@@ -64,7 +64,19 @@ ManifestDPIAware true
 
 !insertmacro MUI_UNPAGE_INSTFILES # Uinstalling page
 
-!insertmacro MUI_LANGUAGE "English" # Set the Language of the installer
+!insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "SimpChinese"
+
+LangString SetupWindowsVersion ${LANG_ENGLISH} "TermFerry requires Windows 10 (Server 2016) or later."
+LangString SetupWindowsVersion ${LANG_SIMPCHINESE} "TermFerry 需要 Windows 10（Server 2016）或更新版本。"
+LangString SetupArchitecture ${LANG_ENGLISH} "This installer does not support this Windows architecture. Supported: ${ARCH}"
+LangString SetupArchitecture ${LANG_SIMPCHINESE} "此安装程序不支持当前 Windows 架构。支持的架构：${ARCH}"
+LangString SetupWebView ${LANG_ENGLISH} "Installing Microsoft Edge WebView2 Runtime..."
+LangString SetupWebView ${LANG_SIMPCHINESE} "正在安装 Microsoft Edge WebView2 运行时……"
+
+!define WAILS_WIN10_REQUIRED "$(SetupWindowsVersion)"
+!define WAILS_ARCHITECTURE_NOT_SUPPORTED "$(SetupArchitecture)"
+!define WAILS_INSTALL_WEBVIEW_DETAILPRINT "$(SetupWebView)"
 
 ## The following two statements can be used to sign the installer and the uninstaller. The path to the binaries are provided in %1
 #!uninstfinalize 'signtool --file "%1"'
@@ -76,7 +88,22 @@ InstallDir "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}" # Default i
 ShowInstDetails show # This will always show the installation details.
 
 Function .onInit
+   System::Call 'kernel32::GetUserDefaultUILanguage() i.r0'
+   IntOp $0 $0 & 0x3ff
+   StrCpy $LANGUAGE ${LANG_ENGLISH}
+   ${If} $0 == 4
+       StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+   ${EndIf}
    !insertmacro wails.checkArchitecture
+FunctionEnd
+
+Function un.onInit
+   System::Call 'kernel32::GetUserDefaultUILanguage() i.r0'
+   IntOp $0 $0 & 0x3ff
+   StrCpy $LANGUAGE ${LANG_ENGLISH}
+   ${If} $0 == 4
+       StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+   ${EndIf}
 FunctionEnd
 
 Section

@@ -159,12 +159,13 @@ export const Workspace = {
     WailsApp.ListRemoteDir(workspaceID, path),
   FileAction: (
     workspaceID: string,
-    action: 'createFile' | 'createFolder' | 'rename' | 'chmod' | 'delete' | 'copy' | 'uploadFolder' | 'downloadFolder',
+    action: 'createFile' | 'createFolder' | 'rename' | 'chmod' | 'delete' | 'forceDelete' | 'copy' | 'uploadFolder' | 'downloadFolder',
     path: string,
     value = '',
   ): Promise<void> => WailsApp.RemoteFileAction(workspaceID, action, path, value),
   ReadFile: (workspaceID: string, path: string): Promise<string> =>
     WailsApp.ReadRemoteFile(workspaceID, path),
+  ReadImage: WailsApp.ReadRemoteImage,
   WriteFile: (workspaceID: string, path: string, content: string): Promise<void> =>
     WailsApp.WriteRemoteFile(workspaceID, path, content),
   RunCommand: (workspaceID: string, cmd: string): Promise<string> =>

@@ -7,6 +7,11 @@ type Sample = Awaited<ReturnType<typeof Workspace.Monitor>>;
 type Point = { cpu?: number; sent?: number; received?: number };
 
 const interval = 5000;
+export const resourceWarningThreshold = 85;
+
+function warningClass(percent?: number) {
+  return percent !== undefined && percent >= resourceWarningThreshold ? 'monitor-usage-warning' : undefined;
+}
 
 export function bytes(value: number) {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
@@ -74,10 +79,10 @@ interface Props {
   workspaceId: string;
   host: string;
   active: boolean;
-  onClose(): void;
+  hidden: boolean;
 }
 
-export default function WorkspaceMonitor({ workspaceId, host, active, onClose }: Props) {
+export default function WorkspaceMonitor({ workspaceId, host, active, hidden }: Props) {
   const [data, setData] = useState<{ sample: Sample; cpus: ReturnType<typeof cpuUsage>; history: Point[] }>();
   const [error, setError] = useState('');
 
@@ -117,13 +122,10 @@ export default function WorkspaceMonitor({ workspaceId, host, active, onClose }:
   const networkMax = Math.max(1, ...history.map((point) => Math.max(point.sent ?? 0, point.received ?? 0)));
   const sent = sample?.network.reduce((total, item) => total + item.sent, 0) ?? 0;
   const received = sample?.network.reduce((total, item) => total + item.received, 0) ?? 0;
+  const memoryUsage = sample && sample.memoryTotal > 0 ? sample.memoryUsed / sample.memoryTotal * 100 : undefined;
 
   return (
-    <aside className="workspace-monitor" aria-label={t("服务器监控")}>
-      <header className="monitor-header">
-        <span>{t("服务器监控")}</span>
-        <button className="icon-btn" type="button" onClick={onClose} aria-label={t("收起服务器监控")} title={t("收起服务器监控")}>×</button>
-      </header>
+    <section className="workspace-monitor" aria-label={t("服务器监控")} hidden={hidden}>
       <div className="monitor-scroll">
         {error && <div className="monitor-message" role="status">{sample ? t("刷新失败，显示上次采集的数据。") : error}</div>}
         {!sample && !error && <div className="monitor-message" role="status">{t("正在读取服务器指标…")}</div>}
@@ -140,7 +142,9 @@ export default function WorkspaceMonitor({ workspaceId, host, active, onClose }:
             </section>
 
             <section className="monitor-card">
-              <div className="monitor-card-title"><h3>CPU</h3><span>{current?.cpu?.toFixed(1) ?? '—'}{current?.cpu != null && '%'}</span></div>
+              <div className="monitor-card-title"><h3>CPU</h3>
+                <span className={warningClass(current?.cpu)}>{current?.cpu?.toFixed(1) ?? '—'}{current?.cpu != null && '%'}</span>
+              </div>
               <Trend history={history} primary="cpu" max={100} />
               <div className="monitor-cores">
                 {sample.cpus.filter((cpu) => cpu.name !== 'cpu').map((cpu) => {
@@ -149,7 +153,7 @@ export default function WorkspaceMonitor({ workspaceId, host, active, onClose }:
                     <div className="monitor-core" key={cpu.name}>
                       <span>{cpu.name.slice(3)}</span>
                       <div className="monitor-meter" aria-hidden="true"><i style={{ width: (value ?? 0) + '%' }} /></div>
-                      <span aria-label={cpu.name + t(" 使用率")}>{value == null ? '—' : value.toFixed(1) + '%'}</span>
+                      <span className={warningClass(value)} aria-label={cpu.name + t(" 使用率")}>{value == null ? '—' : value.toFixed(1) + '%'}</span>
                     </div>
                   );
                 })}
@@ -164,8 +168,8 @@ export default function WorkspaceMonitor({ workspaceId, host, active, onClose }:
                 ))}
               </div>
               <dl className="monitor-memory-details">
-                {([[t("已用"), sample.memoryUsed], [t("缓存"), sample.memoryCache], [t("空闲"), sample.memoryFree]] as const).map(([label, value]) => (
-                  <div key={label}><dt>{label}</dt><dd>{bytes(value)}</dd></div>
+                {([[t("已用"), sample.memoryUsed, memoryUsage], [t("缓存"), sample.memoryCache], [t("空闲"), sample.memoryFree]] as const).map(([label, value, percent]) => (
+                  <div key={label}><dt>{label}</dt><dd className={warningClass(percent)}>{bytes(value)}</dd></div>
                 ))}
               </dl>
             </section>
@@ -195,7 +199,8 @@ export default function WorkspaceMonitor({ workspaceId, host, active, onClose }:
                     {sample.disks.map((disk) => (
                       <tr key={disk.mount}>
                         <th scope="row" title={disk.mount}>{disk.mount}</th><td>{bytes(disk.total)}</td>
-                        <td>{bytes(disk.available)}</td><td>{disk.usedPercent}%</td>
+                        <td>{bytes(disk.available)}</td><td className={warningClass(disk.usedPercent)}
+                          title={warningClass(disk.usedPercent) ? t("{0}%，高占用", disk.usedPercent) : undefined}>{disk.usedPercent}%</td>
                       </tr>
                     ))}
                   </tbody>
@@ -205,6 +210,6 @@ export default function WorkspaceMonitor({ workspaceId, host, active, onClose }:
           </>
         )}
       </div>
-    </aside>
+    </section>
   );
 }

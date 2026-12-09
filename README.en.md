@@ -11,7 +11,7 @@
 >
 > [Explore models and pricing at TokenFLS →](https://www.tokenfls.com/register?aff=6C336V8Y23QX)
 
-**TermFerry is a desktop SSH client for day-to-day work across multiple servers. It combines interactive terminals, SFTP file management, and reusable folder sync tasks.**
+**TermFerry is a desktop SSH client for switching servers from password to key-based login and managing access for individual SSH users. It also includes multi-server terminals, SFTP file management, and reusable folder sync tasks.**
 
 Use recent connections and session tabs to move between servers while checking logs, editing configuration, or deploying files. For one-off transfers, use the SFTP file tree in the workspace. For recurring deployments or backups, save a folder sync task and review what has changed before each run.
 
@@ -19,7 +19,19 @@ Use recent connections and session tabs to move between servers while checking l
 
 ## Main features
 
-The screenshots show the TermFerry v1.0.0 interface with demo servers and files.
+The screenshots use demo servers and files. The SSH key setup and user access screenshots show the current development build.
+
+### Switch from password to SSH key login and manage per-user access
+
+1. Create or import a key in **Keys**. In **Servers**, click the server name and open **User keys**.
+2. Click **Set up SSH key login**, select a key, and enter the server login password if prompted. TermFerry installs the public key for the current login account and verifies that key-based login works.
+3. After verification, click **Disable password login** if you want to turn off password authentication on the server. This requires root access or non-interactive sudo. TermFerry verifies key-only access before and after updating the SSH configuration and attempts to restore the configuration if the change fails.
+
+![Setting up SSH key login for the current account](docs/readme-images/en/ssh-key-setup.png)
+
+From the same page, create a standard user, add a new user to the server’s administrator group, or register an existing user. Select an account and click **Bind key** to set allowed source IP addresses or CIDR ranges, disable SSH forwarding, or prevent interactive terminal allocation for that public key. Each account can have multiple keys with individual restrictions. You can verify or revoke key authorizations as needed.
+
+![Binding a public key to the release account with source, forwarding, and terminal restrictions](docs/readme-images/en/ssh-key-access.png)
 
 ### Recent connections and multi-server SSH sessions
 
@@ -60,7 +72,7 @@ Compare the folders first. TermFerry shows scan progress and discovered subfolde
 
 ### Server and SSH key management
 
-Filter servers by group and review latency, authentication status, and recent check results. Run health checks or provision key-based login in batches, and export OpenSSH configuration. Create or import SSH keys, inspect their server associations, and test login. Key rotation verifies the new key before removing the old public key. When disabling password login, TermFerry tests key-only access before and after the change and attempts to roll back if verification fails.
+Filter servers by group and review latency, authentication status, and recent check results. Run health checks or provision key-based login in batches, and export OpenSSH configuration. Create or import SSH keys, inspect their server associations, and test login. Key rotation verifies the new key before removing the old public key.
 
 ![Server list with groups, authentication status, latency, and batch actions](docs/readme-images/en/servers.png)
 
@@ -71,6 +83,7 @@ Filter servers by group and review latency, authentication status, and recent ch
 1. Download the package for your platform. [GitHub Releases](https://github.com/jaydenluo/TermFerry/releases/latest)
    - **macOS** Open the universal DMG and drag TermFerry into Applications. The app uses ad-hoc signing. If macOS blocks it on first launch, allow it in **System Settings → Privacy & Security**.
    - **Windows x64** Run `setup.exe` or launch `portable.exe` directly. TermFerry uses Microsoft Edge WebView2, and the installer can guide you through installing the runtime.
+   - **Linux x86-64 / ARM64** On Ubuntu 22.04 or later and Debian 12 or later, download the `.deb` and run `sudo apt install ./TermFerry-*.deb`. On Fedora, download the `.rpm` and run `sudo dnf install ./TermFerry-*.rpm`. Launch TermFerry from the applications menu. To upgrade, download and install the new package through your package manager.
 2. Add a host address, port, and login account in **Servers**, then select SSH key or password authentication. Verify the server fingerprint on first connection.
 3. Open the remote workspace to use the terminal and file tree. To sync folders, create a task in **File sync**, compare both sides, and apply the selected changes.
 
@@ -98,6 +111,13 @@ touch frontend/dist/.gitkeep
 wails dev
 ```
 
+From the project root, you can also use the development script.
+
+```bash
+./scripts/dev.sh       # Desktop mode opens the TermFerry window
+./scripts/dev.sh web   # Web mode is available at http://localhost:34115
+```
+
 The frontend builds with Node.js 22. Run `go test ./internal/...` for the regular test suite and `bash scripts/build-macos.sh` to build the universal macOS DMG.
 
-To release a version, update `info.productVersion` in `wails.json`. Move the relevant changelog entries into a section titled `## [vX.Y.Z] - YYYY-MM-DD` and keep an empty `Unreleased` section. Commit and push the changes, then create and push the matching tag. GitHub Actions builds the macOS and Windows packages and attaches the version's changelog to the release. [Changelog](CHANGELOG.md) · [Release workflow](.github/workflows/release.yml)
+To release a version, update `info.productVersion` in `wails.json`. Move the relevant changelog entries into a section titled `## [vX.Y.Z] - YYYY-MM-DD` and keep an empty `Unreleased` section. Commit and push the changes, then create and push the matching tag. GitHub Actions builds the macOS, Windows, and Linux packages and attaches the version's changelog to the release. [Changelog](CHANGELOG.md) · [Release workflow](.github/workflows/release.yml)

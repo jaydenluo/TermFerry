@@ -2,6 +2,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,15 +27,16 @@ import (
 
 // Service 是应用服务总管。
 type Service struct {
-	fileSync  fileSyncState
-	db        *store.DB
-	keys      *store.KeyRepo
-	servers   *store.ServerRepo
-	bindings  *store.BindingRepo
-	auditRepo *store.AuditRepo
-	logs      *store.LogRepo
-	settings  *store.SettingRepo
-	userMu    sync.Mutex
+	containerCollector containerCollector
+	fileSync           fileSyncState
+	db                 *store.DB
+	keys               *store.KeyRepo
+	servers            *store.ServerRepo
+	bindings           *store.BindingRepo
+	auditRepo          *store.AuditRepo
+	logs               *store.LogRepo
+	settings           *store.SettingRepo
+	userMu             sync.Mutex
 
 	keygen  *keygen.Manager
 	vault   vault.Vault
@@ -112,11 +114,14 @@ func New(dataDir string) (*Service, error) {
 	s.cron = cron.New()
 	s.cron.Start()
 	s.loadSchedule()
+	s.startContainerCollector()
 	return s, nil
 }
 
 // Close 关闭服务。
 func (s *Service) Close() error {
+	s.containerCollector.cancel()
+	s.containerCollector.workers.Wait()
 	s.cron.Stop()
 	return s.db.Close()
 }
@@ -425,16 +430,19 @@ func (s *Service) AddServer(in ServerInput) (*model.Server, error) {
 	if err := s.applyConnection(srv, in.Connection); err != nil {
 		return nil, err
 	}
+	savePassword := in.RememberPassword && in.Password != ""
+	if savePassword {
+		if err := s.vault.Store(srv.ID, in.Password); err != nil {
+			return nil, fmt.Errorf("密码保存到钥匙串失败: %w", err)
+		}
+	}
 	if err := s.servers.Create(srv); err != nil {
+		if savePassword {
+			err = errors.Join(err, s.vault.Delete(srv.ID))
+		}
 		return nil, err
 	}
 	keyPath = ""
-	// 密码仅在用户明确要求时进入钥匙串
-	if in.RememberPassword && in.Password != "" {
-		if err := s.vault.Store(srv.ID, in.Password); err != nil {
-			s.emitLog(model.LevelWarn, "", srv.ID, alias, "密码保存到钥匙串失败: "+err.Error())
-		}
-	}
 	s.audit(srv.ID, alias, model.ActionAddServer, model.ResultSuccess, "添加服务器 "+alias, fmt.Sprintf("%s@%s:%d", user, host, in.Port))
 	s.emitLog(model.LevelSuccess, "", srv.ID, alias, "已添加服务器 "+alias)
 	return srv, nil

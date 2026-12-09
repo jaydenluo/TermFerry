@@ -23,6 +23,8 @@ type App struct {
 	ctx         context.Context
 	svc         *service.Service
 	authReplies sync.Map
+	updateMu    sync.Mutex
+	transfers   workspaceTransferQueue
 	// termServer 终端 WebSocket 服务，供前端 xterm.js 连接
 	termServer *terminal.Server
 }
@@ -285,6 +287,11 @@ func (a *App) ReadRemoteFile(workspaceID string, path string) (string, error) {
 	return a.svc.ReadRemoteFile(workspaceID, path)
 }
 
+// ReadRemoteImage returns a base64-encoded remote image for preview.
+func (a *App) ReadRemoteImage(workspaceID, path string) (string, error) {
+	return a.svc.ReadRemoteImage(workspaceID, path)
+}
+
 // WriteRemoteFile 写回远程文件（自动备份原文件为 .bak）。
 func (a *App) WriteRemoteFile(workspaceID string, path string, content string) error {
 	return a.svc.WriteRemoteFile(workspaceID, path, content)
@@ -401,8 +408,7 @@ type AppInfo struct {
 	BuildTime string `json:"buildTime"`
 }
 
-// GetAppInfo 返回应用信息。
-func (a *App) GetAppInfo() AppInfo {
+func appVersion() string {
 	var config struct {
 		Info struct {
 			ProductVersion string `json:"productVersion"`
@@ -410,8 +416,13 @@ func (a *App) GetAppInfo() AppInfo {
 	}
 	// Wails 和应用界面共用 wails.json 中的发行版本号。
 	_ = json.Unmarshal(wailsConfig, &config)
+	return config.Info.ProductVersion
+}
+
+// GetAppInfo 返回应用信息。
+func (a *App) GetAppInfo() AppInfo {
 	return AppInfo{
-		Version:   config.Info.ProductVersion,
+		Version:   appVersion(),
 		DataDir:   a.svc.DataDir(),
 		KeyDir:    filepath.Join(a.svc.DataDir(), "keys"),
 		VaultOK:   a.svc.VaultAvailable(),

@@ -54,7 +54,7 @@ export default function ServerUsers({ server, keys, onRefresh }: {
         setPrimary: true,
       });
       if (!result.success) {
-        toast.error(result.message);
+        toast.error(diagnostic(result.message));
         return;
       }
       toast.success(t("密钥登录已开通"));
@@ -74,8 +74,8 @@ export default function ServerUsers({ server, keys, onRefresh }: {
     const flow = auth.begin();
     try {
       const result = await AppAPI.SetServerPasswordLogin(server.id, enabled, flow);
-      if (result.success) toast.success(result.message);
-      else toast.error(result.message);
+      if (result.success) toast.success(diagnostic(result.message));
+      else toast.error(diagnostic(result.message));
       await onRefresh();
     } catch (error) {
       toast.error(diagnostic(error));

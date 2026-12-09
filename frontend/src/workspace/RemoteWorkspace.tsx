@@ -1,16 +1,21 @@
 import { diagnostic, t, t as translate } from '../i18n';
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Workspace } from '../api';
+import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { ConnectionChallenge, useConnectionChallenge } from '../components/ConnectionChallenge';
 import type { ServerWithKeys, WorkspaceInfo } from '../types';
 import FileTree from './FileTree';
 import WorkspaceMonitor from './WorkspaceMonitor';
 import CommandLibraryPanel from './CommandLibraryPanel';
 import CodexInstallDialog from './CodexInstallDialog';
-import { addShortcut, commandRunsOnSend, defaultGroup, recordCommand } from './commandLibrary';
+import DockerInstallDialog from './DockerInstallDialog';
+import TransferQueuePanel from './TransferQueuePanel';
+import { addShortcut, commandRunsOnSend, commandText, defaultGroup, recordCommand } from './commandLibrary';
 import type { CommandLibrary } from './commandLibrary';
 import type { Theme } from '../theme';
 import type { TerminalInjection, TerminalStatus } from './TerminalPanel';
+import { readImagePreview, RemoteImagePreview } from './RemoteImagePreview';
+import './workspaceReconnect.css';
 
 // 编辑器与终端体积较大（CodeMirror 6 + xterm.js），
 // 用动态 import 拆成独立分片，只有真正打开工作台时才加载。
@@ -27,8 +32,8 @@ function Loading() {
 
 interface Props {
   commandLibrary: CommandLibrary;
-  commandLibraryOpen: boolean;
-  onCommandLibraryVisibilityChange(open: boolean): void;
+  workspaceSidebarOpen: boolean;
+  onWorkspaceSidebarVisibilityChange(open: boolean): void;
   onCommandLibraryChange(update: (current: CommandLibrary) => CommandLibrary): void;
   active: boolean;
   layout: WorkspaceLayout;
@@ -36,13 +41,53 @@ interface Props {
   theme: Theme;
   server: ServerWithKeys;
   login?: { username: string; keyId: string };
+  takePassword?(): string;
   onConnected(serverId: string): void;
+  onOpenContainers(serverId: string): void;
   onNotify(kind: 'success' | 'error', msg: string): void;
 }
 
 type Tab =
-  | { kind: 'file'; id: string; path: string; name: string; content: string; dirty: boolean }
+  | { kind: 'file'; id: string; path: string; name: string; content: string; dirty: boolean; imageSrc?: string }
   | { kind: 'terminal'; id: string; number: number };
+
+type SavedTab = Extract<Tab, { kind: 'terminal' }> | Pick<Extract<Tab, { kind: 'file' }>, 'kind' | 'id' | 'path' | 'name'>;
+
+async function readFileTab(workspaceId: string, tab: Extract<SavedTab, { kind: 'file' }>): Promise<Tab> {
+  const imageSrc = await readImagePreview(workspaceId, tab.path);
+  const content = imageSrc ? '' : await Workspace.ReadFile(workspaceId, tab.path);
+  return { ...tab, content, imageSrc, dirty: false };
+}
+
+interface SavedWorkspace {
+  tabs: SavedTab[];
+  activeId: string;
+  activeFileId: string;
+  activeTerminalId: string;
+}
+
+function workspaceTabsKey(serverId: string, info: WorkspaceInfo) {
+  return 'termferry.workspace-tabs.' + JSON.stringify([serverId, info.host, info.port, info.user]);
+}
+
+function readWorkspaceTabs(key: string): SavedWorkspace | undefined {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (!Array.isArray(saved?.tabs)) return;
+    const ids = new Set<string>();
+    const tabs = saved.tabs.filter((tab: SavedTab): tab is SavedTab => {
+      if (!tab || typeof tab.id !== 'string' || ids.has(tab.id)) return false;
+      const valid = tab.kind === 'file'
+        ? typeof tab.path === 'string' && tab.path.startsWith('/') && tab.id === 'f-' + tab.path && typeof tab.name === 'string'
+        : tab.kind === 'terminal' && tab.id.startsWith('t-') && Number.isSafeInteger(tab.number) && tab.number > 0;
+      if (valid) ids.add(tab.id);
+      return valid;
+    });
+    return { tabs, activeId: saved.activeId, activeFileId: saved.activeFileId, activeTerminalId: saved.activeTerminalId };
+  } catch {
+    return undefined;
+  }
+}
 
 const terminalStatusLabels: Record<TerminalStatus, string> = {
   connecting: '连接中',
@@ -87,16 +132,42 @@ function selectedTabOfKind(tabs: Tab[], kind: Tab['kind'], id: string) {
  * 并允许改用密码连接（服务器可能还没开通密钥登录）。
  */
 export default function RemoteWorkspace({
-  active: workspaceActive, server, login, theme, layout, onLayoutChange, onConnected, onNotify,
-  commandLibrary, onCommandLibraryChange, commandLibraryOpen, onCommandLibraryVisibilityChange,
+  active: workspaceActive, server, login, takePassword, theme, layout, onLayoutChange, onConnected, onOpenContainers, onNotify,
+  commandLibrary, onCommandLibraryChange, workspaceSidebarOpen, onWorkspaceSidebarVisibilityChange,
 }: Props) {
   const [filePaneWidth, setFilePaneWidth] = useState(268);
   const [filePaneCollapsed, setFilePaneCollapsed] = useState(false);
   const workspace = useRef<HTMLDivElement>(null);
   const [codexInstallOpen, setCodexInstallOpen] = useState(false);
+  const [dockerInstallOpen, setDockerInstallOpen] = useState(false);
   const filePane = useRef<HTMLElement>(null);
   const filePaneId = React.useId();
   const dividerDrag = useRef<{ pointerId: number; x: number; width: number }>();
+  const splitSizesKey = `termferry.workspace-split.${server.id}`;
+  const [splitSizes, setSplitSizes] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(splitSizesKey) ?? 'null');
+      const valid = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+      return {
+        stacked: valid(saved?.stacked) ? Math.max(15, Math.min(85, saved.stacked)) : 50,
+        'side-by-side': valid(saved?.['side-by-side']) ? Math.max(15, Math.min(85, saved['side-by-side'])) : 50,
+      };
+    } catch {
+      return { stacked: 50, 'side-by-side': 50 };
+    }
+  });
+  const splitDrag = useRef<{ pointerId: number; position: number; size: number; extent: number }>();
+  const resizeSplit = (layout: 'stacked' | 'side-by-side', size: number) => {
+    setSplitSizes((current) => {
+      const next = { ...current, [layout]: Math.max(15, Math.min(85, Math.round(size))) };
+      try {
+        localStorage.setItem(splitSizesKey, JSON.stringify(next));
+      } catch {
+        // Continue resizing for this session when storage is unavailable.
+      }
+      return next;
+    });
+  };
   const resizeFilePane = (width: number) => {
     const available = workspace.current?.clientWidth ?? maxFilePaneWidth;
     const max = Math.max(minFilePaneWidth, Math.min(maxFilePaneWidth, Math.floor(available * 0.43)));
@@ -106,39 +177,72 @@ export default function RemoteWorkspace({
   const [quickCommand, setQuickCommand] = useState<string>();
   const quickInput = useRef<HTMLTextAreaElement>(null);
   const [terminalStatuses, setTerminalStatuses] = useState<Record<string, { status: TerminalStatus; message: string }>>({});
+  const [terminalRestarts, setTerminalRestarts] = useState<Record<string, number>>({});
   const reportTerminalStatus = useCallback((id: string, status: TerminalStatus, message: string) => {
     setTerminalStatuses((current) => current[id]?.status === status && current[id].message === message
       ? current
       : { ...current, [id]: { status, message } });
   }, []);
-  const monitorPreferenceKey = `termferry.workspace-monitor-open.${server.id}`;
-  const [monitorOpen, setMonitorOpen] = useState(() => {
+  const sidebarId = React.useId();
+  const sidebarTabs = [
+    { id: 'shortcuts', label: '快捷命令' },
+    { id: 'history', label: '命令历史' },
+    { id: 'monitor', label: '服务器监控' },
+    { id: 'transfers', label: '传输队列' },
+  ] as const;
+  type SidebarTab = typeof sidebarTabs[number]['id'];
+  const sidebarTabKey = `termferry.workspace-sidebar-tab.${server.id}`;
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>(() => {
     try {
-      return localStorage.getItem(monitorPreferenceKey) !== 'false';
+      const saved = localStorage.getItem(sidebarTabKey);
+      const configuredTab = sidebarTabs.find(({ id }) => id === saved);
+      if (configuredTab) return configuredTab.id;
+      if (localStorage.getItem('termferry.command-library-open') === 'true'
+        || localStorage.getItem(`termferry.workspace-monitor-open.${server.id}`) === 'false') return 'shortcuts';
     } catch {
-      return true;
+      // 存储不可用时使用默认标签。
     }
+    return 'monitor';
   });
-  const changeMonitorVisibility = (open: boolean) => {
-    setMonitorOpen(open);
+  const selectSidebarTab = (tab: SidebarTab) => {
+    setSidebarTab(tab);
     try {
-      localStorage.setItem(monitorPreferenceKey, String(open));
+      localStorage.setItem(sidebarTabKey, tab);
     } catch {
-      onNotify('error', t("无法记住服务器监控的显示状态"));
+      // 本次会话仍保留所选标签。
     }
   };
+  const sidebarToggleLabel = workspaceSidebarOpen ? t("隐藏工作台侧边栏") : t("显示工作台侧边栏");
   const [info, setInfo] = useState<WorkspaceInfo | null>(null);
   const [connecting, setConnecting] = useState(true);
   const [error, setError] = useState('');
+  const [disconnectReason, setDisconnectReason] = useState<string>();
+  const previousDirectory = useRef('');
+  const rememberDirectory = useCallback((path: string) => { previousDirectory.current = path; }, []);
+  const hasOpened = useRef(false);
   const auth = useConnectionChallenge();
   const authMode = server.connection?.authMode;
   const [password, setPassword] = useState('');
   const [connectionAttempt, setConnectionAttempt] = useState({ password: '' });
   const [tabs, setTabs] = useState<Tab[]>([]);
+  const [closingFileId, setClosingFileId] = useState<string>();
+  const [savingFileId, setSavingFileId] = useState<string>();
+  const [closeSaveError, setCloseSaveError] = useState('');
+  const saveInProgress = useRef(false);
+  const closeDialog = useRef<HTMLDialogElement>(null);
+  const closingFile = tabs.find((tab): tab is Extract<Tab, { kind: 'file' }> =>
+    tab.kind === 'file' && tab.id === closingFileId);
+  const confirmingClose = !!closingFile;
+  useEffect(() => {
+    const dialog = closeDialog.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, [confirmingClose]);
   const [activeId, setActiveId] = useState('');
   const [activeFileId, setActiveFileId] = useState('');
   const [activeTerminalId, setActiveTerminalId] = useState('');
   const openingFiles = useRef(new Set<string>());
+  const notifyRef = useRef(onNotify);
+  notifyRef.current = onNotify;
   // 命令绑定到目标终端，切换标签时不会发给其他终端。
   const [terminalCommand, setTerminalCommand] = useState<(TerminalInjection & { id: string })>();
 
@@ -147,21 +251,51 @@ export default function RemoteWorkspace({
     let alive = true;
     let workspaceId: string | undefined;
     let flow: string | undefined;
+    let stopDisconnect: (() => void) | undefined;
+    let disconnected = false;
     void (async () => {
       // 等 React Strict Mode 完成首次 effect 清理后再拨号。
       await Promise.resolve();
       if (!alive) return;
       try {
         flow = auth.begin();
+        stopDisconnect = EventsOn('ssh:disconnected:' + flow, (message: string) => {
+          if (!alive) return;
+          disconnected = true;
+          setDisconnectReason(message ? diagnostic(message) : '');
+          setTerminalCommand(undefined);
+          setCodexInstallOpen(false);
+          setDockerInstallOpen(false);
+        });
         const wi = login
           ? await Workspace.OpenForUser(server.id, '', login.username, login.keyId, flow)
-          : await Workspace.OpenAuthenticated(server.id, connectionAttempt.password, flow);
+          : await Workspace.OpenAuthenticated(server.id, takePassword?.() || connectionAttempt.password, flow);
         workspaceId = wi.workspaceId;
         if (!alive) {
           await Workspace.Close(workspaceId);
           return;
         }
+        if (!hasOpened.current) {
+          const saved = readWorkspaceTabs(workspaceTabsKey(server.id, wi));
+          const restored = await Promise.all((saved?.tabs ?? [{ kind: 'terminal', id: 't-initial', number: 1 }] as SavedTab[])
+            .map(async (tab): Promise<Tab | undefined> => {
+              if (tab.kind === 'terminal') return tab;
+              try {
+                return await readFileTab(wi.workspaceId, tab);
+              } catch (err) {
+                if (alive) notifyRef.current('error', `${tab.path} · ${diagnostic(err)}`);
+                return undefined;
+              }
+            }));
+          if (!alive) return;
+          setTabs(restored.filter((tab): tab is Tab => tab !== undefined));
+          setActiveId(saved?.activeId ?? '');
+          setActiveFileId(saved?.activeFileId ?? '');
+          setActiveTerminalId(saved?.activeTerminalId ?? '');
+          hasOpened.current = true;
+        }
         setInfo(wi);
+        if (!disconnected) setDisconnectReason(undefined);
         setConnecting(false);
         onConnected(server.id);
       } catch (err) {
@@ -174,16 +308,23 @@ export default function RemoteWorkspace({
     })();
     return () => {
       alive = false;
+      stopDisconnect?.();
       if (flow) auth.stop(flow);
       if (workspaceId) void Workspace.Close(workspaceId);
     };
-  }, [server.id, login, connectionAttempt, onConnected]);
+  }, [server.id, login, takePassword, connectionAttempt, onConnected]);
 
   const connectWithPassword = () => {
+    if (connecting) return;
     setConnecting(true);
     setError('');
+    setTerminalStatuses({});
+    setTerminalCommand(undefined);
     setConnectionAttempt({ password });
+    setPassword('');
   };
+
+  const connected = !connecting && disconnectReason === undefined && !error;
 
   const selectTab = useCallback((tab: Tab) => {
     setActiveId(tab.id);
@@ -192,8 +333,8 @@ export default function RemoteWorkspace({
   }, []);
 
   const openFile = useCallback(
-    async (path: string, name: string) => {
-      if (!info) return;
+    async (path: string, name: string, replaceImageId?: string) => {
+      if (!info || !connected) return;
       const exist = tabs.find((t) => t.kind === 'file' && t.path === path);
       if (exist) {
         selectTab(exist);
@@ -202,27 +343,42 @@ export default function RemoteWorkspace({
       if (openingFiles.current.has(path)) return;
       openingFiles.current.add(path);
       try {
-        const content = await Workspace.ReadFile(info.workspaceId, path);
-        const tab: Tab = { kind: 'file', id: `f-${path}`, path, name, content, dirty: false };
-        setTabs((cur) => cur.some((existing) => existing.id === tab.id) ? cur : [...cur, tab]);
-        selectTab(tab);
+        const tab = await readFileTab(info.workspaceId, { kind: 'file', id: `f-${path}`, path, name });
+        setTabs((cur) => {
+          if (cur.some((existing) => existing.id === tab.id)) return cur;
+          return replaceImageId ? cur.map((item) => item.id === replaceImageId ? tab : item) : [...cur, tab];
+        });
+        if (replaceImageId) {
+          setActiveId((id) => id === replaceImageId ? tab.id : id);
+          setActiveFileId((id) => id === replaceImageId ? tab.id : id);
+        } else {
+          selectTab(tab);
+        }
       } catch (err) {
         onNotify('error', diagnostic(err));
       } finally {
         openingFiles.current.delete(path);
       }
     },
-    [tabs, info, onNotify, selectTab],
+    [tabs, info, connected, onNotify, selectTab],
   );
 
-  const saveFile = async (tab: Tab) => {
-    if (!info || tab.kind !== 'file') return;
+  const saveFile = async (tab: Tab, reportError = (message: string) => onNotify('error', message)) => {
+    if (!info || !connected || tab.kind !== 'file' || !tab.dirty || saveInProgress.current) return false;
+    saveInProgress.current = true;
+    setSavingFileId(tab.id);
     try {
       await Workspace.WriteFile(info.workspaceId, tab.path, tab.content);
-      setTabs((cur) => cur.map((t) => (t.id === tab.id ? { ...t, dirty: false } : t)));
+      setTabs((cur) => cur.map((t) => (t.id === tab.id && t.kind === 'file' && t.content === tab.content
+        ? { ...t, dirty: false } : t)));
       onNotify('success', t("已保存 {0}（原文件已备份为 .bak）", tab.name));
+      return true;
     } catch (err) {
-      onNotify('error', diagnostic(err));
+      reportError(diagnostic(err));
+      return false;
+    } finally {
+      saveInProgress.current = false;
+      setSavingFileId(undefined);
     }
   };
 
@@ -257,23 +413,15 @@ export default function RemoteWorkspace({
     const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setTabs((cur) => [
       ...cur,
-      { kind: 'terminal', id, number: cur.filter((tab) => tab.kind === 'terminal').length + 1 },
+      { kind: 'terminal', id, number: cur.reduce((max, tab) => tab.kind === 'terminal' ? Math.max(max, tab.number) : max, 0) + 1 },
     ]);
     setActiveId(id);
     setActiveTerminalId(id);
     return id;
   };
 
-  // 连接成功后自动开一个终端标签（每次连接只开一次）
-  const autoTerminalOpened = useRef(false);
-  useEffect(() => {
-    if (!info || autoTerminalOpened.current) return;
-    autoTerminalOpened.current = true;
-    addTerminal();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [info]);
-
   const openTerminalDirectory = (directory: string, create: boolean) => {
+    if (!connected) return;
     if (/[\u0000-\u001f\u007f-\u009f]/.test(directory)) {
       onNotify('error', t("此目录名含有终端控制字符"));
       return;
@@ -310,10 +458,25 @@ export default function RemoteWorkspace({
     : selectedTabOfKind(tabs, 'file', activeFileId);
   const activeTerminal = active?.kind === 'terminal' ? active
     : selectedTabOfKind(tabs, 'terminal', activeTerminalId);
+  const tabsKey = info && workspaceTabsKey(server.id, info);
+  const tabsSnapshot = JSON.stringify({
+    tabs: tabs.map((tab): SavedTab => tab.kind === 'terminal' ? tab : { kind: tab.kind, id: tab.id, path: tab.path, name: tab.name }),
+    activeId: active?.id ?? '',
+    activeFileId: activeFile?.id ?? '',
+    activeTerminalId: activeTerminal?.id ?? '',
+  });
+  useEffect(() => {
+    if (!tabsKey || !workspaceActive) return;
+    try {
+      localStorage.setItem(tabsKey, tabsSnapshot);
+    } catch {
+      // 存储不可用时，工作台仍可正常使用。
+    }
+  }, [tabsKey, tabsSnapshot, workspaceActive]);
   const fileVisible = activeFile != null && (split || active?.kind === 'file');
   const visibleTerminalId = split || active?.kind === 'terminal' ? activeTerminal?.id : undefined;
   const commandTargetReady = !!activeTerminal && terminalStatuses[activeTerminal.id]?.status === 'ready';
-  const canSendCommand = commandTargetReady && !terminalCommand;
+  const canSendCommand = connected && commandTargetReady && !terminalCommand;
   const sendCommand = (command: string) => {
     if (!activeTerminal || !canSendCommand) return;
     if (!visibleTerminalId) selectTab(activeTerminal);
@@ -321,9 +484,12 @@ export default function RemoteWorkspace({
   };
   const dirtyCount = tabs.filter((tab) => tab.kind === 'file' && tab.dirty).length;
   const bodyLayout = fileVisible && visibleTerminalId ? layout : 'tabs';
+  const splitLayout = layout === 'stacked' || layout === 'side-by-side' ? layout : undefined;
+  const visiblePaneCount = Number(fileVisible) + Number(Boolean(visibleTerminalId));
+  const showSplitDivider = splitLayout !== undefined && visiblePaneCount === 2;
 
   // --- 连接中 / 连接失败 ---
-  if (connecting) {
+  if (connecting && !info) {
     return (
       <div className="workspace-empty">
         {auth.challenge
@@ -359,6 +525,18 @@ export default function RemoteWorkspace({
   }
 
   const terminalTabsBelow = bodyLayout === 'stacked';
+  const terminalConnection = activeTerminal && terminalStatuses[activeTerminal.id];
+  const terminalStopped = terminalConnection?.status === 'closed' || terminalConnection?.status === 'error';
+  const reconnect = () => {
+    if (!connected) {
+      connectWithPassword();
+    } else if (activeTerminal) {
+      const { id } = activeTerminal;
+      reportTerminalStatus(id, 'connecting', '');
+      setTerminalCommand((current) => current?.id === id ? undefined : current);
+      setTerminalRestarts((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }));
+    }
+  };
   const renderTabs = (items: Tab[], showAddTerminal: boolean, label = t("工作台标签")) => (
     <div className="ws-tabs" role="group" aria-label={label}>
       {items.map((t) => {
@@ -380,14 +558,19 @@ export default function RemoteWorkspace({
                   title={connection?.message || statusLabel}
                 />
               )}
+              {t.kind === 'file' && t.dirty && <span className="ws-dirty" role="img"
+                aria-label={translate("未保存")} title={translate("未保存")} />}
               {t.kind === 'file' ? t.name : translate('终端 {0}', t.number)}
-              {t.kind === 'file' && t.dirty && <span className="ws-dirty">•</span>}
             </span>
             <span
               className="ws-tab-close"
               onClick={(e) => {
                 e.stopPropagation();
-                closeTab(t.id);
+                if (t.kind === 'file' && t.dirty) {
+                  setCloseSaveError('');
+                  setClosingFileId(t.id);
+                }
+                else closeTab(t.id);
               }}
             >
               ×
@@ -420,16 +603,19 @@ export default function RemoteWorkspace({
             {info.user}@{info.host}:{info.port} · {info.authMethod}{t("登录")}
           </span>
         </div>
-        <FileTree
+        {connected && <FileTree
+          key={info.workspaceId}
           serverId={server.id}
           workspaceId={info.workspaceId}
           homeDir={info.homeDir}
+          initialDirectory={previousDirectory.current}
+          onDirectoryChange={rememberDirectory}
           onOpenFile={(p, n) => void openFile(p, n)}
           onNotify={onNotify}
           hasTerminal={Boolean(activeTerminal)}
           onTerminalDirectory={openTerminalDirectory}
           onPathChange={updateOpenPaths}
-        />
+        />}
       </aside>
       {!filePaneCollapsed && (
         <div
@@ -483,9 +669,9 @@ export default function RemoteWorkspace({
             ? renderTabs(tabs.filter((tab) => tab.kind === 'file'), false, t("文件标签"))
             : renderTabs(tabs, true)}
           <div className="ws-command-tools">
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setCodexInstallOpen(true)}>{t("安装 Codex")}</button>
-            <button type="button" className="btn btn-ghost btn-sm" aria-expanded={commandLibraryOpen}
-              onClick={() => onCommandLibraryVisibilityChange(!commandLibraryOpen)}>{t("命令库")}</button>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={!connected} onClick={() => setCodexInstallOpen(true)}>{t("安装 Codex")}</button>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={!connected} onClick={() => setDockerInstallOpen(true)}>{t("安装 Docker")}</button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onOpenContainers(server.id)}>{t("查看容器")}</button>
           </div>
           <div className="ws-layout-picker" role="group" aria-label={t("工作台布局")}>
             {layouts.map(({ id, label }) => (
@@ -502,18 +688,50 @@ export default function RemoteWorkspace({
             ))}
           </div>
           <button
-            className="monitor-toggle"
+            className="workspace-sidebar-toggle"
             type="button"
-            aria-label={t("服务器监控")}
-            aria-expanded={monitorOpen}
-            title={monitorOpen ? t("收起服务器监控") : t("展开服务器监控")}
-            onClick={() => changeMonitorVisibility(!monitorOpen)}
+            aria-label={sidebarToggleLabel}
+            aria-controls={workspaceSidebarOpen ? sidebarId : undefined}
+            aria-expanded={workspaceSidebarOpen}
+            title={sidebarToggleLabel}
+            onClick={() => onWorkspaceSidebarVisibilityChange(!workspaceSidebarOpen)}
           >
-            <span aria-hidden="true">▥</span>
+            <span className="ws-layout-icon workspace-sidebar-icon" aria-hidden="true" />
           </button>
         </div>
 
-        <div className={`ws-body ws-body-${bodyLayout}`}>
+        {(!connected || (visibleTerminalId && terminalStopped)) && (
+          <div className="workspace-reconnection">
+            {connecting && auth.challenge ? (
+              <ConnectionChallenge key={auth.challenge.id} challenge={auth.challenge} answer={auth.answer} />
+            ) : (
+              <form onSubmit={(event) => { event.preventDefault(); reconnect(); }}>
+                <span role="status" className="workspace-reconnection-message">
+                  {connecting ? t("正在重新连接…") : (
+                    <>{error ? t("重新连接失败") : disconnectReason !== undefined ? t("SSH 连接已断开") : t("终端连接已中断")}
+                      {(error || disconnectReason || terminalConnection?.message) && (
+                        <small>{error || disconnectReason || terminalConnection?.message}</small>
+                      )}
+                    </>
+                  )}
+                </span>
+                {!connecting && (
+                  <>
+                    {error && !login && (!authMode || authMode === 'password') && <input className="input" type="password"
+                      aria-label={t("登录密码")} placeholder={t("登录密码")} autoComplete="off"
+                      value={password} onChange={(event) => setPassword(event.target.value)} />}
+                    <button type="submit" className="btn btn-ghost btn-sm">{connected ? t("重开终端") : t("重新连接")}</button>
+                  </>
+                )}
+              </form>
+            )}
+          </div>
+        )}
+        <div className={`ws-body ws-body-${bodyLayout}${visiblePaneCount === 1 && splitLayout ? ' ws-body-single-pane' : ''}`}
+          style={splitLayout ? {
+            '--ws-file-share': `${splitSizes[splitLayout]}fr`,
+            '--ws-terminal-share': `${100 - splitSizes[splitLayout]}fr`,
+          } as React.CSSProperties : undefined}>
           <div className="ws-file-pane" hidden={!fileVisible}>
             {activeFile?.kind === 'file' ? (
               <div className="ws-editor">
@@ -521,28 +739,77 @@ export default function RemoteWorkspace({
                   <span className="ws-file-path" title={activeFile.path}>
                     {activeFile.path}
                   </span>
-                  <button
+                  {!activeFile.imageSrc && <button
                     type="button"
                     className="btn btn-primary btn-sm"
                     onClick={() => void saveFile(activeFile)}
-                    disabled={!activeFile.dirty}
+                    disabled={!activeFile.dirty || !connected || !!savingFileId}
                   >
                     {t("保存")}
-                  </button>
+                  </button>}
                 </div>
-                <Suspense fallback={<Loading />}>
+                {activeFile.imageSrc ? (
+                  <RemoteImagePreview key={activeFile.id} src={activeFile.imageSrc} name={activeFile.name}
+                    path={activeFile.path} workspaceId={info.workspaceId} connected={connected}
+                    onNavigate={(path, name) => openFile(path, name, activeFile.id)}
+                    onClose={() => closeTab(activeFile.id)} />
+                ) : <Suspense fallback={<Loading />}>
                   <RemoteEditor
                     theme={theme}
                     path={activeFile.path}
                     content={activeFile.content}
                     onChange={(c) => updateFileContent(activeFile.id, c)}
                     onSave={() => void saveFile(activeFile)}
+                    canSave={activeFile.dirty && connected && !savingFileId}
                   />
-                </Suspense>
+                </Suspense>}
               </div>
             ) : null}
           </div>
 
+          {showSplitDivider && (
+            <div
+              key={bodyLayout}
+              className="ws-split-divider"
+              role="separator"
+              tabIndex={0}
+              aria-label={t("调整编辑器与终端的大小")}
+              aria-orientation={splitLayout === 'stacked' ? 'horizontal' : 'vertical'}
+              aria-valuemin={15}
+              aria-valuemax={85}
+              aria-valuenow={splitSizes[splitLayout!]}
+              onPointerDown={(event) => {
+                const divider = event.currentTarget;
+                if (!event.isPrimary || event.button !== 0 || !divider.parentElement) return;
+                const stacked = splitLayout === 'stacked';
+                const extent = stacked
+                  ? divider.parentElement.clientHeight - divider.offsetHeight
+                  : divider.parentElement.clientWidth - divider.offsetWidth;
+                if (extent <= 0) return;
+                splitDrag.current = {
+                  pointerId: event.pointerId,
+                  position: stacked ? event.clientY : event.clientX,
+                  size: splitSizes[splitLayout],
+                  extent,
+                };
+                divider.setPointerCapture(event.pointerId);
+              }}
+              onPointerMove={(event) => {
+                const drag = splitDrag.current;
+                if (!drag || drag.pointerId !== event.pointerId || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+                const position = splitLayout === 'stacked' ? event.clientY : event.clientX;
+                resizeSplit(splitLayout, drag.size + (position - drag.position) * 100 / drag.extent);
+              }}
+              onLostPointerCapture={() => { splitDrag.current = undefined; }}
+              onKeyDown={(event) => {
+                const stacked = splitLayout === 'stacked';
+                const decrease = event.key === (stacked ? 'ArrowUp' : 'ArrowLeft');
+                if (!decrease && event.key !== (stacked ? 'ArrowDown' : 'ArrowRight')) return;
+                event.preventDefault();
+                resizeSplit(splitLayout, splitSizes[splitLayout] + (decrease ? -2 : 2));
+              }}
+            />
+          )}
           <div className="ws-terminal-pane" hidden={!visibleTerminalId}>
             {terminalTabsBelow && (
               <div className="ws-toolbar">
@@ -553,8 +820,10 @@ export default function RemoteWorkspace({
               <div key={tab.id} className="ws-terminal-slot" hidden={tab.id !== visibleTerminalId}>
                 <Suspense fallback={<Loading />}>
                   <TerminalPanel
+                    key={`${info.workspaceId}:${terminalRestarts[tab.id] ?? 0}`}
                     theme={theme}
                     workspaceId={info.workspaceId}
+                    commandLibrary={commandLibrary}
                     injection={terminalCommand?.id === tab.id ? terminalCommand : undefined}
                     onInjected={(injection, failure) => {
                       setTerminalCommand((current) => current === injection ? undefined : current);
@@ -599,17 +868,24 @@ export default function RemoteWorkspace({
           {dirtyCount > 0 && <span>{dirtyCount}{' '}{t("个文件未保存")}</span>}
         </footer>
       </section>
-      {(commandLibraryOpen || monitorOpen) && (
-        <div className="workspace-right">
-          {commandLibraryOpen && (
+      {workspaceSidebarOpen && (
+        <aside className="workspace-right" id={sidebarId} aria-label={t("工作台侧边栏")}>
+          <div className="workspace-sidebar-tabs" role="group" aria-label={t("工作台侧边栏")}>
+            {sidebarTabs.map(({ id, label }) => (
+              <button key={id} type="button" className={`btn btn-sm ${sidebarTab === id ? 'btn-primary' : 'btn-ghost'}`}
+                aria-pressed={sidebarTab === id} onClick={() => selectSidebarTab(id)}>{t(label)}</button>
+            ))}
+          </div>
+          {(sidebarTab === 'shortcuts' || sidebarTab === 'history') && (
             <CommandLibraryPanel
               shortcuts={commandLibrary.shortcuts}
               groups={commandLibrary.groups}
               collapsedGroups={commandLibrary.collapsedGroups}
               history={commandLibrary.history}
+              historyCounts={commandLibrary.historyCounts}
               onChange={onCommandLibraryChange}
               canSend={canSendCommand}
-              onClose={() => onCommandLibraryVisibilityChange(false)}
+              view={sidebarTab}
               onSelect={sendCommand}
               onPasteToInput={(command) => {
                 setQuickCommand(command);
@@ -629,21 +905,53 @@ export default function RemoteWorkspace({
                 ...current, shortcuts: current.shortcuts.filter((item) => item.id !== id),
               }))}
               onAddHistory={(command) => onCommandLibraryChange((current) => addShortcut(current, command))}
-              onDeleteHistory={(command) => onCommandLibraryChange((current) => ({
-                ...current, history: current.history.filter((entry) => entry !== command),
-              }))}
+              onDeleteHistory={(command) => onCommandLibraryChange((current) => {
+                const historyCounts = { ...current.historyCounts };
+                delete historyCounts[commandText(command)];
+                return { ...current, history: current.history.filter((entry) => entry !== command), historyCounts };
+              })}
               onClearHistory={() => onCommandLibraryChange((current) => ({
-                ...current, history: [],
+                ...current, history: [], historyCounts: {},
               }))}
             />
           )}
-          {monitorOpen && (
-            <WorkspaceMonitor workspaceId={info.workspaceId} host={info.host} active={workspaceActive}
-              onClose={() => changeMonitorVisibility(false)} />
-          )}
-        </div>
+          <WorkspaceMonitor workspaceId={info.workspaceId} host={info.host}
+            active={connected && workspaceActive && sidebarTab === 'monitor'} hidden={sidebarTab !== 'monitor'} />
+          {sidebarTab === 'transfers' && <TransferQueuePanel active={workspaceActive} />}
+        </aside>
       )}
       {codexInstallOpen && <CodexInstallDialog info={info} onClose={() => setCodexInstallOpen(false)} />}
+      {dockerInstallOpen && <DockerInstallDialog info={info} onClose={() => setDockerInstallOpen(false)} />}
+      {closingFile && (
+        <dialog ref={closeDialog} className="file-action-dialog" aria-label={t("未保存的修改")}
+          onCancel={(event) => {
+            event.preventDefault();
+            if (!saveInProgress.current) setClosingFileId(undefined);
+          }}>
+          <header className="modal-head"><h2 className="modal-title">{t("未保存的修改")}</h2></header>
+          <div className="modal-body">
+            <p>{t("要保存「{0}」的修改吗？", closingFile.name)}</p>
+            {!connected && <p className="hint">{t("终端未连接")}</p>}
+            {closeSaveError && <p className="alert alert-error" role="alert">{closeSaveError}</p>}
+            <footer className="modal-footer file-close-actions">
+              <button type="button" className="btn btn-ghost" autoFocus disabled={!!savingFileId}
+                onClick={() => setClosingFileId(undefined)}>{t("取消")}</button>
+              <button type="button" className="btn btn-danger" disabled={!!savingFileId} onClick={() => {
+                closeTab(closingFile.id);
+                setClosingFileId(undefined);
+              }}>{t("不保存并关闭")}</button>
+              <button type="button" className="btn btn-primary" disabled={!!savingFileId || (!connected && closingFile.dirty)}
+                onClick={async () => {
+                  setCloseSaveError('');
+                  if (!closingFile.dirty || await saveFile(closingFile, setCloseSaveError)) {
+                    closeTab(closingFile.id);
+                    setClosingFileId(undefined);
+                  }
+                }}>{savingFileId === closingFile.id ? t("正在保存…") : t("保存并关闭")}</button>
+            </footer>
+          </div>
+        </dialog>
+      )}
     </div>
   );
 }

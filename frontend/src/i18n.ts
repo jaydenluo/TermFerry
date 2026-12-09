@@ -1,4 +1,5 @@
 import english from './locales/en.json';
+import englishDiagnostics from './locales/diagnostics.en.json';
 
 export type LanguagePreference = 'system' | 'zh-CN' | 'en';
 type Language = Exclude<LanguagePreference, 'system'>;
@@ -42,14 +43,47 @@ export function t(source: string, ...values: unknown[]): string {
   return values.length ? message.replace(/\{(\d+)\}/g, (_, index) => String(values[Number(index)] ?? '')) : message;
 }
 
-const diagnosticPrefixes = Object.keys(messages).filter((message) => message.endsWith(': '));
+const diagnosticMessages: Readonly<Record<string, string>> = englishDiagnostics;
+const diagnosticPrefixes = Object.keys({ ...messages, ...diagnosticMessages })
+  .filter((message) => message.endsWith(' ')).sort((left, right) => right.length - left.length);
+const diagnosticFormats = Object.entries(diagnosticMessages)
+  .filter(([source]) => /%[dsqvw]/.test(source))
+  .sort(([left], [right]) => right.length - left.length)
+  .map(([source, translation]) => {
+    const parts = source.split(/(%[dsqvw])/);
+    const types = parts.filter((_, index) => index % 2 === 1);
+    const pattern = parts.map((part, index) => {
+      if (index % 2 === 0) return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return part === '%d' ? '(-?\\d+)' : '([\\s\\S]*?)';
+    }).join('');
+    return { pattern: new RegExp('^' + pattern + '$'), translation, types };
+  });
 
 /** Translate known application diagnostics and retain the underlying error details. */
 export function diagnostic(error: unknown): string {
   const text = String(error);
-  if (language !== 'en') return text;
+  return language === 'en' ? translateDiagnostic(text, 0) : text;
+}
+
+function translateDiagnostic(text: string, depth: number): string {
+  if (depth >= 8 || !/\p{Script=Han}/u.test(text)) return text;
+  if (Object.prototype.hasOwnProperty.call(diagnosticMessages, text)) return diagnosticMessages[text];
   const exact = t(text);
   if (exact !== text) return exact;
+  for (const { pattern, translation, types } of diagnosticFormats) {
+    const match = pattern.exec(text);
+    if (!match) continue;
+    return translation.replace(/\{(\d+)\}/g, (_, index: string) => {
+      const value = match[Number(index) + 1];
+      return ['%w', '%v'].includes(types[Number(index)]) ? translateDiagnostic(value, depth + 1) : value;
+    });
+  }
   const prefix = diagnosticPrefixes.find((message) => text.startsWith(message));
-  return prefix ? t(prefix) + diagnostic(text.slice(prefix.length)) : text;
+  if (prefix) {
+    const detail = text.slice(prefix.length);
+    const translated = diagnosticMessages[prefix] ?? t(prefix);
+    return translated + (prefix.endsWith(': ') ? translateDiagnostic(detail, depth + 1) : detail);
+  }
+  const logPrefix = text.match(/^(?:Error: |\[[^\]\r\n]+\] )/);
+  return logPrefix ? logPrefix[0] + translateDiagnostic(text.slice(logPrefix[0].length), depth + 1) : text;
 }

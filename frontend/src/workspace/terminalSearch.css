@@ -1,0 +1,37 @@
+.terminal-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-self: flex-end;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 12px);
+  margin: 4px 6px 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.terminal-search .input {
+  flex: 1 1 144px;
+  width: auto;
+  min-width: min(120px, 100%);
+  max-width: 200px;
+}
+
+.terminal-search-count {
+  padding: 0 3px;
+  color: var(--text-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.terminal-search-count:empty {
+  display: none;
+}
+
+.terminal-search .btn {
+  min-width: 23px;
+  padding-inline: 4px;
+}

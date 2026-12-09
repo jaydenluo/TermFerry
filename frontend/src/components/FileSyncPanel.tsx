@@ -321,7 +321,7 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                           throw failure;
                         }
                       });
-                    }}>{t("同步所选（")}{selected.size}）</button>
+                    }}>{t("同步所选（{0}）", selected.size)}</button>
                   </>
                 )}
               </section>
@@ -363,7 +363,7 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                 </div>
                 {progress.current && <div className="sync-quiet mono">{progress.current}</div>}
                 {running && <progress max={progress.totalBytes || progress.total} value={progress.totalBytes ? progress.bytes : progress.completed} />}
-                {!!progress.errors?.length && <ul className="sync-errors">{progress.errors.map((failure, index) => <li key={index}>{failure}</li>)}</ul>}
+                {!!progress.errors?.length && <ul className="sync-errors">{progress.errors.map((failure, index) => <li key={index}>{diagnostic(failure)}</li>)}</ul>}
               </section>
             )}
           </div>

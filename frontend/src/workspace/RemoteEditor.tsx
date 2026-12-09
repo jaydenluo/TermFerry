@@ -11,10 +11,29 @@ import { css } from '@codemirror/lang-css';
 import { html } from '@codemirror/lang-html';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { yaml } from '@codemirror/lang-yaml';
+import { python } from '@codemirror/lang-python';
+import { sql } from '@codemirror/lang-sql';
 import { oneDark } from '@codemirror/theme-one-dark';
-import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { defaultHighlightStyle, LanguageSupport, StreamLanguage, syntaxHighlighting } from '@codemirror/language';
+import { shell } from '@codemirror/legacy-modes/mode/shell';
+import { toml } from '@codemirror/legacy-modes/mode/toml';
+import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile';
+import { nginx } from '@codemirror/legacy-modes/mode/nginx';
+import { properties } from '@codemirror/legacy-modes/mode/properties';
+import { diff } from '@codemirror/legacy-modes/mode/diff';
+import { go } from '@codemirror/legacy-modes/mode/go';
+import { rust } from '@codemirror/legacy-modes/mode/rust';
 import { copyMenuText, pasteMenuText, useContextMenu } from '../components/ContextMenu';
 import type { Theme } from '../theme';
+
+const shellLanguage = new LanguageSupport(StreamLanguage.define(shell));
+const tomlLanguage = new LanguageSupport(StreamLanguage.define(toml));
+const dockerfileLanguage = new LanguageSupport(StreamLanguage.define(dockerFile));
+const nginxLanguage = new LanguageSupport(StreamLanguage.define(nginx));
+const propertiesLanguage = new LanguageSupport(StreamLanguage.define(properties));
+const diffLanguage = new LanguageSupport(StreamLanguage.define(diff));
+const goLanguage = new LanguageSupport(StreamLanguage.define(go));
+const rustLanguage = new LanguageSupport(StreamLanguage.define(rust));
 
 interface Props {
   theme: Theme;
@@ -26,6 +45,7 @@ interface Props {
   onChange(content: string): void;
   /** Ctrl/Cmd+S 保存 */
   onSave(): void;
+  canSave: boolean;
 }
 
 /** 文件扩展名和 Markdown 代码块语言共用同一套解析器。 */
@@ -55,18 +75,53 @@ function codeLanguage(name: string) {
     case 'yaml':
     case 'yml':
       return yaml();
+    case 'sh':
+    case 'bash':
+    case 'zsh':
+    case 'ksh':
+    case 'env':
+    case 'dotenv':
+      return shellLanguage;
+    case 'py':
+    case 'python':
+      return python();
+    case 'sql':
+      return sql();
+    case 'toml':
+      return tomlLanguage;
+    case 'dockerfile':
+    case 'containerfile':
+      return dockerfileLanguage;
+    case 'nginx':
+      return nginxLanguage;
+    case 'properties':
+    case 'ini':
+      return propertiesLanguage;
+    case 'diff':
+    case 'patch':
+      return diffLanguage;
+    case 'go':
+      return goLanguage;
+    case 'rs':
+    case 'rust':
+      return rustLanguage;
   }
 }
 
-/** 按文件扩展名选择语法高亮。 */
+/** 按文件名和扩展名选择语法高亮。 */
 function languageOf(path: string) {
-  const extension = path.match(/\.([^./]+)$/)?.[1].toLowerCase() ?? '';
+  const fileName = path.split('/').pop()?.toLowerCase() ?? '';
+  const extension = fileName.match(/\.([^./]+)$/)?.[1].toLowerCase() ?? '';
   if (extension === 'md' || extension === 'markdown') {
     return markdown({
       base: markdownLanguage,
       codeLanguages: (info) => codeLanguage(info.trim().split(/\s+/, 1)[0])?.language ?? null,
     });
   }
+  if (fileName === 'dockerfile' || fileName.startsWith('dockerfile.')) return dockerfileLanguage;
+  if (fileName === 'containerfile' || fileName.startsWith('containerfile.')) return dockerfileLanguage;
+  if (fileName === 'nginx.conf') return nginxLanguage;
+  if (fileName === '.env' || fileName.startsWith('.env.')) return shellLanguage;
   return codeLanguage(extension) ?? [];
 }
 
@@ -75,7 +130,7 @@ function languageOf(path: string) {
  *
  * 组件只负责展示与编辑，保存动作交给上层（走 SFTP 写回）。
  */
-export default function RemoteEditor({ path, content, theme, onChange, onSave }: Props) {
+export default function RemoteEditor({ path, content, theme, onChange, onSave, canSave }: Props) {
   const openContextMenu = useContextMenu();
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -155,20 +210,23 @@ export default function RemoteEditor({ path, content, theme, onChange, onSave }:
       view.focus();
       view.dispatch(view.state.replaceSelection(value), { scrollIntoView: true, userEvent: 'input' });
     };
-    openContextMenu(event, t("编辑器操作"), [[
-      { label: t("剪切"), disabled: !text, run: async () => {
-        await copyMenuText(text);
-        replaceSelection('');
-      } },
-      { label: t("复制"), disabled: !text, run: () => copyMenuText(text) },
-      { label: t("粘贴"), run: async () => {
-        const value = await pasteMenuText();
-        if (value) replaceSelection(value);
-      } },
-      { label: t("全选"), run: () => {
-        view.focus();
-        selectAll(view);
-      } },
-    ]]);
+    openContextMenu(event, t("编辑器操作"), [
+      [{ label: t("保存"), disabled: !canSave, run: () => saveRef.current() }],
+      [
+        { label: t("剪切"), disabled: !text, run: async () => {
+          await copyMenuText(text);
+          replaceSelection('');
+        } },
+        { label: t("复制"), disabled: !text, run: () => copyMenuText(text) },
+        { label: t("粘贴"), run: async () => {
+          const value = await pasteMenuText();
+          if (value) replaceSelection(value);
+        } },
+        { label: t("全选"), run: () => {
+          view.focus();
+          selectAll(view);
+        } },
+      ],
+    ]);
   }} />;
 }

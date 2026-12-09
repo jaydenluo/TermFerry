@@ -3,14 +3,19 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import type { ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon } from '@xterm/addon-search';
 // 必须引入 xterm 的样式表：
 // 缺少它时，xterm 内部的辅助 textarea（用于接收输入）会以可见的白框形式
 // 出现在终端左上角，同时终端高度算错会把下方的命令面板挤出可视区。
 import '@xterm/xterm/css/xterm.css';
 import { Workspace } from '../api';
 import { copyMenuText, pasteMenuText, useContextMenu } from '../components/ContextMenu';
+import { useToast } from '../components/Toast';
 import type { Theme } from '../theme';
 import { commandRunsOnSend } from './commandLibrary';
+import type { CommandLibrary } from './commandLibrary';
+import { suggestCommands } from './commandSuggestions';
+import './terminalSearch.css';
 
 const terminalThemes: Record<Theme, ITheme> = {
   light: {
@@ -44,10 +49,11 @@ interface Props {
   injection?: TerminalInjection;
   onInjected?(injection: TerminalInjection, failure?: string): void;
   onCommandSubmitted(command: string): void;
+  commandLibrary: CommandLibrary;
 }
 
 /** 从可见的 shell 提示符读取已回显的命令，避免记录交互程序的原始按键。 */
-function echoedCommand(terminal: Terminal): string | undefined {
+function echoedCommand(terminal: Terminal, atCursor = false) {
   const buffer = terminal.buffer.active;
   if (buffer.type !== 'normal') return;
   let start = buffer.baseY + buffer.cursorY;
@@ -57,12 +63,34 @@ function echoedCommand(terminal: Terminal): string | undefined {
   const rendered = line.translateToString(false);
   const prompt = rendered.match(/^(?:\[[^\]]+\][#$%]|[^\s]*[@:][^\s]*[#$%]|[^\s]*%|[$#❯➜]) /u);
   if (!prompt) return;
-  let text = rendered.slice(prompt[0].length);
+  const cursorRow = buffer.baseY + buffer.cursorY;
+  const cursorLine = buffer.getLine(cursorRow);
+  if (!cursorLine) return;
+  if (atCursor && (cursorLine.translateToString(true, buffer.cursorX).trim() ||
+    buffer.getLine(cursorRow + 1)?.isWrapped)) return;
+  let text = (atCursor && start === cursorRow ? line.translateToString(false, 0, buffer.cursorX) : rendered)
+    .slice(prompt[0].length);
   for (let index = start + 1; buffer.getLine(index)?.isWrapped; index++) {
-    text += buffer.getLine(index)?.translateToString(false);
+    text += buffer.getLine(index)?.translateToString(false, 0, atCursor && index === cursorRow ? buffer.cursorX : undefined);
   }
-  return text.trimEnd() || undefined;
+  return { text: atCursor ? text : text.trimEnd(), start };
 }
+
+interface Completion {
+  input: string;
+  commands: string[];
+  selected: number;
+  style: React.CSSProperties;
+}
+
+const terminalToolIcons = {
+  copy: 'M8 4h12v15M4 7h12v14H4z',
+  paste: 'M9 5H5v16h14V5h-4M9 3h6v5H9zM8 12h8m-8 4h8',
+  bottom: 'M12 4v12m-5-5 5 5 5-5M5 20h14',
+  clear: 'm4 13 8-8a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-7 7H9l-5-5a1.5 1.5 0 0 1 0-2Zm4-4 9 9M13 20h8',
+  search: 'M21 21l-5-5m2-5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z',
+  close: 'm6 6 12 12M18 6 6 18',
+};
 
 /**
  * 交互式终端。
@@ -71,17 +99,123 @@ function echoedCommand(terminal: Terminal): string | undefined {
  * 之所以不用 Wails 事件传字节流：事件是单向且不适合高频数据，
  * WebSocket 双向、低延迟，是终端这类场景的标准做法。
  */
-export default function TerminalPanel({ workspaceId, theme, injection, onInjected, onCommandSubmitted, tabId, onStatusChange }: Props) {
+export default function TerminalPanel({ workspaceId, theme, injection, onInjected, onCommandSubmitted, commandLibrary, tabId, onStatusChange }: Props) {
   const openContextMenu = useContextMenu();
+  const toast = useToast();
   const hostRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const termIdRef = useRef<string>('');
   const terminalRef = useRef<Terminal | null>(null);
+  const searchAddon = useRef<SearchAddon>();
+  const searchInput = useRef<HTMLInputElement>(null);
   const lastInjection = useRef<TerminalInjection>();
   const commandSubmitted = useRef(onCommandSubmitted);
   commandSubmitted.current = onCommandSubmitted;
+  const library = useRef(commandLibrary);
+  library.current = commandLibrary;
+  const completionRef = useRef<Completion>();
+  const [completion, setCompletion] = useState<Completion>();
+  const popupRef = useRef<HTMLDivElement>(null);
+  const suggestAfterEcho = useRef(false);
   const [status, setStatus] = useState<TerminalStatus>('connecting');
   const [message, setMessage] = useState('');
+  const [toolbarVisible, setToolbarVisible] = useState(true);
+  const [hasSelection, setHasSelection] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [matches, setMatches] = useState({ resultIndex: -1, resultCount: 0 });
+  const findShortcut = /Mac/.test(navigator.platform) ? '⌘F' : 'Ctrl+F';
+
+  const findOutput = (text: string, previous = false, incremental = false) => {
+    const addon = searchAddon.current;
+    if (!addon) return;
+    const options = {
+      incremental,
+      decorations: {
+        matchBorder: theme === 'dark' ? '#CFB05E' : '#8E630D',
+        matchOverviewRuler: '#CFB05E',
+        activeMatchBorder: theme === 'dark' ? '#72DAB4' : '#087457',
+        activeMatchColorOverviewRuler: '#087457',
+      },
+    };
+    if (previous) addon.findPrevious(text, options);
+    else addon.findNext(text, options);
+  };
+
+  const openSearch = () => {
+    closeCompletion();
+    if (searchOpen) {
+      searchInput.current?.focus();
+      searchInput.current?.select();
+    } else {
+      const selected = terminalRef.current?.getSelection();
+      if (selected && !/[\r\n]/.test(selected)) setQuery(selected.slice(0, 500));
+      setSearchOpen(true);
+    }
+  };
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    searchAddon.current?.clearDecorations();
+    terminalRef.current?.clearSelection();
+    terminalRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    searchInput.current?.focus();
+    searchInput.current?.select();
+  }, [searchOpen]);
+
+  useEffect(() => {
+    if (searchOpen) findOutput(query, false, true);
+  }, [query, searchOpen, theme, workspaceId]);
+
+  async function pasteFromClipboard() {
+    const terminal = terminalRef.current;
+    const text = await pasteMenuText();
+    if (!text || !terminal || terminalRef.current !== terminal || wsRef.current?.readyState !== WebSocket.OPEN) return;
+    terminal.focus();
+    terminal.paste(text);
+  }
+
+  function hideToolbar() {
+    setToolbarVisible(false);
+    terminalRef.current?.focus();
+  }
+
+  function updateCompletion(next?: Completion) {
+    completionRef.current = next;
+    setCompletion(next);
+  }
+
+  function closeCompletion() {
+    suggestAfterEcho.current = false;
+    updateCompletion();
+  }
+
+  function acceptCompletion(command: string) {
+    const current = completionRef.current;
+    const terminal = terminalRef.current;
+    if (!current || !terminal || wsRef.current?.readyState !== WebSocket.OPEN) return;
+    const input = echoedCommand(terminal, true)?.text.trimStart();
+    closeCompletion();
+    if (input !== current.input || !command.startsWith(input)) return;
+    // 按普通键入发送补全内容，避免 shell 高亮括号粘贴的文本。
+    terminal.focus();
+    terminal.input(command.slice(input.length));
+    suggestAfterEcho.current = false;
+  }
+
+  useEffect(() => {
+    const popup = popupRef.current;
+    const selected = popup?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!popup || !selected) return;
+    if (selected.offsetTop < popup.scrollTop) popup.scrollTop = selected.offsetTop;
+    if (selected.offsetTop + selected.offsetHeight > popup.scrollTop + popup.clientHeight) {
+      popup.scrollTop = selected.offsetTop + selected.offsetHeight - popup.clientHeight;
+    }
+  }, [completion]);
 
   useEffect(() => {
     onStatusChange(tabId, status, message);
@@ -97,6 +231,7 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
       onInjected?.(injection, t("终端未连接"));
       return;
     }
+    closeCompletion();
     if (injection.kind === 'directory') {
       ws.send(injection.text + '\r');
     } else {
@@ -107,6 +242,7 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
       }
       term.focus();
       term.paste(command);
+      suggestAfterEcho.current = false;
       if (commandRunsOnSend(injection.text)) ws.send('\r');
     }
     onInjected?.(injection);
@@ -119,14 +255,24 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
       fontSize: 12,
       minimumContrastRatio: 4.5,
       cursorBlink: true,
+      cursorStyle: 'bar',
+      cursorInactiveStyle: 'bar',
+      cursorWidth: 1,
       convertEol: true,
+      allowProposedApi: true,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
 
     if (!hostRef.current) return;
+    const search = new SearchAddon();
+    term.loadAddon(search);
+    searchAddon.current = search;
+    const disposeSearch = search.onDidChangeResults(setMatches);
     terminalRef.current = term;
     term.open(hostRef.current);
+    setHasSelection(false);
+    const disposeSelection = term.onSelectionChange(() => setHasSelection(term.hasSelection()));
 
     const doFit = () => {
       if (!hostRef.current?.clientWidth || !hostRef.current.clientHeight) return;
@@ -191,14 +337,78 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
     const disposeData = term.onData((data) => {
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
-        const command = data === '\r' ? echoedCommand(term) : undefined;
+        const command = data === '\r' ? echoedCommand(term)?.text : undefined;
+        updateCompletion();
+        suggestAfterEcho.current = data === '\x7f' || /^[^\x00-\x1f\x7f]+$/u.test(data);
         ws.send(data);
         if (command) commandSubmitted.current(command);
       }
     });
 
+    const disposeWrite = term.onWriteParsed(() => {
+      if (!suggestAfterEcho.current || document.activeElement !== term.textarea) return;
+      const input = echoedCommand(term, true);
+      const buffer = term.buffer.active;
+      const screen = hostRef.current?.querySelector('.xterm-screen');
+      const panel = hostRef.current?.parentElement;
+      const commands = input ? suggestCommands(library.current, input.text) : [];
+      if (!input || !commands.length || !screen || !panel || buffer.viewportY !== buffer.baseY) {
+        updateCompletion();
+        return;
+      }
+      const bounds = panel.getBoundingClientRect();
+      const grid = screen.getBoundingClientRect();
+      const rowHeight = grid.height / term.rows;
+      const firstRow = grid.top - bounds.top + (input.start - buffer.viewportY) * rowHeight;
+      const lastRow = grid.top - bounds.top + (buffer.cursorY + 1) * rowHeight;
+      const below = bounds.height - lastRow - 6;
+      const above = firstRow - 6;
+      const width = Math.min(380, bounds.width - 12);
+      const helpHeight = width < 270 ? 41 : 24;
+      const popupPadding = helpHeight + 8;
+      const listHeight = commands.length * 26 + popupPadding;
+      const openBelow = below >= listHeight || below >= above;
+      const maxHeight = Math.min(listHeight, openBelow ? below : above);
+      if (maxHeight < 26 + popupPadding || width < 190 || rowHeight <= 0) return updateCompletion();
+      const prefix = input.text.trimStart();
+      updateCompletion({
+        input: prefix,
+        commands,
+        selected: completionRef.current?.input === prefix ? Math.min(completionRef.current.selected, commands.length - 1) : 0,
+        style: {
+          width, maxHeight,
+          left: Math.min(bounds.width - width - 6, grid.left - bounds.left + buffer.cursorX * grid.width / term.cols),
+          ...(openBelow ? { top: lastRow + 3 } : { bottom: bounds.height - firstRow + 3 }),
+        },
+      });
+    });
+    const disposeScroll = term.onScroll(() => {
+      const buffer = term.buffer.active;
+      if (buffer.viewportY !== buffer.baseY) closeCompletion();
+    });
+    term.attachCustomKeyEventHandler((event) => {
+      const current = completionRef.current;
+      if (event.type !== 'keydown' || !current || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return true;
+      if (event.key === 'ArrowRight') {
+        acceptCompletion(current.commands[current.selected]);
+      } else if (event.key === 'Tab') {
+        closeCompletion();
+        return true;
+      } else if (event.key === 'Escape') {
+        closeCompletion();
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const offset = event.key === 'ArrowDown' ? 1 : -1;
+        updateCompletion({ ...current, selected: (current.selected + offset + current.commands.length) % current.commands.length });
+      } else {
+        return true;
+      }
+      event.preventDefault();
+      return false;
+    });
+
     // 尺寸变化 → 后端（相当于给远端发 SIGWINCH）
     const resizeObserver = new ResizeObserver(() => {
+      closeCompletion();
       doFit();
       const id = termIdRef.current;
       if (id) void Workspace.ResizeTerminal(id, term.cols, term.rows);
@@ -208,9 +418,14 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
     return () => {
       disposed = true;
       terminalRef.current = null;
+      searchAddon.current = undefined;
       window.clearTimeout(resizeTimer);
       resizeObserver.disconnect();
       disposeData.dispose();
+      disposeWrite.dispose();
+      disposeScroll.dispose();
+      disposeSelection.dispose();
+      disposeSearch.dispose();
       try {
         wsRef.current?.close();
       } catch {
@@ -228,26 +443,107 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
     if (terminalRef.current) terminalRef.current.options.theme = terminalThemes[theme];
   }, [theme, workspaceId]);
 
+  const toolbarActions: { icon: keyof typeof terminalToolIcons; label: string; run(): void | Promise<void>; disabled?: boolean }[] = [
+    { icon: 'search', label: t("搜索终端输出（{0}）", findShortcut), run: openSearch },
+    { icon: 'copy', label: t("复制所选文本"), disabled: !hasSelection, run: () => copyMenuText(terminalRef.current?.getSelection() ?? '') },
+    { icon: 'paste', label: t("粘贴"), disabled: status !== 'ready', run: pasteFromClipboard },
+    { icon: 'bottom', label: t("滚动到底部"), run: () => terminalRef.current?.scrollToBottom() },
+    { icon: 'clear', label: t("清空滚屏记录"), run: () => terminalRef.current?.clear() },
+    { icon: 'close', label: t("隐藏终端工具条"), run: hideToolbar },
+  ];
+
   return (
-    <div className="terminal-panel" onContextMenu={(event) => {
+    <div className="terminal-panel" onBlur={closeCompletion} onKeyDownCapture={(event) => {
+      if (event.nativeEvent.isComposing || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)
+        || event.key.toLowerCase() !== 'f') return;
+      event.preventDefault();
+      event.stopPropagation();
+      openSearch();
+    }} onContextMenu={(event) => {
+      if ((event.target as HTMLElement).closest('.terminal-search')) return;
+      closeCompletion();
       const terminal = terminalRef.current;
       if (!terminal) return;
       const selection = terminal.getSelection();
       openContextMenu(event, t("终端操作"), [[
         { label: t("复制"), disabled: !selection, run: () => copyMenuText(selection) },
-        { label: t("粘贴"), disabled: status !== 'ready', run: async () => {
-          const text = await pasteMenuText();
-          if (!text || terminalRef.current !== terminal || wsRef.current?.readyState !== WebSocket.OPEN) return;
-          terminal.focus();
-          terminal.paste(text);
-        } },
+        { label: t("粘贴"), disabled: status !== 'ready', run: pasteFromClipboard },
         { label: t("全选"), run: () => {
           terminal.focus();
           terminal.selectAll();
         } },
-      ]]);
+      ], [{
+        label: t("搜索终端输出（{0}）", findShortcut),
+        run: openSearch,
+      }, {
+        label: t(toolbarVisible ? "隐藏终端工具条" : "显示终端工具条"),
+        run: toolbarVisible ? hideToolbar : () => setToolbarVisible(true),
+      }]]);
     }}>
+      {toolbarVisible && (
+        <div className="terminal-tools" role="group" aria-label={t("终端工具条")}>
+          {toolbarActions.map(({ icon, label, run, disabled }) => (
+            <button key={icon} type="button" title={label} aria-label={label} data-tool={icon}
+              disabled={disabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={async () => {
+                try {
+                  await run();
+                } catch (error) {
+                  toast.error(diagnostic(error));
+                }
+              }}>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d={terminalToolIcons[icon]} />
+              </svg>
+            </button>
+          ))}
+        </div>
+      )}
+      {searchOpen && (
+        <div className="terminal-search" role="search" aria-label={t("搜索终端输出")}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              closeSearch();
+            } else if (event.key === 'Enter' && event.target === searchInput.current) {
+              event.preventDefault();
+              findOutput(query, event.shiftKey);
+            }
+          }}>
+          <input ref={searchInput} className="input input-sm" type="search" maxLength={500} value={query}
+            placeholder={t("搜索终端输出")} aria-label={t("搜索终端输出")}
+            onChange={(event) => setQuery(event.target.value)} />
+          <span className="terminal-search-count" role="status">
+            {query && (matches.resultCount > 0
+              ? (matches.resultIndex < 0 ? t("{0} 个匹配", matches.resultCount)
+                : t("第 {0} 个，共 {1} 个匹配", matches.resultIndex + 1, matches.resultCount))
+              : t("未找到匹配项"))}
+          </span>
+          <button className="btn btn-ghost btn-sm" type="button" disabled={!matches.resultCount}
+            aria-label={t("上一个匹配")} title={t("上一个匹配")} onClick={() => findOutput(query, true)}>↑</button>
+          <button className="btn btn-ghost btn-sm" type="button" disabled={!matches.resultCount}
+            aria-label={t("下一个匹配")} title={t("下一个匹配")} onClick={() => findOutput(query)}>↓</button>
+          <button className="btn btn-ghost btn-sm" type="button"
+            aria-label={t("关闭")} title={t("关闭")} onClick={closeSearch}>×</button>
+        </div>
+      )}
       <div className="terminal-host" ref={hostRef} />
+      {status === 'ready' && completion && (
+        <div className="terminal-completions" style={completion.style}>
+          <div className="terminal-completion-list" ref={popupRef} role="listbox" aria-label={t("命令建议")}>
+            {completion.commands.map((command, index) => (
+              <div key={command} role="option" aria-selected={index === completion.selected}
+                title={command} onMouseDown={(event) => event.preventDefault()} onClick={() => acceptCompletion(command)}>
+                {command}
+              </div>
+            ))}
+          </div>
+          <div className="terminal-completion-help">{t("↑↓ 切换 · → 或点击填入 · Esc 关闭")}</div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -185,7 +186,11 @@ func localTree() transferFS {
 }
 
 func transferTree(source, destination transferFS, src, dst string) error {
-	created, err := transferEntry(source, destination, src, dst)
+	return transferTreeProgress(context.Background(), source, destination, src, dst, nil)
+}
+
+func transferTreeProgress(ctx context.Context, source, destination transferFS, src, dst string, progress func(int)) error {
+	created, err := transferEntry(ctx, source, destination, src, dst, progress)
 	if created && err != nil {
 		if cleanup := destination.remove(dst); cleanup != nil {
 			return fmt.Errorf("%w；清理未完成的副本 %s 失败: %v", err, dst, cleanup)
@@ -194,7 +199,10 @@ func transferTree(source, destination transferFS, src, dst string) error {
 	return err
 }
 
-func transferEntry(source, destination transferFS, src, dst string) (bool, error) {
+func transferEntry(ctx context.Context, source, destination transferFS, src, dst string, progress func(int)) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	info, err := source.lstat(src)
 	if err != nil {
 		return false, err
@@ -223,7 +231,7 @@ func transferEntry(source, destination transferFS, src, dst string) (bool, error
 			if !validName(name) || (destination.local && (!filepath.IsLocal(name) || filepath.Base(name) != name)) {
 				return true, fmt.Errorf("无法传输文件名 %q", name)
 			}
-			if _, err := transferEntry(source, destination, source.join(src, name), destination.join(dst, name)); err != nil {
+			if _, err := transferEntry(ctx, source, destination, source.join(src, name), destination.join(dst, name), progress); err != nil {
 				return true, err
 			}
 		}
@@ -237,7 +245,11 @@ func transferEntry(source, destination transferFS, src, dst string) (bool, error
 		if err != nil {
 			return false, err
 		}
-		_, err = io.Copy(out, in)
+		if progress == nil {
+			_, err = io.Copy(out, in)
+		} else {
+			_, err = io.Copy(transferProgressWriter{ctx: ctx, writer: out, progress: progress}, in)
+		}
 		closeErr := out.Close()
 		if err != nil {
 			return true, err
@@ -247,6 +259,9 @@ func transferEntry(source, destination transferFS, src, dst string) (bool, error
 		}
 	default:
 		return false, fmt.Errorf("不支持复制特殊文件 %s", src)
+	}
+	if err := ctx.Err(); err != nil {
+		return true, err
 	}
 	return true, destination.chmod(dst, mode.Perm())
 }

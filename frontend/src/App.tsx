@@ -29,18 +29,23 @@ import ServerGroupDialog from './components/ServerGroupDialog';
 import ImportDialog from './components/ImportDialog';
 import AuditPanel from './components/AuditPanel';
 import SettingsPanel from './components/SettingsPanel';
+import { useAppUpdate } from './components/useAppUpdate';
 import { ToastProvider, useToast } from './components/Toast';
+import DockerDashboard from './workspace/DockerDashboard';
 import RemoteWorkspace, { readWorkspaceLayout, saveWorkspaceLayout } from './workspace/RemoteWorkspace';
 import type { WorkspaceLayout } from './workspace/RemoteWorkspace';
 import { applyTheme, readTheme, saveTheme } from './theme';
 import type { Theme } from './theme';
 import { readCommandLibrary, saveCommandLibrary } from './workspace/commandLibrary';
 import type { CommandLibrary } from './workspace/commandLibrary';
+import { readWorkspaceSession, saveWorkspaceSession } from './workspace/workspaceSession';
+import type { WorkspaceTab } from './workspace/workspaceSession';
+import './workspace/workspaceSession.css';
 
 const recentServersKey = 'termferry.recent-servers';
 const recentServersLimit = 24;
 const selectedServerKey = 'termferry.selected-server';
-const commandLibraryVisibilityKey = 'termferry.command-library-open';
+const workspaceSidebarVisibilityKey = 'termferry.workspace-sidebar-open';
 
 function readSelectedServer() {
   try {
@@ -84,19 +89,19 @@ function Inner() {
     window.addEventListener('languagechange', followSystem);
     return () => window.removeEventListener('languagechange', followSystem);
   }, [languagePreference]);
-  const [commandLibraryOpen, setCommandLibraryOpen] = useState(() => {
+  const [workspaceSidebarOpen, setWorkspaceSidebarOpen] = useState(() => {
     try {
-      return localStorage.getItem(commandLibraryVisibilityKey) === 'true';
+      return localStorage.getItem(workspaceSidebarVisibilityKey) !== 'false';
     } catch {
-      return false;
+      return true;
     }
   });
-  const changeCommandLibraryVisibility = (open: boolean) => {
-    setCommandLibraryOpen(open);
+  const changeWorkspaceSidebarVisibility = (open: boolean) => {
+    setWorkspaceSidebarOpen(open);
     try {
-      localStorage.setItem(commandLibraryVisibilityKey, String(open));
+      localStorage.setItem(workspaceSidebarVisibilityKey, String(open));
     } catch {
-      toast.error(t("无法记住命令库的显示状态"));
+      toast.error(t("无法记住工作台侧边栏的显示状态"));
     }
   };
   const [commandLibrary, setCommandLibrary] = useState(readCommandLibrary);
@@ -138,6 +143,7 @@ function Inner() {
   };
 
   const [view, setView] = useState<ViewMode>('workspace');
+  const [containerServerId, setContainerServerId] = useState('');
   const [logTab, setLogTab] = useState<'audit' | 'execution'>('audit');
   const [servers, setServers] = useState<ServerWithKeys[]>([]);
   const [savedGroups, setSavedGroups] = useState<string[]>([]);
@@ -154,12 +160,19 @@ function Inner() {
   const [audit, setAudit] = useState<AuditLog[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [info, setInfo] = useState<AppInfo | null>(null);
+  const update = useAppUpdate(info?.platform, toast.info);
   const [schedule, setSchedule] = useState<ScheduleConfig>({ enabled: false, cron: '0 3 * * *' });
 
   const [serverDialog, setServerDialog] = useState<'add' | 'edit' | 'details'>();
-  const nextWorkspaceId = useRef(0);
-  const [workspaces, setWorkspaces] = useState<{ id: number; serverId: string; login?: { username: string; keyId: string } }[]>([]);
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<number>();
+  const [workspaceSession, setWorkspaceSession] = useState(readWorkspaceSession);
+  const nextWorkspaceId = useRef(workspaceSession.tabs.reduce((highest, tab) => Math.max(highest, tab.id), 0));
+  useEffect(() => {
+    try {
+      saveWorkspaceSession(workspaceSession);
+    } catch {
+      // 关闭应用前不强制要求本地存储可用。
+    }
+  }, [workspaceSession]);
   const [showImport, setShowImport] = useState(false);
   const [showBatch, setShowBatch] = useState(false);
   const selectServer = (id: string) => {
@@ -188,6 +201,7 @@ function Inner() {
       const list = (await AppAPI.ListServers()) ?? [];
       setServers(list);
       setSelectedId((cur) => (cur && list.some((s) => s.id === cur) ? cur : list[0]?.id ?? ''));
+      return list;
     } catch (e) {
       toast.error(diagnostic(e));
     }
@@ -228,8 +242,10 @@ function Inner() {
   }, [toast]);
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([refreshServers(), refreshKeys(), refreshAudit(), refreshTasks(), refreshGroups()]);
+    const [list] = await Promise.all([refreshServers(), refreshKeys(), refreshAudit(), refreshTasks(), refreshGroups()]);
+    return list;
   }, [refreshServers, refreshKeys, refreshAudit, refreshTasks, refreshGroups]);
+  const refreshData = async () => { await refreshAll(); };
 
   useEffect(() => {
     (async () => {
@@ -280,23 +296,42 @@ function Inner() {
     return server ? [server] : [];
   });
   const quickConnectServers = recentServers.length ? recentServers : servers.slice(0, recentServersLimit);
-  const workspaceTabs = workspaces.flatMap(({ id, serverId, login }) => {
-    const server = serversById.get(serverId);
-    return server ? [{ id, server, login }] : [];
+  const workspaceTabs = workspaceSession.tabs.flatMap((tab) => {
+    const server = serversById.get(tab.serverId);
+    return server ? [{ ...tab, server }] : [];
   });
-  const currentWorkspace = workspaceTabs.find(({ id }) => id === activeWorkspaceId)
+  const currentWorkspace = workspaceTabs.find(({ id }) => id === workspaceSession.activeId)
     ?? workspaceTabs[workspaceTabs.length - 1];
 
   // 同一台服务器可以打开多个工作台标签。
-  const openWorkspace = useCallback((serverId: string, login?: { username: string; keyId: string }) => {
+  const openWorkspace = useCallback((serverId: string, login?: WorkspaceTab['login'], password = '') => {
     const id = ++nextWorkspaceId.current;
-    setWorkspaces((cur) => [...cur, { id, serverId, login }]);
-    setActiveWorkspaceId(id);
+    const takePassword = password ? () => {
+      const value = password;
+      password = '';
+      return value;
+    } : undefined;
+    setWorkspaceSession((current) => ({
+      tabs: [...current.tabs, { id, serverId, login, takePassword, started: true }],
+      activeId: id,
+    }));
     setView('workspace');
   }, []);
 
+  const activateWorkspace = (tab: WorkspaceTab) => {
+    setWorkspaceSession((current) => ({
+      tabs: tab.started ? current.tabs : current.tabs.map((item) => item.id === tab.id ? { ...item, started: true } : item),
+      activeId: tab.id,
+    }));
+    setView('workspace');
+  };
+
   const closeWorkspace = useCallback((id: number) => {
-    setWorkspaces((cur) => cur.filter((workspace) => workspace.id !== id));
+    setWorkspaceSession((current) => {
+      const tabs = current.tabs.filter((tab) => tab.id !== id);
+      const activeId = current.activeId === id ? tabs[tabs.length - 1]?.id : current.activeId;
+      return { tabs, activeId };
+    });
   }, []);
 
   const rememberServer = useCallback((id: string) => {
@@ -338,26 +373,24 @@ function Inner() {
         {macTitleBar && <div className="workspace-titlebar-grip" title={t("拖动窗口，双击最大化或恢复")} onDoubleClick={WindowToggleMaximise} />}
         {workspaceTabs.length > 0 && (
           <div className="ws-server-tabs" role="group" aria-label={t("已打开的工作台")}>
-            {workspaceTabs.map(({ id, server: srv, login }) => (
+            {workspaceTabs.map((tab) => (
               <div
-                key={id}
-                className={`ws-server-tab ${view === 'workspace' && id === currentWorkspace?.id ? 'active' : ''}`}
+                key={tab.id}
+                className={`ws-server-tab ${view === 'workspace' && tab.id === currentWorkspace?.id ? 'active' : ''}`}
               >
                 <button
                   className="ws-server-tab-name"
-                  aria-pressed={view === 'workspace' && id === currentWorkspace?.id}
-                  onClick={() => {
-                    setActiveWorkspaceId(id);
-                    setView('workspace');
-                  }}
-                  title={`${login?.username ?? srv.user}@${srv.host}:${srv.port}`}
+                  aria-pressed={view === 'workspace' && tab.id === currentWorkspace?.id}
+                  onClick={() => activateWorkspace(tab)}
+                  title={`${tab.login?.username ?? tab.server.user}@${tab.server.host}:${tab.server.port}${tab.started ? '' : ` · ${t("待连接")}`}`}
                 >
-                  {login ? `${srv.alias} · ${login.username}` : srv.alias}
+                  {!tab.started && <span className="ws-restored-dot" role="img" aria-label={t("待连接")} />}
+                  {tab.login ? `${tab.server.alias} · ${tab.login.username}` : tab.server.alias}
                 </button>
                 <button
                   className="ws-server-tab-close"
-                  aria-label={t("关闭 {0}", srv.alias)}
-                  onClick={() => closeWorkspace(id)}
+                  aria-label={t("关闭 {0}", tab.server.alias)}
+                  onClick={() => closeWorkspace(tab.id)}
                 >
                   ×
                 </button>
@@ -435,12 +468,12 @@ function Inner() {
 
               {/* 所有标签都保持挂载：切换标签不会丢失已打开的文件与终端，
                   每个标签的 SSH 连接也得以保持 */}
-              {workspaceTabs.map(({ id, server, login }) => (
+              {workspaceTabs.filter(({ started }) => started).map(({ id, server, login, takePassword }) => (
                 <div key={id} className={`ws-pane ${id === currentWorkspace?.id ? '' : 'hidden'}`}>
                   <RemoteWorkspace
                     commandLibrary={commandLibrary}
-                    commandLibraryOpen={commandLibraryOpen}
-                    onCommandLibraryVisibilityChange={changeCommandLibraryVisibility}
+                    workspaceSidebarOpen={workspaceSidebarOpen}
+                    onWorkspaceSidebarVisibilityChange={changeWorkspaceSidebarVisibility}
                     onCommandLibraryChange={updateCommandLibrary}
                     layout={workspaceLayout}
                     onLayoutChange={changeWorkspaceLayout}
@@ -448,11 +481,25 @@ function Inner() {
                     theme={theme}
                     server={server}
                     login={login}
+                    takePassword={takePassword}
                     onConnected={rememberServer}
+                    onOpenContainers={(serverId) => { setContainerServerId(serverId); setView('containers'); }}
                     onNotify={(kind, msg) => (kind === 'success' ? toast.success(msg) : toast.error(msg))}
                   />
                 </div>
               ))}
+              {currentWorkspace && !currentWorkspace.started && (
+                <section className="workspace-restored">
+                  <div className="workspace-restored-card">
+                    <span className="workspace-restored-mark" aria-hidden="true">&gt;_</span>
+                    <h1>{currentWorkspace.server.alias}</h1>
+                    <p className="mono">{currentWorkspace.login?.username ?? currentWorkspace.server.user}@{currentWorkspace.server.host}:{currentWorkspace.server.port}</p>
+                    <button className="btn btn-primary" type="button" onClick={() => activateWorkspace(currentWorkspace)}>
+                      {t("连接")}
+                    </button>
+                  </div>
+                </section>
+              )}
             </div>
           )}
 
@@ -500,8 +547,13 @@ function Inner() {
             />
           </section>
 
+          {view === 'containers' && (
+            <DockerDashboard servers={servers} serverId={containerServerId || currentWorkspace?.server.id || selectedId}
+              onServerChange={setContainerServerId} onConnect={openWorkspace} />
+          )}
+
           {view === 'keys' && (
-            <KeyManager keys={keys} onRefresh={refreshAll} onShowServers={() => setView('servers')} />
+            <KeyManager keys={keys} onRefresh={refreshData} onShowServers={() => setView('servers')} />
           )}
 
           <FileSyncPanel servers={servers} active={view === 'sync'} />
@@ -509,9 +561,13 @@ function Inner() {
 
           {view === 'settings' && (
             <SettingsPanel
+              commandLibrary={commandLibrary}
+              onCommandLibraryChange={updateCommandLibrary}
+              onConfigurationImported={() => Promise.all([refreshServers(), refreshGroups()])}
               language={languagePreference}
               onLanguageChange={changeLanguage}
               theme={theme}
+              update={update}
               onThemeChange={changeTheme}
               info={info}
               schedule={schedule}
@@ -598,14 +654,21 @@ function Inner() {
           keys={keys}
           server={serverDialog === 'add' ? null : selected}
           details={serverDialog !== 'add' && selected ? (
-            <ServerUsers server={selected} keys={keys} onRefresh={refreshAll} />
+            <ServerUsers server={selected} keys={keys} onRefresh={refreshData} />
           ) : undefined}
           openDetails={serverDialog === 'details'}
           vaultOk={info?.vaultOk ?? false}
           onClose={() => setServerDialog(undefined)}
-          onSaved={async () => {
-            setServerDialog(undefined);
-            await refreshAll();
+          onSaved={async (id, action, password) => {
+            const updated = await refreshAll();
+            const profile = updated?.find((item) => item.id === id);
+            if (profile) selectServer(id);
+            if (action === 'save-connect' && !profile) {
+              throw new Error(t("已保存，但无法加载服务器以建立连接。"));
+            }
+            if (action !== 'save') setServerDialog(undefined);
+            if (action === 'save-connect') openWorkspace(id, undefined, password);
+            return profile;
           }}
         />
       )}
