@@ -47,6 +47,12 @@ Browse and filter remote folders, then upload or download files and folders from
 
 ![SFTP file tree and file actions menu](docs/readme-images/en/sftp-files.png)
 
+#### Remote image preview
+
+Click an image in the SFTP file tree to preview it in a workspace tab. Use the side arrows to browse images in the same folder, the bottom toolbar to zoom or fit the image to the window, and drag the image to inspect details. Supported formats include PNG, JPEG, GIF, WebP, SVG, BMP, ICO, and AVIF, with a 20 MiB limit per image.
+
+![Remote image preview with folder navigation arrows and zoom controls](docs/readme-images/en/remote-image-preview.png)
+
 ### Reusable folder sync tasks
 
 Choose a local folder or a saved server for each endpoint. Sync between your computer and a remote host, or between two remote hosts. Each run follows the selected direction, which can be switched between `→` and `←`. Leave the task name blank to generate it from the source and destination folders.
