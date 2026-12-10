@@ -1,0 +1,43 @@
+name: Publish update manifest
+
+on:
+  workflow_run:
+    workflows: [Release TermFerry]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Each run reads the current latest release, including when an older run is retried.
+concurrency:
+  group: update-manifest-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Generate manifest from uploaded release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p pages
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" |
+            jq -e --arg repository "$GITHUB_REPOSITORY" -f scripts/update-manifest.jq > pages/latest.json
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages
+      - uses: actions/deploy-pages@v4
+        id: deployment

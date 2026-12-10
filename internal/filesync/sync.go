@@ -22,8 +22,9 @@ import (
 
 // Endpoint 表示已保存主机或本机上的同步根目录。
 type Endpoint struct {
-	ServerID string `json:"serverId"`
-	Path     string `json:"path"`
+	ServerID       string `json:"serverId"`
+	Path           string `json:"path"`
+	NeedsLocalPath bool   `json:"needsLocalPath,omitempty"`
 }
 
 // Task 保存目录、方向、策略及最近一次执行结果。
@@ -105,6 +106,14 @@ func fingerprint(info fs.FileInfo) stamp {
 
 // Validate 校验任务设置和过滤表达式。
 func Validate(task Task) error {
+	if task.Left.NeedsLocalPath || task.Right.NeedsLocalPath {
+		return errors.New("请编辑同步任务并重新指定本机目录")
+	}
+	return ValidateImportedTask(task)
+}
+
+// ValidateImportedTask allows unresolved local directories while checking the rest of the task.
+func ValidateImportedTask(task Task) error {
 	if strings.TrimSpace(task.Left.Path) == "" || strings.TrimSpace(task.Right.Path) == "" {
 		return errors.New("请填写两侧目录")
 	}
@@ -128,7 +137,9 @@ func Validate(task Task) error {
 		return errors.New("请选择有效的传输方式")
 	}
 	for _, endpoint := range []Endpoint{task.Left, task.Right} {
-		if endpoint.ServerID == "" && !filepath.IsAbs(endpoint.Path) || endpoint.ServerID != "" && !path.IsAbs(endpoint.Path) {
+		if strings.ContainsRune(endpoint.Path, 0) ||
+			endpoint.ServerID == "" && !endpoint.NeedsLocalPath && !filepath.IsAbs(endpoint.Path) ||
+			endpoint.ServerID != "" && !path.IsAbs(endpoint.Path) {
 			return errors.New("两侧目录都需要使用绝对路径")
 		}
 	}

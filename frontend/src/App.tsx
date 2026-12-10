@@ -13,11 +13,14 @@ import type {
   Task,
 } from './types';
 import ServerList from './components/ServerList';
+import type { ServerView } from './components/ServerList';
 import FileSyncPanel from './components/FileSyncPanel';
 import LogStream from './components/LogStream';
 import Sidebar from './components/Sidebar';
 import type { ViewMode } from './components/Sidebar';
 import ActionMenu from './components/ActionMenu';
+import WindowsTitleBarControls from './components/WindowsTitleBarControls';
+import appMark from './assets/images/app-mark.png';
 import { useDraggableDialogs } from './components/useDraggableDialogs';
 import { ContextMenuProvider } from './components/ContextMenu';
 import BatchDialog from './components/BatchDialog';
@@ -149,7 +152,18 @@ function Inner() {
   const [savedGroups, setSavedGroups] = useState<string[]>([]);
   const serverGroups = [...new Set([...savedGroups, ...servers.map((server) => server.group).filter(Boolean)])]
     .sort((left, right) => left.localeCompare(right, currentLanguage(), { numeric: true }));
-  const [serverView, setServerView] = useState<'list' | 'groups'>('list');
+  const [serverView, setServerView] = useState<ServerView>(() => {
+    try {
+      const saved = localStorage.getItem('termferry.server-view');
+      if (saved === 'groups' || saved === 'cards') return saved;
+    } catch { /* 使用默认视图 */ }
+    return 'list';
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('termferry.server-view', serverView);
+    } catch { /* 当前会话仍可切换 */ }
+  }, [serverView]);
   const [groupToEdit, setGroupToEdit] = useState<string>();
   const [newServerGroup, setNewServerGroup] = useState('');
   const [recentServerIds, setRecentServerIds] = useState(readRecentServers);
@@ -365,12 +379,19 @@ function Inner() {
   };
 
   const macTitleBar = /Mac/.test(navigator.platform);
+  const windowsTitleBar = /^Win/.test(navigator.platform);
   return (
     <div className="app-shell">
       <header
-        className={`workspace-titlebar ${macTitleBar ? 'workspace-titlebar-mac' : ''}`}
+        className={`workspace-titlebar ${macTitleBar ? 'workspace-titlebar-mac' : windowsTitleBar ? 'workspace-titlebar-windows' : ''}`}
       >
         {macTitleBar && <div className="workspace-titlebar-grip" title={t("拖动窗口，双击最大化或恢复")} onDoubleClick={WindowToggleMaximise} />}
+        {windowsTitleBar && (
+          <div className="workspace-windows-brand" onDoubleClick={WindowToggleMaximise}>
+            <img src={appMark} alt="" draggable={false} />
+            <span>TermFerry</span>
+          </div>
+        )}
         {workspaceTabs.length > 0 && (
           <div className="ws-server-tabs" role="group" aria-label={t("已打开的工作台")}>
             {workspaceTabs.map((tab) => (
@@ -415,7 +436,8 @@ function Inner() {
           )}
         </ActionMenu>
         {macTitleBar && workspaceTabs.length === 0 && <span className="workspace-window-label">TermFerry</span>}
-        <div className="workspace-titlebar-drag" onDoubleClick={() => WindowToggleMaximise()} />
+        <div className="workspace-titlebar-drag" onDoubleClick={WindowToggleMaximise} />
+        {windowsTitleBar && <WindowsTitleBarControls />}
       </header>
       <div className="app-layout">
         <Sidebar
@@ -483,6 +505,7 @@ function Inner() {
                     login={login}
                     takePassword={takePassword}
                     onConnected={rememberServer}
+                    onDefaultPathChange={async () => { await refreshServers(); }}
                     onOpenContainers={(serverId) => { setContainerServerId(serverId); setView('containers'); }}
                     onNotify={(kind, msg) => (kind === 'success' ? toast.success(msg) : toast.error(msg))}
                   />
@@ -514,6 +537,7 @@ function Inner() {
                   <div className="server-view-switch" role="group" aria-label={t("服务器视图")}>
                     <button type="button" aria-pressed={serverView === 'list'} onClick={() => setServerView('list')}>{t("列表")}</button>
                     <button type="button" aria-pressed={serverView === 'groups'} onClick={() => setServerView('groups')}>{t("分组")}</button>
+                    <button type="button" aria-pressed={serverView === 'cards'} onClick={() => setServerView('cards')}>{t("卡片")}</button>
                   </div>
                   {serverView === 'groups' && (
                     <button type="button" className="btn btn-ghost" onClick={() => setGroupToEdit('')}>{t("新建分组")}</button>
@@ -543,6 +567,13 @@ function Inner() {
               onSelect={selectServer}
               onDetails={(id) => { selectServer(id); setServerDialog('details'); }}
               onEdit={editServer}
+              onDelete={async (id) => {
+                await AppAPI.DeleteServer(id);
+                setServers((current) => current.filter((server) => server.id !== id));
+                setCheckedServers((current) => current.filter((checkedId) => checkedId !== id));
+                toast.success(t("服务器已删除"));
+                await refreshAudit();
+              }}
               onOpenWorkspace={openWorkspace}
             />
           </section>

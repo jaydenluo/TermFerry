@@ -47,7 +47,6 @@ type workspace struct {
 	hostKey        string
 	connected      time.Time
 	startDir       string
-	terminalDir    string
 	startupScript  string
 	dockerMu       sync.Mutex
 
@@ -111,15 +110,10 @@ func (s *Service) openWorkspace(workspaceID, serverID, password, username, keyID
 		startDir = path.Join(sftpClient.HomeDir(), strings.TrimPrefix(startDir, "~/"))
 	}
 
-	terminalDir := ""
-	if srv.Connection.DefaultPath != "" {
-		terminalDir = startDir
-	}
 	ws := &workspace{
 		serverID:       serverID,
 		transferTarget: WorkspaceTransferTarget{ServerID: serverID, Alias: srv.Alias, Host: srv.Host, Port: srv.Port, User: srv.User, HostKey: hostKey},
 		startDir:       startDir,
-		terminalDir:    terminalDir,
 		startupScript:  srv.Connection.StartupScript,
 		conn:           conn,
 		sftp:           sftpClient,
@@ -342,15 +336,35 @@ func (w *workspace) sshRun(cmd string) (string, error) {
 	return out, nil
 }
 
+// SetServerDefaultPath 保存文件列表与新终端共同使用的默认目录。
+func (s *Service) SetServerDefaultPath(serverID, directory string) error {
+	if !path.IsAbs(directory) || strings.ContainsRune(directory, 0) {
+		return fmt.Errorf("需要有效的远程绝对路径")
+	}
+	return s.servers.SetDefaultPath(serverID, path.Clean(directory))
+}
+
 // StartTerminal 打开一个新的交互式终端，返回终端 ID。
 func (s *Service) StartTerminal(workspaceID string, cols, rows int) (string, error) {
 	ws, err := s.getWorkspace(workspaceID)
 	if err != nil {
 		return "", err
 	}
+	server, err := s.servers.Get(ws.serverID)
+	if err != nil {
+		return "", err
+	}
+	startDir := server.Connection.DefaultPath
+	if startDir != "" && !path.IsAbs(startDir) {
+		if startDir == "~" {
+			startDir = ws.sftp.HomeDir()
+		} else {
+			startDir = path.Join(ws.sftp.HomeDir(), strings.TrimPrefix(startDir, "~/"))
+		}
+	}
 	// 终端复用已经认证的工作台连接，每个终端仍使用独立的 SSH 会话。
 	stream, err := sshx.OpenStreamOn(ws.conn, sshx.StreamOptions{
-		Cols: cols, Rows: rows, StartDir: ws.terminalDir, StartupScript: ws.startupScript,
+		Cols: cols, Rows: rows, StartDir: startDir, StartupScript: ws.startupScript,
 	})
 	if err != nil {
 		return "", err

@@ -340,6 +340,19 @@ func (r *ServerRepo) List() ([]model.Server, error) {
 	return out, rows.Err()
 }
 
+// SetDefaultPath 只更新连接配置中的目录，保留同时变更的其他字段。
+func (r *ServerRepo) SetDefaultPath(id, directory string) error {
+	result, err := r.db.sql.Exec(`UPDATE servers SET connection=json_set(connection, '$.defaultPath', ?), updated_at=? WHERE id=?`, directory, timeStr(time.Now()), id)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
 // Update 更新服务器。
 func (r *ServerRepo) Update(s *model.Server) error {
 	s.UpdatedAt = time.Now()

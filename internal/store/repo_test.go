@@ -3,6 +3,8 @@ package store
 import (
 	"encoding/json"
 	"testing"
+
+	"termferry/internal/model"
 )
 
 // TestEmptyListsSerializeAsArray 回归测试：空结果必须序列化成 [] 而不是 null。
@@ -68,5 +70,45 @@ func TestEmptyListsSerializeAsArray(t *testing.T) {
 		if string(b) != "[]" {
 			t.Errorf("%s 空结果应序列化为 []，实际是 %s", c.name, string(b))
 		}
+	}
+}
+
+func TestReplaceConfigurationRollsBackOnInsertFailure(t *testing.T) {
+	db, err := Open(t.TempDir() + "/test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	old := model.Server{ID: "old", Alias: "original", Host: "old.example", Port: 22, User: "ops"}
+	if _, err := db.ImportConfiguration([]string{"old group"}, []model.Server{old}, "sync", "[1]", "comparison:", false); err != nil {
+		t.Fatal(err)
+	}
+	settings := NewSettingRepo(db)
+	if err := settings.Set("comparison:old", "saved comparison"); err != nil {
+		t.Fatal(err)
+	}
+	newServer := model.Server{ID: "new", Alias: "new", Host: "new.example", Port: 22, User: "ops"}
+	if _, err := db.ImportConfiguration([]string{"new group"}, []model.Server{newServer, newServer}, "sync", "[]", "comparison:", true); err == nil {
+		t.Fatal("duplicate server should fail after the old rows are deleted")
+	}
+	servers := NewServerRepo(db)
+	if _, err := servers.Get(old.ID); err != nil {
+		t.Fatal(err)
+	}
+	groups, err := servers.ListGroups()
+	if err != nil || len(groups) != 1 || groups[0] != "old group" ||
+		settings.Get("sync", "") != "[1]" || settings.Get("comparison:old", "") != "saved comparison" {
+		t.Fatalf("original configuration was not restored: %v, %v", groups, err)
+	}
+	ids, err := db.ImportConfiguration([]string{"new group"}, []model.Server{newServer}, "sync", "[]", "comparison:", true)
+	if err != nil || len(ids) != 1 || ids[0] != old.ID {
+		t.Fatalf("replacement failed: %v, %v", ids, err)
+	}
+	remaining, err := servers.List()
+	groups, groupErr := servers.ListGroups()
+	if err != nil || groupErr != nil || len(remaining) != 1 || remaining[0].ID != newServer.ID ||
+		len(groups) != 1 || groups[0] != "new group" ||
+		settings.Get("sync", "") != "[]" || settings.Get("comparison:old", "") != "" {
+		t.Fatalf("unexpected replacement: %v, %v, %v, %v", remaining, groups, err, groupErr)
 	}
 }

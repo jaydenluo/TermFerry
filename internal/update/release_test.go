@@ -19,15 +19,15 @@ func TestCheckStableReleaseAndAsset(t *testing.T) {
 		Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("package"))), Size: 7,
 	}
 	for _, tc := range []struct {
-		name, current, version                 string
-		prerelease, draft, tampered, wantError bool
+		name, current, version string
+		schema                 int
+		tampered, wantError    bool
 	}{
-		{name: "newer minor version", current: "1.9.9", version: "1.10.0"},
-		{name: "same version", current: "1.10.0"},
-		{name: "no downgrade", current: "2.0.0"},
-		{name: "skip prerelease", current: "1.0.0", prerelease: true},
-		{name: "skip draft", current: "1.0.0", draft: true},
-		{name: "reject unofficial package", current: "1.0.0", tampered: true, wantError: true},
+		{name: "newer minor version", current: "1.9.9", version: "1.10.0", schema: 1},
+		{name: "same version", current: "1.10.0", schema: 1},
+		{name: "no downgrade", current: "2.0.0", schema: 1},
+		{name: "reject unknown schema", current: "1.0.0", schema: 2, wantError: true},
+		{name: "reject unofficial package", current: "1.0.0", schema: 1, tampered: true, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := packageAsset
@@ -36,7 +36,7 @@ func TestCheckStableReleaseAndAsset(t *testing.T) {
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"tag_name": tag, "draft": tc.draft, "prerelease": tc.prerelease, "assets": []asset{file},
+					"schema": tc.schema, "tag_name": tag, "assets": []asset{file},
 				})
 			}))
 			defer server.Close()

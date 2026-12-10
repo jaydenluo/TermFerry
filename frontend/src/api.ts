@@ -150,6 +150,7 @@ export default App;
 /** 建立与服务器的连接，返回工作台信息。 */
 export const Workspace = {
   Monitor: WailsApp.GetWorkspaceMonitor,
+  SetDefaultPath: WailsApp.SetServerDefaultPath,
   Open: (serverID: string, password = ''): Promise<WorkspaceInfo> =>
     WailsApp.OpenWorkspaceSession(serverID, password),
   OpenAuthenticated: WailsApp.OpenWorkspaceAuthenticated,

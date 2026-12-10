@@ -14,8 +14,7 @@ interface Props {
   workspaceId: string;
   serverId: string;
   homeDir: string;
-  initialDirectory?: string;
-  onDirectoryChange?(path: string): void;
+  onNavigate(path: string): Promise<void>;
   onOpenFile(path: string, name: string): void;
   onNotify(kind: 'success' | 'error', msg: string): void;
   hasTerminal: boolean;
@@ -136,18 +135,16 @@ export default function FileTree({
   workspaceId,
   serverId,
   homeDir,
-  initialDirectory,
-  onDirectoryChange,
+  onNavigate,
   onOpenFile,
   onNotify,
   hasTerminal,
   onTerminalDirectory,
   onPathChange,
 }: Props) {
-  const directoryKey = 'termferry.file-tree-directory.' + serverId;
   const favoritesKey = 'termferry.file-tree-favorites.' + serverId;
   const home = homeDir || '/';
-  const [initialPath] = useState(() => initialDirectory || savedDirectory(directoryKey) || home);
+  const [initialPath] = useState(home);
   // 树根路径（可手动输入跳转到别处）
   const [rootPath, setRootPath] = useState(initialPath);
   const [pathInput, setPathInput] = useState(rootPath);
@@ -174,6 +171,7 @@ export default function FileTree({
   notifyRef.current = onNotify;
   const rootNodes = children[rootPath] ?? [];
   const navigationRequest = useRef(0);
+  const navigationInFlight = useRef(false);
   const hasNavigated = useRef(false);
   const [loadingInitialPath, setLoadingInitialPath] = useState(true);
 
@@ -215,7 +213,7 @@ export default function FileTree({
     [workspaceId],
   );
 
-  // 连接时恢复上次浏览的目录，失效时回到主目录。
+  // 文件列表与终端使用服务器配置中的同一个默认目录。
   useEffect(() => {
     let alive = true;
     const reportError = (message: string) => {
@@ -224,42 +222,40 @@ export default function FileTree({
     void (async () => {
       await Promise.resolve();
       if (!alive) return;
-      let path = initialPath;
-      let entries = await loadDir(path, path === home ? reportError : () => {});
+      const entries = await loadDir(initialPath, reportError);
       if (!alive || hasNavigated.current) return;
-      if (!entries && path !== home) {
-        path = home;
-        entries = await loadDir(path, reportError);
-        if (!alive || hasNavigated.current) return;
-        setRootPath(path);
-        setPathInput((input) => input === initialPath ? path : input);
-      }
-      const loaded = entries;
-      if (loaded) setChildren((cur) => ({ ...cur, [path]: loaded }));
+      if (entries) setChildren((cur) => ({ ...cur, [initialPath]: entries }));
       setLoadingInitialPath(false);
-      onDirectoryChange?.(path);
     })();
     return () => {
       alive = false;
       navigationRequest.current++;
     };
-  }, [initialPath, home, loadDir, onDirectoryChange]);
+  }, [initialPath, loadDir]);
 
   const navigateDirectory = async (path: string) => {
-    const request = ++navigationRequest.current;
-    const entries = await loadDir(path, (message) => {
-      if (request === navigationRequest.current) notifyRef.current('error', message);
-    });
-    if (!entries || request !== navigationRequest.current) return;
-    hasNavigated.current = true;
-    setLoadingInitialPath(false);
-    setChildren((cur) => ({ ...cur, [path]: entries }));
-    setRootPath(path);
-    setPathInput(path);
-    setExpanded(new Set());
-    setSelectedPaths([]);
-    saveDirectory(directoryKey, path);
-    onDirectoryChange?.(path);
+    if (navigationInFlight.current) return;
+    navigationInFlight.current = true;
+    try {
+      const request = ++navigationRequest.current;
+      const entries = await loadDir(path, (message) => {
+        if (request === navigationRequest.current) notifyRef.current('error', message);
+      });
+      if (!entries || request !== navigationRequest.current) return;
+      await onNavigate(path);
+      if (request !== navigationRequest.current) return;
+      hasNavigated.current = true;
+      setLoadingInitialPath(false);
+      setChildren((cur) => ({ ...cur, [path]: entries }));
+      setRootPath(path);
+      setPathInput(path);
+      setExpanded(new Set());
+      setSelectedPaths([]);
+    } catch (error) {
+      notifyRef.current('error', diagnostic(error));
+    } finally {
+      navigationInFlight.current = false;
+    }
   };
 
   // 展开 / 收起目录
@@ -345,10 +341,6 @@ export default function FileTree({
     setCopied((cur) => cur && matches(cur.path)
       ? newPath ? { ...cur, path: newPath + cur.path.slice(target.length) } : undefined
       : cur);
-    const remembered = savedDirectory(directoryKey);
-    if (remembered && matches(remembered)) {
-      saveDirectory(directoryKey, newPath ? newPath + remembered.slice(target.length) : directory);
-    }
     setSelectedPaths((current) => current.filter((p) => !matches(p)));
   };
 

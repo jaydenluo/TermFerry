@@ -43,6 +43,7 @@ interface Props {
   login?: { username: string; keyId: string };
   takePassword?(): string;
   onConnected(serverId: string): void;
+  onDefaultPathChange(): Promise<void>;
   onOpenContainers(serverId: string): void;
   onNotify(kind: 'success' | 'error', msg: string): void;
 }
@@ -132,7 +133,7 @@ function selectedTabOfKind(tabs: Tab[], kind: Tab['kind'], id: string) {
  * 并允许改用密码连接（服务器可能还没开通密钥登录）。
  */
 export default function RemoteWorkspace({
-  active: workspaceActive, server, login, takePassword, theme, layout, onLayoutChange, onConnected, onOpenContainers, onNotify,
+  active: workspaceActive, server, login, takePassword, theme, layout, onLayoutChange, onConnected, onDefaultPathChange, onOpenContainers, onNotify,
   commandLibrary, onCommandLibraryChange, workspaceSidebarOpen, onWorkspaceSidebarVisibilityChange,
 }: Props) {
   const [filePaneWidth, setFilePaneWidth] = useState(268);
@@ -217,13 +218,13 @@ export default function RemoteWorkspace({
   const [connecting, setConnecting] = useState(true);
   const [error, setError] = useState('');
   const [disconnectReason, setDisconnectReason] = useState<string>();
-  const previousDirectory = useRef('');
-  const rememberDirectory = useCallback((path: string) => { previousDirectory.current = path; }, []);
   const hasOpened = useRef(false);
   const auth = useConnectionChallenge();
   const authMode = server.connection?.authMode;
   const [password, setPassword] = useState('');
   const [connectionAttempt, setConnectionAttempt] = useState({ password: '' });
+  const connectionPending = useRef(true);
+  const reconnectFailures = useRef(0);
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [closingFileId, setClosingFileId] = useState<string>();
   const [savingFileId, setSavingFileId] = useState<string>();
@@ -296,12 +297,16 @@ export default function RemoteWorkspace({
         }
         setInfo(wi);
         if (!disconnected) setDisconnectReason(undefined);
+        if (!disconnected) reconnectFailures.current = 0;
         setConnecting(false);
+        connectionPending.current = false;
         onConnected(server.id);
       } catch (err) {
         if (!alive) return;
         setError(diagnostic(err));
+        reconnectFailures.current++;
         setConnecting(false);
+        connectionPending.current = false;
       } finally {
         if (flow) auth.stop(flow);
       }
@@ -315,7 +320,8 @@ export default function RemoteWorkspace({
   }, [server.id, login, takePassword, connectionAttempt, onConnected]);
 
   const connectWithPassword = () => {
-    if (connecting) return;
+    if (connectionPending.current) return;
+    connectionPending.current = true;
     setConnecting(true);
     setError('');
     setTerminalStatuses({});
@@ -488,6 +494,50 @@ export default function RemoteWorkspace({
   const visiblePaneCount = Number(fileVisible) + Number(Boolean(visibleTerminalId));
   const showSplitDivider = splitLayout !== undefined && visiblePaneCount === 2;
 
+  // 保持挂载的工作台再次可见时恢复连接。
+  const recoverConnection = useRef<() => void>(() => {});
+  recoverConnection.current = () => {
+    if (!info || connectionPending.current || document.visibilityState === 'hidden' || navigator.onLine === false) return;
+    if (!connected) {
+      connectWithPassword();
+      return;
+    }
+    const stopped = tabs.filter((tab) => tab.kind === 'terminal'
+      && ['closed', 'error'].includes(terminalStatuses[tab.id]?.status));
+    if (stopped.length === 0) return;
+    setTerminalStatuses((current) => {
+      const next = { ...current };
+      for (const tab of stopped) next[tab.id] = { status: 'connecting', message: '' };
+      return next;
+    });
+    setTerminalRestarts((current) => {
+      const next = { ...current };
+      for (const tab of stopped) next[tab.id] = (next[tab.id] ?? 0) + 1;
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!workspaceActive) return;
+    const recover = () => recoverConnection.current();
+    recover();
+    window.addEventListener('focus', recover);
+    window.addEventListener('online', recover);
+    document.addEventListener('visibilitychange', recover);
+    return () => {
+      window.removeEventListener('focus', recover);
+      window.removeEventListener('online', recover);
+      document.removeEventListener('visibilitychange', recover);
+    };
+  }, [workspaceActive]);
+
+  useEffect(() => {
+    if (!workspaceActive || !info || connected || connecting) return;
+    const delay = Math.min(30000, 1000 * 2 ** Math.min(reconnectFailures.current, 5));
+    const timer = window.setTimeout(() => recoverConnection.current(), delay);
+    return () => window.clearTimeout(timer);
+  }, [workspaceActive, info, connected, connecting, error]);
+
   // --- 连接中 / 连接失败 ---
   if (connecting && !info) {
     return (
@@ -507,19 +557,28 @@ export default function RemoteWorkspace({
   if (!info) {
     return (
       <div className="workspace-empty">
-        <div className="alert alert-error">{error || t("连接失败")}</div>
-        <div className="workspace-retry">
-          {!login && (!authMode || authMode === 'password') && <input
-            className="input"
-            type="password"
-            placeholder={authMode ? t("登录密码") : t("该机器的登录密码（留空则尝试用已绑定的密钥）")}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />}
-          <button className="btn btn-primary" onClick={connectWithPassword}>
-            {t("重试连接")}
-          </button>
-        </div>
+        <section className="workspace-connection-failure" aria-label={t("连接失败")}>
+          <div className="workspace-failure-icon" aria-hidden="true">!</div>
+          <h2>{t("连接失败")}</h2>
+          <p className="workspace-failure-server" title={server.alias}>{server.alias}</p>
+          <code className="workspace-failure-address">{login?.username || server.user}@{server.host}:{server.port}</code>
+          <div className="workspace-failure-detail" role="alert">
+            <span>{t("错误详情")}</span>
+            <p>{error || t("连接失败")}</p>
+          </div>
+          <form className="workspace-failure-actions" onSubmit={(event) => {
+            event.preventDefault();
+            connectWithPassword();
+          }}>
+            {!login && (!authMode || authMode === 'password') && <label className="field">
+              <span className="field-label">{t("登录密码")}</span>
+              <input className="input" type="password" autoComplete="off"
+                placeholder={authMode ? t("登录密码") : t("该机器的登录密码（留空则尝试用已绑定的密钥）")}
+                value={password} onChange={(event) => setPassword(event.target.value)} />
+            </label>}
+            <button type="submit" className="btn btn-primary">{t("重试连接")}</button>
+          </form>
+        </section>
       </div>
     );
   }
@@ -608,8 +667,10 @@ export default function RemoteWorkspace({
           serverId={server.id}
           workspaceId={info.workspaceId}
           homeDir={info.homeDir}
-          initialDirectory={previousDirectory.current}
-          onDirectoryChange={rememberDirectory}
+          onNavigate={async (path) => {
+            await Workspace.SetDefaultPath(server.id, path);
+            await onDefaultPathChange();
+          }}
           onOpenFile={(p, n) => void openFile(p, n)}
           onNotify={onNotify}
           hasTerminal={Boolean(activeTerminal)}
@@ -707,7 +768,7 @@ export default function RemoteWorkspace({
             ) : (
               <form onSubmit={(event) => { event.preventDefault(); reconnect(); }}>
                 <span role="status" className="workspace-reconnection-message">
-                  {connecting ? t("正在重新连接…") : (
+                  {connecting ? <span className="workspace-reconnecting-status"><span className="workspace-connecting-icon" aria-hidden="true" />{t("正在重新连接…")}</span> : (
                     <>{error ? t("重新连接失败") : disconnectReason !== undefined ? t("SSH 连接已断开") : t("终端连接已中断")}
                       {(error || disconnectReason || terminalConnection?.message) && (
                         <small>{error || disconnectReason || terminalConnection?.message}</small>

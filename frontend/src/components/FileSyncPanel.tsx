@@ -181,7 +181,7 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                       });
                     }}>{t("删除任务")}</button>
                     <button className="btn btn-ghost" disabled={disabled} onClick={() => setEditor(task)}>{t("编辑任务")}</button>
-                    <button className="btn btn-primary" disabled={disabled} onClick={() => void perform("正在比较目录…", async () => {
+                    <button className="btn btn-primary" disabled={disabled || task.left.needsLocalPath || task.right.needsLocalPath} onClick={() => void perform("正在比较目录…", async () => {
                       setPreview(undefined);
                       setSelected(new Set());
                       const flow = auth.begin();
@@ -203,6 +203,9 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                     })}>{t("比较并预览")}</button>
                   </div>
                 </div>
+                {(task.left.needsLocalPath || task.right.needsLocalPath) && (
+                  <p className="field-hint">{t("请编辑同步任务并重新指定本机目录")}</p>
+                )}
                 <div className="sync-route">
                   {([task.left, task.right] as const).map((endpoint, index) => (
                     <div className="sync-route-endpoint" key={index}>

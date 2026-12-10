@@ -1,6 +1,6 @@
 import { diagnostic, t } from '../i18n';
 import Dropdown from './Dropdown';
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import AppAPI from '../api';
 import { service } from '../../wailsjs/go/models';
 import type { Key, ServerWithKeys } from '../types';
@@ -24,12 +24,14 @@ export default function ServerUsers({ server, keys, onRefresh }: {
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState<Form>();
   const [showProvision, setShowProvision] = useState(false);
+  const [passwordLoginAction, setPasswordLoginAction] = useState<boolean>();
   const [pending, setPending] = useState(false);
   const [readVersion, setReadVersion] = useState(0);
   const [remote, setRemote] = useState<{ username: string; fingerprints?: string[]; error?: string }>();
   const restrictionHintId = useId();
   const usernameId = useId();
   const auth = useConnectionChallenge();
+  const passwordLoginDialog = useRef<HTMLDialogElement>(null);
   const { challenge: readChallenge, answer: answerRead, begin: beginRead, stop: stopRead } = useConnectionChallenge();
   const toast = useToast();
   const refresh = async () => setUsers((await AppAPI.ListServerUsers(server.id)) ?? []);
@@ -67,12 +69,25 @@ export default function ServerUsers({ server, keys, onRefresh }: {
     }
   };
 
-  const setPasswordLogin = async (enabled: boolean) => {
-    const action = enabled ? t("开启密码登录") : t("关闭密码登录");
-    if (!window.confirm(t("确定为「{0}」{1}？此操作会修改该服务器的 SSH 登录策略。", server.alias, action))) return;
+  const requestPasswordLoginChange = (enabled: boolean) => {
+    if (pending) return;
+    setPasswordLoginAction(enabled);
+    passwordLoginDialog.current?.showModal();
+  };
+
+  const closePasswordLoginDialog = () => {
+    passwordLoginDialog.current?.close();
+    setPasswordLoginAction(undefined);
+  };
+
+  const setPasswordLogin = async () => {
+    const enabled = passwordLoginAction;
+    if (enabled === undefined || pending) return;
+    closePasswordLoginDialog();
     setPending(true);
-    const flow = auth.begin();
+    let flow: string | undefined;
     try {
+      flow = auth.begin();
       const result = await AppAPI.SetServerPasswordLogin(server.id, enabled, flow);
       if (result.success) toast.success(diagnostic(result.message));
       else toast.error(diagnostic(result.message));
@@ -80,7 +95,7 @@ export default function ServerUsers({ server, keys, onRefresh }: {
     } catch (error) {
       toast.error(diagnostic(error));
     } finally {
-      auth.stop(flow);
+      if (flow) auth.stop(flow);
       setPending(false);
     }
   };
@@ -343,14 +358,32 @@ export default function ServerUsers({ server, keys, onRefresh }: {
             }}>{t("开通密钥登录")}</button>
           {server.passwordAuthState !== 'enabled' && (
             <button type="button" className="btn btn-ghost btn-sm" disabled={pending || showProvision || !!form}
-              onClick={() => void setPasswordLogin(true)}>{t("开启密码登录")}</button>
+              onClick={() => requestPasswordLoginChange(true)}>{t("开启密码登录")}</button>
           )}
           {server.passwordAuthState !== 'disabled' && (
             <button type="button" className="btn btn-ghost btn-sm" disabled={pending || showProvision || !!form}
-              onClick={() => void setPasswordLogin(false)}>{t("关闭密码登录")}</button>
+              onClick={() => requestPasswordLoginChange(false)}>{t("关闭密码登录")}</button>
           )}
+          {pending && <span className="hint" role="status">{t("处理中…")}</span>}
         </footer>
       </section>
+      <dialog ref={passwordLoginDialog} className="modal file-action-dialog password-login-confirm-dialog"
+        aria-labelledby="password-login-confirm-title" aria-describedby="password-login-confirm-description"
+        onCancel={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          closePasswordLoginDialog();
+        }}>
+        <header className="modal-head"><h2 className="modal-title" id="password-login-confirm-title">{t("确认修改登录策略")}</h2></header>
+        <div className="modal-body">
+          {passwordLoginAction !== undefined && <p id="password-login-confirm-description">{t("确定为「{0}」{1}？此操作会修改该服务器的 SSH 登录策略。", server.alias,
+            passwordLoginAction ? t("开启密码登录") : t("关闭密码登录"))}</p>}
+          <footer className="modal-footer">
+            <button type="button" className="btn btn-ghost" autoFocus onClick={closePasswordLoginDialog}>{t("取消")}</button>
+            <button type="button" className="btn btn-primary" onClick={() => void setPasswordLogin()}>{t("确定")}</button>
+          </footer>
+        </div>
+      </dialog>
     </section>
   );
 }

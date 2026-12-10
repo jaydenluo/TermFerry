@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -37,6 +38,7 @@ func main() {
 
 	err = wails.Run(&options.App{
 		Title:            "TermFerry",
+		Frameless:        runtime.GOOS == "windows",
 		Width:            window.geometry.Width,
 		Height:           window.geometry.Height,
 		MinWidth:         minWindowWidth,

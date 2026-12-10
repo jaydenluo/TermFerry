@@ -2,25 +2,52 @@ package store
 
 import "termferry/internal/model"
 
-// ImportConfiguration adds groups, server profiles and sync tasks in one transaction.
-func (d *DB) ImportConfiguration(groups []string, servers []model.Server, syncKey, syncTasks string) error {
+// ImportConfiguration merges or replaces groups, server profiles and sync tasks in one transaction.
+func (d *DB) ImportConfiguration(groups []string, servers []model.Server, syncKey, syncTasks, comparisonPrefix string, replace bool) ([]string, error) {
 	tx, err := d.sql.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
+	var deletedIDs []string
+	if replace {
+		rows, err := tx.Query(`DELETE FROM servers RETURNING id`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			deletedIDs = append(deletedIDs, id)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`DELETE FROM server_groups`); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`DELETE FROM settings WHERE substr(k, 1, length(?)) = ?`, comparisonPrefix, comparisonPrefix); err != nil {
+			return nil, err
+		}
+	}
 	for _, group := range groups {
 		if _, err = tx.Exec(`INSERT INTO server_groups(name) VALUES(?) ON CONFLICT(name) DO NOTHING`, group); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for i := range servers {
 		if err = insertServer(tx, &servers[i]); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if _, err = tx.Exec(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, syncKey, syncTasks); err != nil {
-		return err
+		return nil, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return deletedIDs, nil
 }

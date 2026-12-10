@@ -12,7 +12,7 @@ export interface ContextMenuItem {
   danger?: boolean;
 }
 
-type OpenMenu = (event: React.MouseEvent, label: string, groups: ContextMenuItem[][]) => void;
+type OpenMenu = (event: React.MouseEvent, label: string, groups: ContextMenuItem[][], anchor?: HTMLElement) => void;
 type TextInput = HTMLInputElement | HTMLTextAreaElement;
 
 const MenuContext = createContext<OpenMenu | null>(null);
@@ -77,6 +77,7 @@ interface MenuState {
   groups: ContextMenuItem[][];
   container: Element;
   origin: HTMLElement | null;
+  anchor?: HTMLElement;
 }
 
 export function ContextMenuProvider({ children }: { children: React.ReactNode }) {
@@ -84,23 +85,24 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
   const box = useRef<HTMLDivElement>(null);
   const toast = useToast();
 
-  const show = useCallback((event: MouseEvent | React.MouseEvent, label: string, groups: ContextMenuItem[][]) => {
+  const show = useCallback((event: MouseEvent | React.MouseEvent, label: string, groups: ContextMenuItem[][], anchor?: HTMLElement) => {
     event.preventDefault();
     const target = event.target instanceof Element ? event.target : null;
-    const anchor = event.clientX === 0 && event.clientY === 0 ? target?.getBoundingClientRect() : undefined;
-    setMenu({
-      x: anchor?.left ?? event.clientX,
-      y: anchor?.bottom ?? event.clientY,
+    const bounds = event.clientX === 0 && event.clientY === 0 ? target?.getBoundingClientRect() : undefined;
+    setMenu((current) => anchor && current?.anchor === anchor ? undefined : {
+      x: bounds?.left ?? event.clientX,
+      y: bounds?.bottom ?? event.clientY,
       label,
       groups: groups.filter((group) => group.length),
       container: target?.closest('dialog[open]') ?? document.body,
-      origin: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      origin: anchor ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null),
+      anchor,
     });
   }, []);
 
-  const open = useCallback<OpenMenu>((event, label, groups) => {
+  const open = useCallback<OpenMenu>((event, label, groups, anchor) => {
     event.stopPropagation();
-    show(event, label, groups);
+    show(event, label, groups, anchor);
   }, [show]);
 
   useEffect(() => {
@@ -131,15 +133,21 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
   useLayoutEffect(() => {
     const element = box.current;
     if (!menu || !element) return;
-    element.style.left = Math.max(6, Math.min(menu.x, window.innerWidth - element.offsetWidth - 6)) + 'px';
-    element.style.top = Math.max(6, Math.min(menu.y, window.innerHeight - element.offsetHeight - 6)) + 'px';
+    const anchor = menu.anchor?.getBoundingClientRect();
+    const x = anchor ? anchor.right - element.offsetWidth : menu.x;
+    const y = anchor
+      ? anchor.bottom + element.offsetHeight + 11 <= window.innerHeight ? anchor.bottom + 5 : anchor.top - element.offsetHeight - 5
+      : menu.y;
+    element.style.left = Math.max(6, Math.min(x, window.innerWidth - element.offsetWidth - 6)) + 'px';
+    element.style.top = Math.max(6, Math.min(y, window.innerHeight - element.offsetHeight - 6)) + 'px';
     (element.querySelector<HTMLElement>('button:not(:disabled)') ?? element).focus({ preventScroll: true });
   }, [menu]);
 
   useEffect(() => {
     if (!menu) return;
     const closeOutside = (event: Event) => {
-      if (event.target instanceof Node && !box.current?.contains(event.target)) setMenu(undefined);
+      if (event.target instanceof Node && !box.current?.contains(event.target)
+        && !(event.type === 'pointerdown' && menu.anchor?.contains(event.target))) setMenu(undefined);
     };
     const close = () => setMenu(undefined);
     document.addEventListener('pointerdown', closeOutside);

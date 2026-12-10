@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
   GetConfigurationBackup, ImportConfigurationBackup, PickLocalFile, PickSavePath,
-  ReadConfigurationBackup, SaveConfigurationBackup,
+  ReadConfigurationBackup, ReplaceConfigurationBackup, SaveConfigurationBackup,
 } from '../../wailsjs/go/main/App';
 import { diagnostic, t } from '../i18n';
 import { commandText, defaultGroup } from '../workspace/commandLibrary';
@@ -32,6 +32,7 @@ interface Preview {
   groups: number;
   tasks: number;
   local: LocalConfiguration;
+  canReplace: boolean;
 }
 
 const favoritesKey = 'termferry.file-tree-favorites.';
@@ -67,8 +68,12 @@ function parseBackup(contents: string): Preview {
     typeof shortcut?.name === 'string' && typeof shortcut.command === 'string' &&
     Boolean(shortcut.command.trim()) && typeof shortcut.group === 'string');
   const favorites = Object.fromEntries(Object.entries(value.favorites).map(([id, paths]) => [id, pathsFrom(paths)]));
+  const serverIds = new Set(value.servers.map((server: { id?: string } | null) => server?.id));
+  const canReplace = shortcutGroups.length === value.shortcutGroups.length &&
+    shortcuts.length === value.shortcuts.length && Object.entries(value.favorites).every(([id, paths]) =>
+      serverIds.has(id) && Array.isArray(paths) && paths.length === favorites[id].length);
   return {
-    contents, servers: value.servers.length, groups: value.groups.length, tasks: value.tasks.length,
+    canReplace, contents, servers: value.servers.length, groups: value.groups.length, tasks: value.tasks.length,
     local: { shortcutGroups, shortcuts, favorites },
   };
 }
@@ -103,6 +108,7 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
   const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Preview>();
+  const [replace, setReplace] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
 
@@ -142,20 +148,42 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
   async function selectBackup() {
     const path = await PickLocalFile(t("选择配置备份"));
     if (!path) return;
+    setReplace(false);
     setPreview(parseBackup(await ReadConfigurationBackup(path)));
   }
 
   async function importBackup(backup: Preview) {
-    const result = await ImportConfigurationBackup(backup.contents);
-    onCommandLibraryChange((current) => mergeShortcuts(current, backup.local));
+    if (replace && !backup.canReplace) throw new Error(t("无效的配置备份文件"));
+    const shortcuts = replace
+      ? mergeShortcuts({ ...commandLibrary, shortcuts: [], groups: [], collapsedGroups: [] }, backup.local)
+      : undefined;
+    const oldFavoriteKeys = replace ? Object.keys(localStorage).filter((key) => key.startsWith(favoritesKey)) : [];
+    const result = await (replace ? ReplaceConfigurationBackup : ImportConfigurationBackup)(backup.contents);
     setPreview(undefined);
+    onCommandLibraryChange((current) => shortcuts
+      ? { ...current, shortcuts: shortcuts.shortcuts, groups: shortcuts.groups, collapsedGroups: [] }
+      : mergeShortcuts(current, backup.local));
+    const warnings: string[] = [];
     try {
       mergeFavorites(result.serverIds, backup.local.favorites);
+      for (const key of oldFavoriteKeys) {
+        localStorage.removeItem(key);
+        window.dispatchEvent(new CustomEvent('termferry:directory-favorites', { detail: { key, paths: [] } }));
+      }
     } catch (err) {
-      setError(diagnostic(err));
+      warnings.push(t("配置已导入，但保存收藏目录失败。") + ' ' + diagnostic(err));
     }
+    if (result.credentialCleanupFailures) {
+      warnings.push(t("配置已替换，但有 {0} 台旧服务器的密码未能从系统钥匙串移除。", result.credentialCleanupFailures));
+    }
+    setError(warnings.join(' '));
+    const summary = replace
+      ? t("已替换本机配置，导入 {0} 台服务器和 {1} 个同步任务。", result.servers, result.tasks)
+      : t("已新增 {0} 台服务器、{1} 个同步任务，跳过 {2} 条服务器或任务记录。", result.servers, result.tasks, result.skipped);
+    setStatus(result.tasksNeedingLocalPath
+      ? summary + ' ' + t("请在同步任务中为 {0} 个任务重新指定本机目录。", result.tasksNeedingLocalPath)
+      : summary);
     await onImported();
-    setStatus(t("已新增 {0} 台服务器、{1} 个同步任务，跳过 {2} 条服务器或任务记录。", result.servers, result.tasks, result.skipped));
   }
 
   return (
@@ -177,7 +205,16 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
           onCancel={(event) => { event.preventDefault(); if (!busy) setPreview(undefined); }}>
           <header className="modal-head"><h2 id="configuration-preview-title">{t("预览配置备份")}</h2></header>
           <div className="modal-body">
-            <p>{t("导入将合并配置，保留已有条目。")}</p>
+            <label className="checkbox-inline">
+              <input type="checkbox" checked={replace} disabled={busy} onChange={(event) => {
+                setReplace(event.target.checked);
+                setError('');
+              }} />
+              {t("替换本机配置")}
+            </label>
+            <p className={replace ? 'settings-save-error' : undefined}>{replace
+              ? t("将用备份替换本机的服务器、分组、快捷命令、收藏目录和同步任务。旧服务器的密码和密钥绑定将移除，已管理的私钥仍可重新绑定。")
+              : t("导入将合并配置，保留已有条目。")}</p>
             <dl className="configuration-backup-summary">
               {[
                 [t("服务器"), preview.servers], [t("服务器分组"), preview.groups],
@@ -188,7 +225,7 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
             {error && <p className="settings-save-error" role="alert">{error}</p>}
             <footer className="modal-footer">
               <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setPreview(undefined)}>{t("取消")}</button>
-              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run(() => importBackup(preview))}>{t("确认导入")}</button>
+              <button type="button" className={replace ? "btn btn-danger" : "btn btn-primary"} disabled={busy} onClick={() => void run(() => importBackup(preview))}>{replace ? t("确认替换并导入") : t("确认导入")}</button>
             </footer>
           </div>
         </dialog>

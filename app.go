@@ -161,6 +161,10 @@ func (a *App) AddServer(in service.ServerInput) (*model.Server, error) {
 // UpdateServer 修改服务器。
 func (a *App) UpdateServer(in service.ServerInput) error { return a.svc.UpdateServer(in) }
 
+func (a *App) SetServerDefaultPath(serverID, directory string) error {
+	return a.svc.SetServerDefaultPath(serverID, directory)
+}
+
 // DeleteServer 删除服务器。
 func (a *App) DeleteServer(id string) error { return a.svc.DeleteServer(id) }
 

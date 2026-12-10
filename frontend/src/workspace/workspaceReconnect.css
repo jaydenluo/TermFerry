@@ -27,3 +27,40 @@
 .workspace-reconnection > form .input {
   width: min(180px, 100%);
 }
+
+.workspace-connection-failure {
+  width: min(420px, 100%);
+  padding: 28px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  text-align: center;
+}
+
+.workspace-failure-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 16px;
+  border-radius: 50%;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 23px;
+  font-weight: 650;
+}
+
+.workspace-connection-failure h2 { margin: 0 0 10px; font-size: 19px; font-weight: 650; }
+.workspace-failure-server { margin: 0 0 5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-failure-address { color: var(--text-3); font: 11.5px var(--mono); overflow-wrap: anywhere; }
+.workspace-failure-detail { margin-top: 22px; padding: 12px 14px; border-radius: 7px; background: var(--panel-2); text-align: start; }
+.workspace-failure-detail > span { color: var(--text-3); font-size: 10.5px; }
+.workspace-failure-detail p { margin: 6px 0 0; max-height: 160px; overflow: auto; color: var(--danger); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.workspace-failure-actions { display: grid; gap: 14px; margin-top: 20px; text-align: start; }
+.workspace-failure-actions .btn { justify-self: center; min-width: 112px; }
+.workspace-reconnecting-status { display: flex; align-items: center; gap: 8px; }
+.workspace-reconnecting-status .workspace-connecting-icon { width: 12px; height: 12px; }
+
+@media (max-width: 480px) {
+  .workspace-connection-failure { padding: 20px; }
+}

@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	repository   = "jaydenluo/TermFerry"
-	releaseAPI   = "https://api.github.com/repos/" + repository + "/releases/latest"
-	ReleasesURL  = "https://github.com/" + repository + "/releases/latest"
-	maxAssetSize = 256 << 20
+	repository      = "jaydenluo/TermFerry"
+	manifestURL     = "https://jaydenluo.github.io/TermFerry/latest.json"
+	maxManifestSize = 64 << 10
+	ReleasesURL     = "https://github.com/" + repository + "/releases/latest"
+	maxAssetSize    = 256 << 20
 )
 
 var versionPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
@@ -41,8 +42,13 @@ type asset struct {
 }
 
 func Check(ctx context.Context, current, suffix string) (Release, error) {
-	client := &http.Client{Timeout: 15 * time.Second}
-	return check(ctx, client, releaseAPI, current, suffix)
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return check(ctx, client, manifestURL, current, suffix)
 }
 
 func check(ctx context.Context, client *http.Client, endpoint, current, suffix string) (Release, error) {
@@ -53,28 +59,33 @@ func check(ctx context.Context, client *http.Client, endpoint, current, suffix s
 	if err != nil {
 		return Release{}, err
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("Accept", "application/json")
 	res, err := client.Do(req)
 	if err != nil {
 		return Release{}, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return Release{}, fmt.Errorf("GitHub Releases returned HTTP %d", res.StatusCode)
+		return Release{}, fmt.Errorf("TermFerry update manifest returned HTTP %d", res.StatusCode)
 	}
 
-	var published struct {
-		Tag        string  `json:"tag_name"`
-		Draft      bool    `json:"draft"`
-		Prerelease bool    `json:"prerelease"`
-		Assets     []asset `json:"assets"`
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&published); err != nil {
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxManifestSize+1))
+	if err != nil {
 		return Release{}, err
 	}
-	if published.Draft || published.Prerelease {
-		return Release{}, nil
+	if len(body) > maxManifestSize {
+		return Release{}, errors.New("TermFerry update manifest is too large")
+	}
+	var published struct {
+		Schema int     `json:"schema"`
+		Tag    string  `json:"tag_name"`
+		Assets []asset `json:"assets"`
+	}
+	if err := json.Unmarshal(body, &published); err != nil {
+		return Release{}, fmt.Errorf("invalid TermFerry update manifest: %w", err)
+	}
+	if published.Schema != 1 {
+		return Release{}, errors.New("unsupported TermFerry update manifest schema")
 	}
 	latest, err := versionParts(published.Tag)
 	if err != nil || !strings.HasPrefix(published.Tag, "v") {

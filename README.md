@@ -171,4 +171,6 @@ wails dev
 
 前端构建使用 Node.js 22。运行 `go test ./internal/...` 执行常规测试，运行 `bash scripts/build-macos.sh` 生成 macOS 通用 DMG。
 
-发布时更新 `wails.json` 的 `info.productVersion`，将升级日志中 `Unreleased` 的条目移入新版本小节，标题格式为 `## [vX.Y.Z] - YYYY-MM-DD`，并保留空的 `Unreleased` 小节。提交并推送后，创建并推送同版本的标签。GitHub Actions 会构建 macOS、Windows 和 Linux 安装包，并将该版本的升级日志附在 Release 中。 [升级日志](CHANGELOG.md) · [发布工作流](.github/workflows/release.yml)
+发布时更新 `wails.json` 的 `info.productVersion`，将升级日志中 `Unreleased` 的条目移入新版本小节，标题格式为 `## [vX.Y.Z] - YYYY-MM-DD`，并保留空的 `Unreleased` 小节。把发布改动提交到 `main` 后运行 `./scripts/release.sh`（需安装 `jq`）。脚本校验版本和升级日志，然后将提交和版本标签一起推送到 `origin`。加上 `--dry-run` 可预演推送。GitHub Actions 会构建 macOS、Windows 和 Linux 安装包，并将该版本的升级日志附在 Release 中。 [升级日志](CHANGELOG.md) · [发布工作流](.github/workflows/release.yml)
+
+更新器从 GitHub Pages 读取 `latest.json`，安装包从 GitHub Releases 下载并校验 SHA-256。首次上线时，在仓库的「Settings → Pages → Build and deployment」中选择「GitHub Actions」。更新清单工作流合入默认分支后，可手动运行一次「Publish update manifest」，为现有正式版生成清单。后续发布成功时会自动刷新。 [更新清单工作流](.github/workflows/update-manifest.yml)

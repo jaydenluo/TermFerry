@@ -18,7 +18,11 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
   onClose(): void;
   onSaved(task: filesync.Task): void;
 }) {
-  const [draft, setDraft] = useState(task);
+  const [draft, setDraft] = useState(() => ({
+    ...task,
+    left: task.left.needsLocalPath ? { ...task.left, path: '' } : task.left,
+    right: task.right.needsLocalPath ? { ...task.right, path: '' } : task.right,
+  }));
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
@@ -74,11 +78,14 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
           <label className="field">
             <span className="field-label">{title}{t("目录")}</span>
             <input className="input mono" placeholder={endpoint.serverId ? '/srv/project' : t("本机绝对路径")} value={endpoint.path}
-              onChange={(event) => editEndpoint(side, { ...endpoint, path: event.target.value })} />
+              onChange={(event) => editEndpoint(side, { ...endpoint, path: event.target.value, needsLocalPath: false })} />
+            {!endpoint.serverId && task[side].needsLocalPath && (
+              <span className="field-hint">{t("备份中的本机目录为 {0}。请指定当前机器上的目录。", task[side].path)}</span>
+            )}
           </label>
           {!endpoint.serverId && <button type="button" className="btn btn-ghost" onClick={() => void perform(t("选择目录"), async () => {
             const path = await pickLocalFolder();
-            if (path) editEndpoint(side, { ...endpoint, path });
+            if (path) editEndpoint(side, { ...endpoint, path, needsLocalPath: false });
           })}>{t("浏览")}</button>}
         </div>
       </fieldset>

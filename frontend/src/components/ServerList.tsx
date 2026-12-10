@@ -8,11 +8,13 @@ import { useServerLatency } from './useServerLatency';
 import { useToast } from './Toast';
 import type { ServerWithKeys } from '../types';
 
+export type ServerView = 'list' | 'groups' | 'cards';
+
 interface Props {
   active: boolean;
   servers: ServerWithKeys[];
   groups: string[];
-  view: 'list' | 'groups';
+  view: ServerView;
   toolbarActions: React.ReactNode;
   onAddToGroup(group: string): void;
   onEditGroup(group: string): void;
@@ -23,6 +25,7 @@ interface Props {
   onDetails(id: string): void;
   selectedId?: string;
   onEdit(id: string): void;
+  onDelete(id: string): Promise<void>;
   onOpenWorkspace(id: string): void;
 }
 
@@ -83,14 +86,83 @@ const SORT_COLUMNS = [
   ['expiryDate', '到期日期'],
 ] as const;
 const SECURITY_ORDER = { error: 0, warn: 1, ok: 2 };
+const columnWidthsKey = 'termferry.server-column-widths';
+const columnMinimums = [32, 90, 100, 90, 90, 70, 160, 70, 150];
+const columnLabels = ['选择', '名称', '地址', '安全状态', '到期日期', '备注', '信息', '延迟', '操作'];
+const columnClasses = ['check', 'name', 'host', 'status', 'expiry', 'note', 'metrics', 'latency', 'actions'];
+
+function readColumnWidths(): number[] | undefined {
+  try {
+    const saved = JSON.parse(localStorage.getItem(columnWidthsKey) ?? 'null');
+    if (Array.isArray(saved) && saved.length === columnMinimums.length
+      && saved.every((width, index) => Number.isFinite(width) && width >= columnMinimums[index] && width <= 2000)) {
+      return saved;
+    }
+  } catch {
+    // 使用默认列宽。
+  }
+}
 
 export default function ServerList(p: Props) {
   const toast = useToast();
   const openContextMenu = useContextMenu();
+  const table = React.useRef<HTMLTableElement>(null);
+  const resizingColumn = React.useRef<{ index: number; x: number; widths: number[] }>();
+  const [columnWidths, setColumnWidths] = useState(readColumnWidths);
+  React.useEffect(() => {
+    if (!columnWidths) return;
+    try {
+      localStorage.setItem(columnWidthsKey, JSON.stringify(columnWidths));
+    } catch {
+      // 存储不可用时仍允许本次调整。
+    }
+  }, [columnWidths]);
+
+  const measureColumnWidths = () => Array.from(table.current?.tHead?.rows[0].cells ?? [])
+    .map((cell) => cell.getBoundingClientRect().width);
+
+  const resizeHandle = (index: number) => (
+    <span className="inventory-column-resizer" role="separator" tabIndex={0}
+      aria-orientation="vertical" aria-label={t("调整「{0}」列宽", t(columnLabels[index]))}
+      aria-valuemin={columnMinimums[index]} aria-valuemax={2000}
+      aria-valuenow={columnWidths ? Math.round(columnWidths[index]) : undefined}
+      title={t("拖动调整列宽，方向键微调")}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const widths = measureColumnWidths();
+        resizingColumn.current = { index, x: event.clientX, widths };
+        setColumnWidths(widths);
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        const drag = resizingColumn.current;
+        if (!drag || drag.index !== index || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        const widths = [...drag.widths];
+        widths[index] = Math.max(columnMinimums[index], Math.min(2000, drag.widths[index] + event.clientX - drag.x));
+        setColumnWidths(widths);
+      }}
+      onPointerUp={(event) => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+        resizingColumn.current = undefined;
+      }}
+      onLostPointerCapture={() => { resizingColumn.current = undefined; }}
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        event.stopPropagation();
+        const widths = measureColumnWidths();
+        widths[index] = Math.max(columnMinimums[index], Math.min(2000, widths[index] + (event.key === 'ArrowRight' ? 10 : -10)));
+        setColumnWidths(widths);
+      }} />
+  );
   const dragging = React.useRef<ServerWithKeys | null>(null);
   const [draggedId, setDraggedId] = useState('');
   const [dropGroup, setDropGroup] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
+  const [deleting, setDeleting] = useState<ReadonlySet<string>>(() => new Set());
   const [filter, setFilter] = useState('');
   const [today, setToday] = useState(localDay);
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
@@ -192,6 +264,33 @@ export default function ServerList(p: Props) {
     }
   };
 
+  const renderActions = (server: ServerWithKeys) => (
+    <div className="inventory-row-actions">
+      <button type="button" className="btn btn-primary btn-sm" onClick={() => p.onOpenWorkspace(server.id)}>{t("连接")}</button>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => p.onEdit(server.id)}>{t("编辑")}</button>
+      <button type="button" className="btn btn-ghost btn-sm inventory-delete" aria-haspopup="menu"
+        aria-label={t("删除服务器「{0}」", server.alias)} disabled={deleting.has(server.id)}
+        onClick={(event) => openContextMenu(event, t("删除服务器「{0}」的本地记录？", server.alias), [[{
+          label: t("确认删除「{0}」", server.alias),
+          danger: true,
+          run: async () => {
+            setDeleting((current) => new Set(current).add(server.id));
+            try {
+              await p.onDelete(server.id);
+            } finally {
+              setDeleting((current) => {
+                const next = new Set(current);
+                next.delete(server.id);
+                return next;
+              });
+            }
+          },
+        }]], event.currentTarget)}>
+        {t("删除")}<span className="dropdown-arrow" aria-hidden="true" />
+      </button>
+    </div>
+  );
+
   const renderServer = (server: ServerWithKeys) => {
     const probe = latency.results[server.id];
     const status = serverStatus(server);
@@ -253,10 +352,7 @@ export default function ServerList(p: Props) {
             <span className="inventory-latency-value">{probe.millis === 0 ? '<1' : probe.millis} ms</span>
           ) : <span className="inventory-metric-unavailable">—</span>}
         </td>
-        <td><div className="inventory-row-actions">
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => p.onOpenWorkspace(server.id)}>{t("连接")}</button>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => p.onEdit(server.id)}>{t("编辑")}</button>
-        </div></td>
+        <td>{renderActions(server)}</td>
       </tr>
     );
   };
@@ -321,30 +417,91 @@ export default function ServerList(p: Props) {
           </div>
         )}
 
-        {hasResults && (
-          <table className="inventory-table inventory-table-with-metrics" aria-label={t("服务器台账")}>
+        {hasResults && p.view === 'cards' && (
+          <>
+            <div className="server-cards-toolbar">
+              <label className="server-cards-select">
+                <ServerSelection label={t("选择当前可见的服务器")} servers={visibleRows} selected={selected} onCheck={p.onCheck} />
+                {t("全选")}
+              </label>
+              <div className="inventory-info-head">
+                {t("实时信息")}
+                <button type="button" className="inventory-realtime-switch" role="switch"
+                  aria-label={t("实时信息")} aria-checked={metrics.realtime}
+                  onClick={() => metrics.toggleRealtime(!metrics.realtime)}><span /></button>
+              </div>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={latency.probing}
+                onClick={latency.refresh}>{t("重新探测延迟")}</button>
+            </div>
+            <div className="server-cards" role="list" aria-label={t("服务器卡片")}>
+              {rows.map((server) => {
+                const status = serverStatus(server);
+                const probe = latency.results[server.id];
+                const daysToExpiry = (Date.parse(server.expiryDate) - today) / 86_400_000;
+                return (
+                  <article key={server.id} role="listitem" aria-label={server.alias}
+                    className={`server-card${selected.has(server.id) ? ' is-checked' : ''}`}
+                    onClick={(event) => {
+                      if (!(event.target as HTMLElement).closest('button, input, a, label')) p.onSelect(server.id);
+                    }}
+                    onDoubleClick={(event) => {
+                      if (!(event.target as HTMLElement).closest('button, input, a, label')) p.onOpenWorkspace(server.id);
+                    }}>
+                    <header className="server-card-head">
+                      <input type="checkbox" checked={selected.has(server.id)} aria-label={t("选择 {0}", server.alias)}
+                        onChange={(event) => p.onCheck([server.id], event.target.checked)} />
+                      <button type="button" className="inventory-name inventory-name-button" title={server.alias}
+                        onClick={() => p.onDetails(server.id)}>{server.alias}</button>
+                      <span className={`status-pill pill-${status.level}`}>{status.label}</span>
+                    </header>
+                    <div className="inventory-address server-card-address">
+                      <code>{server.host}</code>
+                      <CopyButton text={`${server.user}@${server.host}:${server.port}`} hint={t("复制 SSH 地址")} iconOnly />
+                      <span className="server-card-latency">
+                        {probe?.error ? <span className="inventory-latency-error" title={t("无法直连此服务器的 SSH 端口")}>{t("不可达")}</span>
+                          : probe ? <span className="inventory-latency-value">{probe.millis === 0 ? '<1' : probe.millis} ms</span> : '—'}
+                      </span>
+                    </div>
+                    <div className="server-card-resources">
+                      <ServerMetrics reading={metrics.readings[server.id]} realtime={metrics.realtime} />
+                    </div>
+                    <div className="server-card-meta">
+                      <span title={server.group}>{server.group || t("未分组")}</span>
+                      <span className={daysToExpiry <= 7 ? 'inventory-expiry-urgent' : undefined}>
+                        {t("到期日期")} {server.expiryDate ? <time dateTime={server.expiryDate}>{server.expiryDate}</time> : '—'}
+                      </span>
+                    </div>
+                    {server.note && <p className="server-card-note" title={server.note}>{server.note}</p>}
+                    <footer className="server-card-footer">{renderActions(server)}</footer>
+                  </article>
+                );
+              })}
+            </div>
+          </>
+        )}
+        {hasResults && p.view !== 'cards' && (
+          <table ref={table} className="inventory-table inventory-table-with-metrics" aria-label={t("服务器台账")}
+            style={columnWidths ? { width: columnWidths.reduce((sum, width) => sum + width, 0), minWidth: 0 } : undefined}>
             <colgroup>
-              <col className="inventory-col-check" /><col className="inventory-col-name" />
-              <col className="inventory-col-host" /><col className="inventory-col-status" />
-              <col className="inventory-col-expiry" /><col />
-              <col className="inventory-col-metrics" />
-              <col className="inventory-col-latency" />
-              <col className="inventory-col-actions" />
+              {columnClasses.map((name, index) => <col key={name} className={`inventory-col-${name}`}
+                style={columnWidths ? { width: columnWidths[index] } : undefined} />)}
             </colgroup>
             <thead>
               <tr>
                 <th scope="col">
                   <ServerSelection label={t("选择当前可见的服务器")} servers={visibleRows} selected={selected} onCheck={p.onCheck} />
+                  {resizeHandle(0)}
                 </th>
-                {SORT_COLUMNS.map(([field, label]) => (
+                {SORT_COLUMNS.map(([field, label], index) => (
                   <th key={field} scope="col" aria-sort={sort?.field === field ? (sort.descending ? 'descending' : 'ascending') : 'none'}>
                     <button type="button" className="inventory-sort" onClick={() => setSort({ field, descending: sort?.field === field && !sort.descending })}>
                       {t(label)}
                       <span aria-hidden="true">{sort?.field === field ? (sort.descending ? '↓' : '↑') : '↕'}</span>
                     </button>
+                    {resizeHandle(index + 1)}
                   </th>
                 ))}
-                <th scope="col">{t("备注")}</th>
+                <th scope="col">{t("备注")}{resizeHandle(5)}</th>
                 <th scope="col">
                   <div className="inventory-info-head">
                     {t("信息")}
@@ -355,6 +512,7 @@ export default function ServerList(p: Props) {
                       <span />
                     </button>
                   </div>
+                  {resizeHandle(6)}
                 </th>
                 <th scope="col" aria-busy={latency.probing}>
                   <div className="inventory-latency-head" title={t("本机直连 SSH 端口的 TCP 连接耗时")}>
@@ -363,8 +521,9 @@ export default function ServerList(p: Props) {
                       title={t("重新探测延迟")} aria-label={t("重新探测延迟")} disabled={latency.probing || !visibleRows.length}
                       onClick={latency.refresh}><span aria-hidden="true">↻</span></button>
                   </div>
+                  {resizeHandle(7)}
                 </th>
-                <th scope="col">{t("操作")}</th>
+                <th scope="col">{t("操作")}{resizeHandle(8)}</th>
               </tr>
             </thead>
             {groupedView ? shownGroups.map((name) => {
