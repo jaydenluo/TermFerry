@@ -39,5 +39,18 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: pages
+      - name: Wait for the Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..12}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" |
+              jq -e 'any(.artifacts[]; .expired == false)' >/dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The uploaded Pages artifact did not become visible."
+          exit 1
       - uses: actions/deploy-pages@v4
         id: deployment
