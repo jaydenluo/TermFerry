@@ -1,5 +1,6 @@
 import { diagnostic, t } from '../i18n';
 import Dropdown from './Dropdown';
+import FileSyncDirectoryDialog from './FileSyncDirectoryDialog';
 import React, { useEffect, useRef, useState } from 'react';
 import * as api from '../../wailsjs/go/main/App';
 import { filesync } from '../../wailsjs/go/models';
@@ -25,8 +26,12 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
   }));
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
+  const [browsingSide, setBrowsingSide] = useState<'left' | 'right'>();
+  const browseServer = browsingSide && servers.find((server) => server.id === draft[browsingSide].serverId);
   const dialog = useRef<HTMLDialogElement>(null);
   const busy = useRef(false);
+  const bothRemote = !!draft.left.serverId && !!draft.right.serverId;
+  const transport = draft.transport || 'sftp';
   const canSave = draft.left.path.trim() && draft.right.path.trim();
 
   useEffect(() => {
@@ -83,17 +88,25 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
               <span className="field-hint">{t("备份中的本机目录为 {0}。请指定当前机器上的目录。", task[side].path)}</span>
             )}
           </label>
-          {!endpoint.serverId && <button type="button" className="btn btn-ghost" onClick={() => void perform(t("选择目录"), async () => {
-            const path = await pickLocalFolder();
-            if (path) editEndpoint(side, { ...endpoint, path, needsLocalPath: false });
-          })}>{t("浏览")}</button>}
+          <button type="button" className="btn btn-ghost"
+            disabled={!!endpoint.serverId && !servers.some((server) => server.id === endpoint.serverId)}
+            onClick={() => {
+              if (endpoint.serverId) {
+                setBrowsingSide(side);
+                return;
+              }
+              void perform(t("选择目录"), async () => {
+                const path = await pickLocalFolder();
+                if (path) editEndpoint(side, { ...endpoint, path, needsLocalPath: false });
+              });
+            }}>{t("浏览")}</button>
         </div>
       </fieldset>
     );
   }
 
   return (
-    <dialog ref={dialog} className="modal sync-task-dialog" aria-labelledby="sync-task-dialog-title" onCancel={(event) => {
+    <><dialog ref={dialog} className="modal sync-task-dialog" aria-labelledby="sync-task-dialog-title" onCancel={(event) => {
       event.preventDefault();
       if (!busy.current) onClose();
     }}>
@@ -122,14 +135,22 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
             </button>
             {endpointEditor('right')}
           </div>
-          <label className="field">
-            <span className="field-label">{t("策略")}</span>
-            <Dropdown className="input" value={draft.policy} disabled={!!pending} onValueChange={(value) => setDraft({ ...draft, policy: value })}>
-              <option value="update">{t("增量更新")}</option>
-              <option value="mirror">{t("文件镜像")}</option>
-            </Dropdown>
-            <span className="field-hint">{draft.policy === 'mirror' ? t("覆盖有差异的文件。目标侧独有文件需在预览中勾选后才会删除。") : t("复制缺失文件，更新源侧较新的文件，保留目标侧独有文件。")}</span>
-          </label>
+          <fieldset className="sync-choice-group" disabled={!!pending} aria-describedby="sync-policy-help">
+            <legend className="field-label">{t("策略")}</legend>
+            <div className="sync-choice-row">
+              {[
+                { value: 'update', label: '增量更新' },
+                { value: 'mirror', label: '文件镜像' },
+              ].map(({ value, label }) => (
+                <label className="sync-choice" key={value}>
+                  <input type="radio" name="sync-policy" value={value} checked={draft.policy === value}
+                    onChange={() => setDraft({ ...draft, policy: value })} />
+                  {t(label)}
+                </label>
+              ))}
+            </div>
+            <span className="field-hint" id="sync-policy-help">{draft.policy === 'mirror' ? t("覆盖有差异的文件。目标侧独有文件需在预览中勾选后才会删除。") : t("复制缺失文件，更新源侧较新的文件，保留目标侧独有文件。")}</span>
+          </fieldset>
           <label className="field">
             <span className="checkbox-inline">
               <input type="checkbox" checked={!!draft.syncEmptyDirectories} disabled={!!pending}
@@ -140,22 +161,29 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
           </label>
           <section className="sync-options" aria-labelledby="sync-transport-title">
             <h2 id="sync-transport-title">{t("传输方式")}</h2>
-            <label className="field">
-              <Dropdown className="input" aria-labelledby="sync-transport-title" aria-describedby="sync-transport-help"
-                value={draft.transport || 'sftp'} disabled={!!pending}
-                onValueChange={(value) => setDraft({ ...draft, transport: value })}>
-                <option value="sftp">{t("SFTP 加速")}</option>
-                <option value="rsync" disabled={!!draft.left.serverId && !!draft.right.serverId}>{t("rsync 差量传输")}</option>
-                <option value="direct" disabled={!draft.left.serverId || !draft.right.serverId}>{t("服务器直传（rsync）")}</option>
-              </Dropdown>
+            <fieldset className="sync-choice-group" aria-labelledby="sync-transport-title"
+              aria-describedby="sync-transport-help" disabled={!!pending}>
+              <div className="sync-choice-row">
+                {[
+                  { value: 'sftp', label: 'SFTP 加速', disabled: false },
+                  { value: 'rsync', label: 'rsync 差量传输', disabled: bothRemote },
+                  { value: 'direct', label: '服务器直传（rsync）', disabled: !bothRemote },
+                ].map(({ value, label, disabled }) => (
+                  <label className="sync-choice" key={value}>
+                    <input type="radio" name="sync-transport" value={value} checked={transport === value}
+                      disabled={disabled} onChange={() => setDraft({ ...draft, transport: value })} />
+                    {t(label)}
+                  </label>
+                ))}
+              </div>
               <span className="field-hint" id="sync-transport-help">
-                {draft.transport === 'direct'
+                {transport === 'direct'
                   ? t("适合两台远程主机之间同步。文件由源主机直接发到目标主机，已有文件可按数据块更新。两台主机都需安装 rsync 3.x，且源主机能用 SSH 密钥登录目标主机。")
-                  : draft.transport === 'rsync'
+                  : transport === 'rsync'
                     ? t("适合反复同步只改动一部分的大文件。目标侧已有文件时会复用相同的数据块，新文件会完整传输。本机需安装 rsync 3.x。连接远程主机时，远端也需安装 rsync 3.x，并能用本机 OpenSSH 的密钥登录。")
                     : t("适合日常同步，无需安装 rsync。大文件分块流水写入，多个小文件并行传输。两台远程主机之间的文件会经本机中转。")}
               </span>
-            </label>
+            </fieldset>
           </section>
           <section className="sync-options" aria-labelledby="sync-filters-title">
             <h2 id="sync-filters-title">{t("过滤规则")}</h2>
@@ -198,5 +226,13 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
         </footer>
       </form>
     </dialog>
+    {browsingSide && browseServer && (
+      <FileSyncDirectoryDialog server={browseServer} initialPath={draft[browsingSide].path}
+        onClose={() => setBrowsingSide(undefined)}
+        onSelect={(path) => {
+          editEndpoint(browsingSide, { ...draft[browsingSide], path, needsLocalPath: false });
+          setBrowsingSide(undefined);
+        }} />
+    )}</>
   );
 }

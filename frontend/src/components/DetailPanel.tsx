@@ -6,6 +6,7 @@ import { serverStatus } from './ServerList';
 import ActionMenu from './ActionMenu';
 import KeyTestButton from './KeyTestButton';
 import RevealButton from './RevealButton';
+import { useConfirmation } from './ConfirmationDialog';
 
 interface Props {
   server: ServerWithKeys | null;
@@ -27,6 +28,7 @@ function fmtTime(v: string | null): string {
 }
 
 export default function DetailPanel(p: Props) {
+  const requestConfirmation = useConfirmation();
   const s = p.server;
   const st = s ? serverStatus(s) : null;
 
@@ -80,8 +82,11 @@ export default function DetailPanel(p: Props) {
               {t("开启密码登录")}
             </button>
           )}
-          <button className="menu-danger" onClick={() => {
-            if (window.confirm(t("删除服务器「{0}」的本地记录？", s.alias))) p.onDelete(s.id);
+          <button className="menu-danger" onClick={async () => {
+            if (await requestConfirmation({
+              title: t("删除服务器记录"), message: t("删除服务器「{0}」的本地记录？", s.alias),
+              actionLabel: t("删除"), danger: true,
+            })) p.onDelete(s.id);
           }}>
             {t("删除服务器记录")}
           </button>

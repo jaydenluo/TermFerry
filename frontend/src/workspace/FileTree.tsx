@@ -156,7 +156,8 @@ export default function FileTree({
   const [loading, setLoading] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState('');
   const [favorites, setFavorites] = useState(() => readFavorites(favoritesKey));
-  const currentFavorite = favorites.includes(rootPath);
+  const [selectedDirectory, setSelectedDirectory] = useState<string>();
+  const currentFavorite = selectedDirectory !== undefined && favorites.includes(selectedDirectory);
   const openContextMenu = useContextMenu();
 
   const [copied, setCopied] = useState<TreeNode>();
@@ -251,6 +252,7 @@ export default function FileTree({
       setPathInput(path);
       setExpanded(new Set());
       setSelectedPaths([]);
+      setSelectedDirectory(undefined);
     } catch (error) {
       notifyRef.current('error', diagnostic(error));
     } finally {
@@ -261,6 +263,7 @@ export default function FileTree({
   // 展开 / 收起目录
   const toggle = async (node: TreeNode) => {
     if (!node.isDir) return;
+    setSelectedDirectory(node.path);
 
     if (expanded.has(node.path)) {
       setExpanded((cur) => {
@@ -290,6 +293,7 @@ export default function FileTree({
     if (node.isDir) {
       void toggle(node);
     } else {
+      setSelectedDirectory(undefined);
       onOpenFile(node.path, node.name);
     }
   };
@@ -330,6 +334,8 @@ export default function FileTree({
   const updatePaths = (target: string, directory: string, newPath?: string) => {
     onPathChange(target, newPath);
     const matches = (p: string) => p === target || p.startsWith(target + '/');
+    setSelectedDirectory((current) => current && matches(current)
+      ? newPath ? newPath + current.slice(target.length) : undefined : current);
     const savedFavorites = readFavorites(favoritesKey);
     if (savedFavorites.some(matches)) {
       updateFavorites([...new Set(savedFavorites.flatMap((path) =>
@@ -490,10 +496,11 @@ export default function FileTree({
     return (
       <React.Fragment key={node.path}>
         <div
-          className="tree-row" data-selected={selectedPaths.includes(node.path) || undefined}
+          className="tree-row" data-selected={selectedPaths.includes(node.path) || selectedDirectory === node.path || undefined}
           style={{ paddingLeft: 8 + depth * 14 }}
           onClick={(event) => {
             if (event.metaKey || event.ctrlKey) {
+              setSelectedDirectory(node.isDir ? node.path : undefined);
               setSelectedPaths((current) => current.includes(node.path)
                 ? current.filter((target) => target !== node.path) : [...current, node.path]);
               return;
@@ -501,7 +508,10 @@ export default function FileTree({
             setSelectedPaths([]);
             activate(node);
           }}
-          onContextMenu={(event) => showFileMenu(event, node)}
+          onContextMenu={(event) => {
+            setSelectedDirectory(node.isDir ? node.path : undefined);
+            showFileMenu(event, node);
+          }}
           title={`${node.path}${node.isDir ? '' : `　${fmtSize(node.size)}　${node.modTime}`}`}
         >
           <span
@@ -569,10 +579,14 @@ export default function FileTree({
         </button>
         <div className="tree-favorites">
           <button type="button" className="btn btn-ghost btn-sm tree-icon-button"
-            aria-label={t("收藏当前目录")} aria-pressed={currentFavorite} title={currentFavorite ? t("取消收藏当前目录") : t("收藏当前目录")}
-            disabled={loadingInitialPath} onClick={() => updateFavorites(currentFavorite
-              ? favorites.filter((path) => path !== rootPath)
-              : [...favorites, rootPath])}>
+            aria-label={t("收藏选中目录")} aria-pressed={currentFavorite}
+            title={selectedDirectory ? t(currentFavorite ? "取消收藏「{0}」" : "收藏「{0}」", selectedDirectory) : t("请先选择一个目录")}
+            disabled={loadingInitialPath || !selectedDirectory} onClick={() => {
+              if (!selectedDirectory) return;
+              updateFavorites(currentFavorite
+                ? favorites.filter((path) => path !== selectedDirectory)
+                : [...favorites, selectedDirectory]);
+            }}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill={currentFavorite ? 'currentColor' : 'none'}
               stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
               <path d="M12 21S3 15.5 3 9.4C3 4.9 8.6 3 12 7c3.4-4 9-2.1 9 2.4C21 15.5 12 21 12 21Z" />

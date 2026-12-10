@@ -7,6 +7,7 @@ import { Field } from './ServerDialog';
 import CopyButton from './CopyButton';
 import RevealButton from './RevealButton';
 import PrivateKeyCopyButton from './PrivateKeyCopyButton';
+import { useConfirmation } from './ConfirmationDialog';
 
 type KeyMode = 'create' | 'import';
 
@@ -120,6 +121,7 @@ function KeyDialog({ mode, onClose, onRefresh }: {
 }
 
 export default function KeyManager({ keys, onRefresh, onShowServers }: Props) {
+  const requestConfirmation = useConfirmation();
   const [mode, setMode] = useState<KeyMode>();
   const [error, setError] = useState('');
   const [usage, setUsage] = useState<Record<string, { count: number; servers: string[] }>>({});
@@ -161,10 +163,16 @@ export default function KeyManager({ keys, onRefresh, onShowServers }: Props) {
   async function removeKey(key: Key) {
     const use = usage[key.id];
     if (use && use.count > 0) {
-      window.alert(t("密钥「{0}」还有 {1} 台服务器在使用。\n{2}\n\n请先解除绑定或执行换钥后再删除。", key.name, use.count, use.servers.join('、')));
+      await requestConfirmation({
+        title: t("删除密钥"),
+        message: t("密钥「{0}」还有 {1} 台服务器在使用。\n{2}\n\n请先解除绑定或执行换钥后再删除。", key.name, use.count, use.servers.join('、')),
+      });
       return;
     }
-    if (!window.confirm(t("确定删除密钥「{0}」？", key.name))) return;
+    if (!await requestConfirmation({
+      title: t("删除密钥"), message: t("确定删除密钥「{0}」？", key.name),
+      actionLabel: t("删除"), danger: true,
+    })) return;
     setError('');
     try {
       await AppAPI.DeleteKey(key.id);

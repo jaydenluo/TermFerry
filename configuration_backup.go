@@ -59,15 +59,15 @@ func (a *App) ReadConfigurationBackup(path string) (string, error) {
 
 // ImportConfigurationBackup adds the portable config and returns the server ID mapping.
 func (a *App) ImportConfigurationBackup(contents string) (*service.ConfigurationImport, error) {
-	return a.importConfigurationBackup(contents, false)
+	return a.ImportConfigurationSections(contents, service.ConfigurationSections{Servers: true, Groups: true, Tasks: true}, false)
 }
 
 // ReplaceConfigurationBackup replaces the local configuration with the selected backup.
 func (a *App) ReplaceConfigurationBackup(contents string) (*service.ConfigurationImport, error) {
-	return a.importConfigurationBackup(contents, true)
+	return a.ImportConfigurationSections(contents, service.ConfigurationSections{Servers: true, Groups: true, Tasks: true}, true)
 }
 
-func (a *App) importConfigurationBackup(contents string, replace bool) (*service.ConfigurationImport, error) {
+func (a *App) ImportConfigurationSections(contents string, sections service.ConfigurationSections, replace bool) (*service.ConfigurationImport, error) {
 	if len(contents) > maxConfigurationBackupSize {
 		return nil, fmt.Errorf("无效的配置备份文件")
 	}
@@ -75,8 +75,5 @@ func (a *App) importConfigurationBackup(contents string, replace bool) (*service
 	if err := json.Unmarshal([]byte(contents), &backup); err != nil {
 		return nil, fmt.Errorf("无效的配置备份文件")
 	}
-	if replace {
-		return a.svc.ReplaceConfigurationBackup(backup)
-	}
-	return a.svc.ImportConfigurationBackup(backup)
+	return a.svc.ImportConfigurationSections(backup, sections, replace)
 }

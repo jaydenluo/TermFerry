@@ -71,6 +71,8 @@ type Comparison struct {
 
 // Progress 汇总文件级进度和失败项。
 type Progress struct {
+	TaskID     string   `json:"taskId"`
+	Retryable  bool     `json:"retryable"`
 	ID         string   `json:"id"`
 	State      string   `json:"state"`
 	Total      int      `json:"total"`

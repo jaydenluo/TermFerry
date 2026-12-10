@@ -2,6 +2,8 @@ import { diagnostic, currentLanguage, t } from '../i18n';
 import Dropdown from './Dropdown';
 import React, { useMemo, useState } from 'react';
 import CopyButton from './CopyButton';
+import Tooltip from './Tooltip';
+import { CopyServerConnection } from '../../wailsjs/go/main/App';
 import { copyMenuText, useContextMenu } from './ContextMenu';
 import ServerMetrics, { useServerMetrics } from './ServerMetrics';
 import { useServerLatency } from './useServerLatency';
@@ -291,12 +293,33 @@ export default function ServerList(p: Props) {
     </div>
   );
 
+  const addressActions = (server: ServerWithKeys) => (
+    <>
+      <CopyButton text={server.host} hint={t("复制 IP")} iconOnly />
+      <Tooltip text={t("复制连接信息")}>
+        <button type="button" className="btn btn-ghost btn-sm copy-btn copy-btn-icon" aria-label={t("复制连接信息")}
+          onClick={async () => {
+            try {
+              await CopyServerConnection(server.id);
+              toast.success(t("已复制到系统剪贴板"));
+            } catch (error) {
+              toast.error(diagnostic(error));
+            }
+          }}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M8 4h11a1 1 0 0 1 1 1v11M5 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" />
+          </svg>
+        </button>
+      </Tooltip>
+    </>
+  );
+
   const renderServer = (server: ServerWithKeys) => {
     const probe = latency.results[server.id];
     const status = serverStatus(server);
     const daysToExpiry = (Date.parse(server.expiryDate) - today) / 86_400_000;
     const expiryStatus = daysToExpiry < 0 ? t("已过期") : daysToExpiry === 0 ? t("今天到期") : daysToExpiry <= 7 ? t("即将到期") : '';
-    const sshAddress = `${server.user}@${server.host}:${server.port}`;
     return (
       <tr
         key={server.id}
@@ -331,7 +354,7 @@ export default function ServerList(p: Props) {
         <td>
           <div className="inventory-address">
             <code title={server.host}>{server.host}</code>
-            <CopyButton text={sshAddress} hint={t("复制 SSH 地址")} iconOnly />
+            {addressActions(server)}
           </div>
         </td>
         <td><span className={`status-pill pill-${status.level}`}>{status.label}</span></td>
@@ -456,7 +479,7 @@ export default function ServerList(p: Props) {
                     </header>
                     <div className="inventory-address server-card-address">
                       <code>{server.host}</code>
-                      <CopyButton text={`${server.user}@${server.host}:${server.port}`} hint={t("复制 SSH 地址")} iconOnly />
+                      {addressActions(server)}
                       <span className="server-card-latency">
                         {probe?.error ? <span className="inventory-latency-error" title={t("无法直连此服务器的 SSH 端口")}>{t("不可达")}</span>
                           : probe ? <span className="inventory-latency-value">{probe.millis === 0 ? '<1' : probe.millis} ms</span> : '—'}

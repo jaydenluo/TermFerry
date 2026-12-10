@@ -12,6 +12,7 @@ import (
 
 	"termferry/internal/filesync"
 	"termferry/internal/model"
+	"termferry/internal/store"
 )
 
 // BackupServer limits exports to host identity and portable connection settings.
@@ -36,6 +37,13 @@ type ConfigurationBackup struct {
 	Servers  []BackupServer  `json:"servers"`
 	Groups   []string        `json:"groups"`
 	Tasks    []filesync.Task `json:"tasks"`
+}
+
+// ConfigurationSections selects database categories to import.
+type ConfigurationSections struct {
+	Servers bool `json:"servers"`
+	Groups  bool `json:"groups"`
+	Tasks   bool `json:"tasks"`
 }
 
 // ConfigurationImport maps imported server IDs and reports the merge.
@@ -78,68 +86,104 @@ func (s *Service) ConfigurationBackup() (*ConfigurationBackup, error) {
 
 // ImportConfigurationBackup merges compatible profiles and remaps server references.
 func (s *Service) ImportConfigurationBackup(backup ConfigurationBackup) (*ConfigurationImport, error) {
-	return s.importConfigurationBackup(backup, false)
+	return s.ImportConfigurationSections(backup, ConfigurationSections{Servers: true, Groups: true, Tasks: true}, false)
 }
 
 // ReplaceConfigurationBackup replaces server profiles, groups and sync tasks.
 func (s *Service) ReplaceConfigurationBackup(backup ConfigurationBackup) (*ConfigurationImport, error) {
-	return s.importConfigurationBackup(backup, true)
+	return s.ImportConfigurationSections(backup, ConfigurationSections{Servers: true, Groups: true, Tasks: true}, true)
 }
 
-func (s *Service) importConfigurationBackup(backup ConfigurationBackup, replace bool) (*ConfigurationImport, error) {
+func (s *Service) ImportConfigurationSections(backup ConfigurationBackup, sections ConfigurationSections, replace bool) (*ConfigurationImport, error) {
 	if backup.Version != 1 {
 		return nil, fmt.Errorf("不支持此配置备份版本")
 	}
-	if replace && (backup.Servers == nil || backup.Groups == nil || backup.Tasks == nil) {
+	if replace && (sections.Servers && backup.Servers == nil || sections.Groups && backup.Groups == nil || sections.Tasks && backup.Tasks == nil) {
 		return nil, fmt.Errorf("无效的配置备份文件")
 	}
 	s.fileSync.mu.Lock()
 	defer s.fileSync.mu.Unlock()
 
-	aliases := make(map[string]model.Server)
+	replaceServers := replace && sections.Servers
+	replaceTasks := replace && sections.Tasks
+	if (replaceServers || replaceTasks) && s.fileSync.cancel != nil {
+		return nil, fmt.Errorf("请等待文件同步结束后再替换本机配置")
+	}
+	existing, err := s.servers.List()
+	if err != nil {
+		return nil, err
+	}
+	aliases := make(map[string]model.Server, len(existing))
+	for _, server := range existing {
+		aliases[server.Alias] = server
+	}
 	tasks := []filesync.Task{}
-	if replace {
-		if s.fileSync.cancel != nil {
-			return nil, fmt.Errorf("请等待文件同步结束后再替换本机配置")
-		}
-	} else {
-		existing, err := s.servers.List()
-		if err != nil {
-			return nil, err
-		}
-		for _, server := range existing {
-			aliases[server.Alias] = server
-		}
+	if sections.Tasks && !replaceTasks || replaceServers && !sections.Tasks {
 		tasks, err = s.ListFileSyncTasks()
 		if err != nil {
 			return nil, err
+		}
+	}
+	existingGroups := make(map[string]bool)
+	if sections.Servers && !sections.Groups {
+		groups, err := s.servers.ListGroups()
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range groups {
+			existingGroups[name] = true
+		}
+		for _, server := range existing {
+			existingGroups[server.Group] = true
 		}
 	}
 	result := &ConfigurationImport{ServerIDs: make(map[string]string, len(backup.Servers))}
 	seen := make(map[string]bool, len(backup.Servers))
 	var servers []model.Server
 	var pending []BackupServer
+	importedAliases := make(map[string]bool)
 	for _, input := range backup.Servers {
 		input.Alias, input.Host, input.User = strings.TrimSpace(input.Alias), strings.TrimSpace(input.Host), strings.TrimSpace(input.User)
+		current, matchedAlias := aliases[input.Alias]
+		matches := matchedAlias && current.Host == input.Host && current.Port == input.Port && current.User == input.User
+		if !sections.Servers {
+			if matches && input.ID != "" {
+				result.ServerIDs[input.ID] = current.ID
+			}
+			continue
+		}
 		if input.ID == "" || seen[input.ID] || input.Alias == "" || input.Host == "" || input.User == "" ||
 			input.Port < 1 || input.Port > 65535 || !validInterval(input.TimeoutMS) ||
 			input.HeartbeatMS != nil && !validInterval(*input.HeartbeatMS) || validateExpiryDate(&input.ExpiryDate) != nil {
 			return nil, fmt.Errorf("备份包含无效的服务器配置")
 		}
 		seen[input.ID] = true
-		if current, ok := aliases[input.Alias]; ok {
-			if replace {
-				return nil, fmt.Errorf("备份包含重复的服务器别名")
-			}
-			if current.Host == input.Host && current.Port == input.Port && current.User == input.User {
+		if matchedAlias && !replaceServers {
+			if matches {
 				result.ServerIDs[input.ID] = current.ID
 			}
 			result.Skipped++
 			continue
 		}
+		if replaceServers && importedAliases[input.Alias] {
+			return nil, fmt.Errorf("备份包含重复的服务器别名")
+		}
+		importedAliases[input.Alias] = true
+		group := strings.TrimSpace(input.Group)
+		if !sections.Groups {
+			if matches {
+				group = current.Group
+			} else if !existingGroups[group] {
+				group = ""
+			}
+		}
+		id := uuid.NewString()
+		if replaceServers && matches {
+			id = current.ID
+		}
 		server := model.Server{
-			ID: uuid.NewString(), Alias: input.Alias, Host: input.Host, Port: input.Port, User: input.User,
-			Group: strings.TrimSpace(input.Group), ExpiryDate: input.ExpiryDate,
+			ID: id, Alias: input.Alias, Host: input.Host, Port: input.Port, User: input.User,
+			Group: group, ExpiryDate: input.ExpiryDate,
 			PasswordAuthState: "unknown", LastCheckStatus: "unknown",
 			Connection: model.ConnectionSettings{TimeoutMS: input.TimeoutMS, HeartbeatMS: input.HeartbeatMS, DefaultPath: input.DefaultPath},
 		}
@@ -147,6 +191,19 @@ func (s *Service) importConfigurationBackup(backup ConfigurationBackup, replace 
 		result.ServerIDs[input.ID] = server.ID
 		servers = append(servers, server)
 		pending = append(pending, input)
+	}
+	if replaceServers && !sections.Tasks {
+		retained := make(map[string]bool, len(servers))
+		for _, server := range servers {
+			retained[server.ID] = true
+		}
+		for _, task := range tasks {
+			for _, endpoint := range []filesync.Endpoint{task.Left, task.Right} {
+				if endpoint.ServerID != "" && !retained[endpoint.ServerID] {
+					return nil, fmt.Errorf("现有同步任务引用了将被移除的服务器。请勾选同步任务，或改用合并导入。")
+				}
+			}
+		}
 	}
 	for i, input := range pending {
 		route := map[string]bool{servers[i].ID: true}
@@ -161,9 +218,12 @@ func (s *Service) importConfigurationBackup(backup ConfigurationBackup, replace 
 	}
 	// Version 1 backups may predate the OS field. Their local paths have unknown provenance.
 	crossPlatform := backup.SourceOS != runtime.GOOS
+	if !sections.Tasks {
+		backup.Tasks = nil
+	}
 	for _, task := range backup.Tasks {
 		if !importSyncEndpoint(&task.Left, result.ServerIDs, crossPlatform) || !importSyncEndpoint(&task.Right, result.ServerIDs, crossPlatform) {
-			if replace {
+			if replaceTasks {
 				return nil, fmt.Errorf("备份包含无法匹配服务器的同步任务")
 			}
 			result.Skipped++
@@ -192,16 +252,27 @@ func (s *Service) importConfigurationBackup(backup ConfigurationBackup, replace 
 		return nil, err
 	}
 	var groups []string
-	for _, group := range backup.Groups {
-		if name := strings.TrimSpace(group); name != "" {
-			groups = append(groups, name)
+	if sections.Groups {
+		for _, group := range backup.Groups {
+			if name := strings.TrimSpace(group); name != "" {
+				groups = append(groups, name)
+			}
+		}
+	} else if replaceServers {
+		// Older profiles can be the only records carrying their group names.
+		for name := range existingGroups {
+			if name != "" {
+				groups = append(groups, name)
+			}
 		}
 	}
-	deletedIDs, err := s.db.ImportConfiguration(groups, servers, syncTasksKey, string(payload), syncComparisonPrefix, replace)
+	deletedIDs, err := s.db.ImportConfigurationSections(groups, servers, syncTasksKey, string(payload), syncComparisonPrefix, store.ConfigurationImportOptions{
+		WriteTasks: sections.Tasks, ReplaceServers: replaceServers, ReplaceGroups: replace && sections.Groups, ReplaceTasks: replaceTasks,
+	})
 	if err != nil {
 		return nil, err
 	}
-	if replace {
+	if replaceServers || replaceTasks {
 		s.fileSync.preview = nil
 		for _, id := range deletedIDs {
 			if err := s.vault.Delete(id); err != nil {

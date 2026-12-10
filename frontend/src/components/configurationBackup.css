@@ -21,14 +21,14 @@
   margin: 14px 0 0;
 }
 
-.configuration-backup-summary > div {
+.configuration-backup-summary > label {
   display: flex;
-  justify-content: space-between;
+  color: var(--text);
   padding: 8px 0;
   border-bottom: 1px solid var(--border);
 }
 
-.configuration-backup-summary dd {
-  margin: 0;
+.configuration-backup-count {
+  margin-inline-start: auto;
   font-family: var(--mono);
 }

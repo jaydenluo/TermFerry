@@ -3403,6 +3403,10 @@ button.dropdown-control > span {
 
 .password-login-confirm-dialog:not([open]) { display: none; }
 
+.app-confirmation .modal-title { margin: 0; }
+.app-confirmation p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.app-confirmation .modal-footer { flex-wrap: wrap; }
+
 .codex-install-dialog { width: min(640px, calc(100vw - 32px)); }
 .codex-install-dialog .modal-head { cursor: default; }
 .codex-install-dialog .modal-head .btn:focus-visible {
@@ -4648,7 +4652,7 @@ button.dropdown-control > span {
 
 .inventory-col-check { width: 38px; }
 .inventory-col-name { width: 18%; }
-.inventory-col-host { width: 166px; }
+.inventory-col-host { width: 180px; }
 .inventory-col-status { width: 124px; }
 .inventory-col-expiry { width: 110px; }
 .inventory-col-actions { width: 196px; }
@@ -4944,29 +4948,55 @@ button.dropdown-control > span {
 }
 
 .sync-tasks, .sync-form { overflow: auto; }
-.sync-task-actions { padding: 12px; }
+.sync-task-actions { padding: 12px; border-bottom: 1px solid var(--border); }
+.sync-task-list { display: grid; gap: 6px; padding: 8px; }
 .sync-task {
   display: grid;
-  gap: 5px;
-  padding: 12px;
-  border: 0;
-  border-top: 1px solid var(--border);
+  min-width: 0;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
   color: var(--text);
-  text-align: left;
-  cursor: pointer;
+  text-align: start;
 }
-.sync-task[aria-pressed="true"], .sync-task:hover { background: var(--accent-soft); }
-.sync-task span,
-.sync-task strong {
+.sync-task:enabled { cursor: pointer; }
+.sync-task[aria-pressed="false"]:hover:enabled { background: var(--hover); }
+.sync-task[aria-pressed="true"] { background: var(--panel-2); border-color: var(--border-strong); }
+.sync-task[aria-pressed="true"] strong { color: var(--accent); }
+.sync-task-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.sync-task-heading strong,
+.sync-task-host,
+.sync-task-endpoint code {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.sync-task span {
+.sync-task-result {
+  flex: none;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--hover);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: 10px;
 }
+.sync-task-result[data-result="success"] { color: var(--accent); background: var(--accent-soft); }
+.sync-task-result[data-result="failed"] { color: var(--danger); background: var(--danger-soft); }
+.sync-task-result[data-result="running"] { color: var(--warn); background: var(--warn-soft); }
+.sync-task-route { display: grid; gap: 4px; }
+.sync-task-endpoint {
+  display: grid;
+  grid-template-columns: 12px fit-content(40%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 5px;
+  color: var(--text-2);
+  font-size: 11px;
+}
+.sync-task-endpoint code { font: inherit; font-family: var(--mono); color: var(--text-3); }
+.sync-task-marker { color: var(--accent); text-align: center; }
+.sync-task-time { padding-inline-start: 17px; color: var(--text-3); font: 10px var(--mono); }
 .sync-tasks > p { padding-inline: 12px; }
 .sync-content { display: grid; gap: 16px; padding: 18px; }
 .sync-overview { display: grid; gap: 12px; }
@@ -4995,6 +5025,9 @@ button.dropdown-control > span {
 }
 .sync-route-endpoint:last-of-type { grid-column: 3; grid-row: 1; }
 .sync-route-arrow { grid-column: 2; grid-row: 1; color: var(--accent); font-size: 22px; }
+.sync-route-toggle { display: grid; place-items: center; align-self: center; min-width: 32px; min-height: 36px; padding: 3px; border: 1px solid transparent; border-radius: 6px; background: transparent; cursor: pointer; }
+.sync-route-toggle:hover:not(:disabled) { background: var(--hover); border-color: var(--border); }
+.sync-route-toggle:disabled { opacity: .45; cursor: default; }
 .sync-empty { padding: 32px 8px; text-align: center; }
 .sync-task-dialog {
   width: min(900px, calc(100vw - 28px));
@@ -5027,6 +5060,48 @@ button.dropdown-control > span {
 .sync-endpoint legend { padding: 0 5px; color: var(--text-2); }
 .sync-path { display: flex; gap: 6px; align-items: end; }
 .sync-path .field { flex: 1; min-width: 0; }
+
+.sync-directory-dialog { width: min(480px, calc(100vw - 32px)); }
+.sync-directory-dialog .modal-title,
+.sync-directory-host { margin: 0; overflow-wrap: anywhere; }
+.sync-directory-location {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 8px;
+}
+.sync-directory-location code {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sync-directory-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: min(40vh, 300px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.sync-directory-list button {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.sync-directory-list button:enabled { cursor: pointer; }
+.sync-directory-list button:hover:enabled { background: var(--hover); }
+.sync-directory-list button:focus-visible { outline-offset: -2px; }
+.sync-directory-list .hint { margin: 8px; }
 .sync-direction {
   display: grid;
   gap: 2px;
@@ -5043,6 +5118,31 @@ button.dropdown-control > span {
 .sync-options { display: grid; gap: 8px; }
 .sync-options h2 { margin: 0; font-size: 15px; }
 .sync-options p { margin: 0; }
+.sync-choice-group {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.sync-choice-group legend { padding: 0; margin-bottom: 6px; }
+.sync-choice-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.sync-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.sync-choice input { margin: 0; accent-color: var(--accent); }
+.sync-choice:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.sync-choice:has(input:disabled) { opacity: .55; cursor: not-allowed; }
 .sync-filter-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .sync-filter-examples {
   display: grid;
@@ -5630,3 +5730,8 @@ button.dropdown-control > span {
 @media (max-width: 650px) {
   .sync-scan-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+.rsync-help-dialog { width: min(580px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--border); color: var(--text); }
+.rsync-help-dialog:not([open]) { display: none; }
+.rsync-install-error { white-space: pre-wrap; max-height: 180px; overflow: auto; overflow-wrap: anywhere; }
+.rsync-install-command { padding: 12px; background: var(--panel-2); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

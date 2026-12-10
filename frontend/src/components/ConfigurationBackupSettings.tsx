@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
-  GetConfigurationBackup, ImportConfigurationBackup, PickLocalFile, PickSavePath,
-  ReadConfigurationBackup, ReplaceConfigurationBackup, SaveConfigurationBackup,
+  GetConfigurationBackup, ImportConfigurationSections, PickLocalFile, PickSavePath,
+  ReadConfigurationBackup, SaveConfigurationBackup,
 } from '../../wailsjs/go/main/App';
 import { diagnostic, t } from '../i18n';
 import { commandText, defaultGroup } from '../workspace/commandLibrary';
@@ -32,10 +32,12 @@ interface Preview {
   groups: number;
   tasks: number;
   local: LocalConfiguration;
-  canReplace: boolean;
+  validShortcuts: boolean;
+  validFavorites: boolean;
 }
 
 const favoritesKey = 'termferry.file-tree-favorites.';
+const allSections = { servers: true, groups: true, shortcuts: true, favorites: true, tasks: true };
 
 function pathsFrom(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((path): path is string =>
@@ -69,11 +71,11 @@ function parseBackup(contents: string): Preview {
     Boolean(shortcut.command.trim()) && typeof shortcut.group === 'string');
   const favorites = Object.fromEntries(Object.entries(value.favorites).map(([id, paths]) => [id, pathsFrom(paths)]));
   const serverIds = new Set(value.servers.map((server: { id?: string } | null) => server?.id));
-  const canReplace = shortcutGroups.length === value.shortcutGroups.length &&
-    shortcuts.length === value.shortcuts.length && Object.entries(value.favorites).every(([id, paths]) =>
+  const validShortcuts = shortcutGroups.length === value.shortcutGroups.length && shortcuts.length === value.shortcuts.length;
+  const validFavorites = Object.entries(value.favorites).every(([id, paths]) =>
       serverIds.has(id) && Array.isArray(paths) && paths.length === favorites[id].length);
   return {
-    canReplace, contents, servers: value.servers.length, groups: value.groups.length, tasks: value.tasks.length,
+    validShortcuts, validFavorites, contents, servers: value.servers.length, groups: value.groups.length, tasks: value.tasks.length,
     local: { shortcutGroups, shortcuts, favorites },
   };
 }
@@ -91,15 +93,24 @@ function mergeShortcuts(current: CommandLibrary, imported: LocalConfiguration): 
   return { ...current, shortcuts: [...current.shortcuts, ...added], groups };
 }
 
-function mergeFavorites(serverIds: Record<string, string>, favorites: LocalConfiguration['favorites']) {
+function mergeFavorites(serverIds: Record<string, string>, favorites: LocalConfiguration['favorites'], replace: boolean) {
+  const updated = new Map<string, string[]>();
+  if (replace) {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(favoritesKey)) updated.set(key, []);
+    }
+  }
   for (const [oldId, paths] of Object.entries(favorites)) {
     const id = Object.prototype.hasOwnProperty.call(serverIds, oldId) ? serverIds[oldId] : undefined;
     if (!id || !paths.length) continue;
-    const existing = readFavorites([id])[id] ?? [];
-    const merged = [...new Set([...existing, ...paths])];
     const key = favoritesKey + id;
-    localStorage.setItem(key, JSON.stringify(merged));
-    window.dispatchEvent(new CustomEvent('termferry:directory-favorites', { detail: { key, paths: merged } }));
+    const existing = updated.get(key) ?? (replace ? [] : readFavorites([id])[id] ?? []);
+    updated.set(key, [...new Set([...existing, ...paths])]);
+  }
+  for (const [key, paths] of updated) {
+    if (paths.length) localStorage.setItem(key, JSON.stringify(paths));
+    else localStorage.removeItem(key);
+    window.dispatchEvent(new CustomEvent('termferry:directory-favorites', { detail: { key, paths } }));
   }
 }
 
@@ -109,6 +120,7 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Preview>();
   const [replace, setReplace] = useState(false);
+  const [sections, setSections] = useState(allSections);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
 
@@ -149,27 +161,24 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
     const path = await PickLocalFile(t("选择配置备份"));
     if (!path) return;
     setReplace(false);
+    setSections(allSections);
     setPreview(parseBackup(await ReadConfigurationBackup(path)));
   }
 
   async function importBackup(backup: Preview) {
-    if (replace && !backup.canReplace) throw new Error(t("无效的配置备份文件"));
-    const shortcuts = replace
-      ? mergeShortcuts({ ...commandLibrary, shortcuts: [], groups: [], collapsedGroups: [] }, backup.local)
-      : undefined;
-    const oldFavoriteKeys = replace ? Object.keys(localStorage).filter((key) => key.startsWith(favoritesKey)) : [];
-    const result = await (replace ? ReplaceConfigurationBackup : ImportConfigurationBackup)(backup.contents);
+    if (replace && (sections.shortcuts && !backup.validShortcuts || sections.favorites && !backup.validFavorites)) {
+      throw new Error(t("无效的配置备份文件"));
+    }
+    const { servers, groups, tasks } = sections;
+    const result = await ImportConfigurationSections(backup.contents, { servers, groups, tasks }, replace);
     setPreview(undefined);
-    onCommandLibraryChange((current) => shortcuts
-      ? { ...current, shortcuts: shortcuts.shortcuts, groups: shortcuts.groups, collapsedGroups: [] }
-      : mergeShortcuts(current, backup.local));
+    if (sections.shortcuts) {
+      onCommandLibraryChange((current) => mergeShortcuts(
+        replace ? { ...current, shortcuts: [], groups: [], collapsedGroups: [] } : current, backup.local));
+    }
     const warnings: string[] = [];
     try {
-      mergeFavorites(result.serverIds, backup.local.favorites);
-      for (const key of oldFavoriteKeys) {
-        localStorage.removeItem(key);
-        window.dispatchEvent(new CustomEvent('termferry:directory-favorites', { detail: { key, paths: [] } }));
-      }
+      if (sections.favorites) mergeFavorites(result.serverIds, backup.local.favorites, replace);
     } catch (err) {
       warnings.push(t("配置已导入，但保存收藏目录失败。") + ' ' + diagnostic(err));
     }
@@ -177,9 +186,12 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
       warnings.push(t("配置已替换，但有 {0} 台旧服务器的密码未能从系统钥匙串移除。", result.credentialCleanupFailures));
     }
     setError(warnings.join(' '));
-    const summary = replace
-      ? t("已替换本机配置，导入 {0} 台服务器和 {1} 个同步任务。", result.servers, result.tasks)
-      : t("已新增 {0} 台服务器、{1} 个同步任务，跳过 {2} 条服务器或任务记录。", result.servers, result.tasks, result.skipped);
+    const summary = [
+      t("所选配置已导入。"),
+      sections.servers && t("导入 {0} 台服务器。", result.servers),
+      sections.tasks && t("导入 {0} 个同步任务。", result.tasks),
+      result.skipped > 0 && t("跳过 {0} 条服务器或同步任务记录。", result.skipped),
+    ].filter(Boolean).join(' ');
     setStatus(result.tasksNeedingLocalPath
       ? summary + ' ' + t("请在同步任务中为 {0} 个任务重新指定本机目录。", result.tasksNeedingLocalPath)
       : summary);
@@ -213,19 +225,29 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
               {t("替换本机配置")}
             </label>
             <p className={replace ? 'settings-save-error' : undefined}>{replace
-              ? t("将用备份替换本机的服务器、分组、快捷命令、收藏目录和同步任务。旧服务器的密码和密钥绑定将移除，已管理的私钥仍可重新绑定。")
+              ? t("将用备份替换勾选类别的本机配置。") + (sections.servers ? ' ' +
+                t("旧服务器的密码和密钥绑定将移除，已管理的私钥仍可重新绑定。") : '')
               : t("导入将合并配置，保留已有条目。")}</p>
-            <dl className="configuration-backup-summary">
-              {[
-                [t("服务器"), preview.servers], [t("服务器分组"), preview.groups],
-                [t("快捷命令"), preview.local.shortcuts.length], [t("收藏目录"), Object.values(preview.local.favorites).flat().length],
-                [t("同步任务"), preview.tasks],
-              ].map(([label, count]) => <div key={label}><dt>{label}</dt><dd>{count}</dd></div>)}
-            </dl>
+            <div className="configuration-backup-summary">
+              {([
+                ['servers', t("服务器"), preview.servers], ['groups', t("服务器分组"), preview.groups],
+                ['shortcuts', t("快捷命令"), preview.local.shortcuts.length], ['favorites', t("收藏目录"), Object.values(preview.local.favorites).flat().length],
+                ['tasks', t("同步任务"), preview.tasks],
+              ] as const).map(([key, label, count]) => (
+                <label key={key} className="checkbox-inline">
+                  <input type="checkbox" checked={sections[key]} disabled={busy} onChange={(event) => {
+                    setSections({ ...sections, [key]: event.target.checked });
+                    setError('');
+                  }} />
+                  {label}
+                  <span className="configuration-backup-count">{count}</span>
+                </label>
+              ))}
+            </div>
             {error && <p className="settings-save-error" role="alert">{error}</p>}
             <footer className="modal-footer">
               <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setPreview(undefined)}>{t("取消")}</button>
-              <button type="button" className={replace ? "btn btn-danger" : "btn btn-primary"} disabled={busy} onClick={() => void run(() => importBackup(preview))}>{replace ? t("确认替换并导入") : t("确认导入")}</button>
+              <button type="button" className={replace ? "btn btn-danger" : "btn btn-primary"} disabled={busy || !Object.values(sections).some(Boolean)} onClick={() => void run(() => importBackup(preview))}>{replace ? t("确认替换并导入") : t("确认导入")}</button>
             </footer>
           </div>
         </dialog>

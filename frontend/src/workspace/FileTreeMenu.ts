@@ -3,6 +3,10 @@ import type { ContextMenuItem } from '../components/ContextMenu';
 
 const actions = [
   [
+    { id: 'cd', label: '在当前终端进入此目录' },
+    { id: 'newTerminal', label: '在此目录新建终端' },
+  ],
+  [
     { id: 'enterDirectory', label: '进入此目录' },
     { id: 'refresh', label: '刷新' },
     { id: 'createFile', label: '新建文件…' },
@@ -20,10 +24,6 @@ const actions = [
     { id: 'uploadFile', label: '上传文件…' },
     { id: 'uploadFolder', label: '上传文件夹…' },
     { id: 'download', label: '下载到本机…' },
-  ],
-  [
-    { id: 'cd', label: '在当前终端进入此目录' },
-    { id: 'newTerminal', label: '在此目录新建终端' },
   ],
   [{ id: 'delete', label: '删除…' }],
 ] as const;

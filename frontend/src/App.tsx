@@ -23,6 +23,7 @@ import WindowsTitleBarControls from './components/WindowsTitleBarControls';
 import appMark from './assets/images/app-mark.png';
 import { useDraggableDialogs } from './components/useDraggableDialogs';
 import { ContextMenuProvider } from './components/ContextMenu';
+import { ConfirmationProvider } from './components/ConfirmationDialog';
 import BatchDialog from './components/BatchDialog';
 import type { BatchAction } from './components/BatchDialog';
 import KeyManager from './components/KeyManager';
@@ -723,9 +724,11 @@ export default function App() {
   useDraggableDialogs();
   return (
     <ToastProvider>
-      <ContextMenuProvider>
-        <Inner />
-      </ContextMenuProvider>
+      <ConfirmationProvider>
+        <ContextMenuProvider>
+          <Inner />
+        </ContextMenuProvider>
+      </ConfirmationProvider>
     </ToastProvider>
   );
 }

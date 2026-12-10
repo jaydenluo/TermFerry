@@ -21,7 +21,7 @@ import (
 )
 
 // loopbackRsyncHost 运行本机 rsync，通过独立的 SSH 监听器模拟主机。
-func loopbackRsyncHost(t *testing.T, bin, directory string) RsyncEndpoint {
+func loopbackRsyncHost(t *testing.T, bin, directory string, passwordOnly ...bool) RsyncEndpoint {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -32,6 +32,17 @@ func loopbackRsyncHost(t *testing.T, bin, directory string) RsyncEndpoint {
 		t.Fatal(err)
 	}
 	config := &ssh.ServerConfig{NoClientAuth: true}
+	var authentication []ssh.AuthMethod
+	if len(passwordOnly) > 0 && passwordOnly[0] {
+		config.NoClientAuth = false
+		config.PasswordCallback = func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			if string(password) != "app-only-password" {
+				return nil, fmt.Errorf("invalid password")
+			}
+			return nil, nil
+		}
+		authentication = []ssh.AuthMethod{ssh.Password("app-only-password")}
+	}
 	config.AddHostKey(signer)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -49,7 +60,7 @@ func loopbackRsyncHost(t *testing.T, bin, directory string) RsyncEndpoint {
 	}()
 	address := listener.Addr().(*net.TCPAddr)
 	client, err := ssh.Dial("tcp4", address.String(), &ssh.ClientConfig{
-		User: "termferry", HostKeyCallback: ssh.FixedHostKey(signer.PublicKey()), Timeout: 3 * time.Second,
+		User: "termferry", Auth: authentication, HostKeyCallback: ssh.FixedHostKey(signer.PublicKey()), Timeout: 3 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -154,6 +165,16 @@ func TestRsyncStagedTransfers(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(sourceDir, file), changed, 0600); err != nil {
 				t.Fatal(err)
 			}
+			// Local rsync must use the authenticated connection even when the
+			// original host is unreachable to a separate OpenSSH process.
+			if !tc.direct {
+				if tc.source.Conn != nil {
+					tc.source.Host = "authenticated-only.invalid"
+				}
+				if tc.target.Conn != nil {
+					tc.target.Host = "authenticated-only.invalid"
+				}
+			}
 			transfer, cleanup, err := NewRsyncTransfer(ctx, tc.source, tc.target, tc.direct)
 			defer cleanup()
 			if err != nil {
@@ -193,4 +214,35 @@ func TestRsyncStagedTransfers(t *testing.T) {
 		}
 	}
 	t.Fatalf("delta transfer did not reuse most data: %s", output)
+}
+
+func TestRsyncUsesApplicationPasswordSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture requires POSIX shell")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	bin, err := findRsync(ctx)
+	if err != nil {
+		t.Skip(err)
+	}
+	source, target := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "password-only.txt"), []byte("authenticated session"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	remote := loopbackRsyncHost(t, bin, target, true)
+	// This host has no anonymous/key authentication. The password exists only in
+	// the app's established ssh.Client and cannot be used by a separate OpenSSH.
+	transfer, cleanup, err := NewRsyncTransfer(ctx, RsyncEndpoint{Root: source}, remote, false)
+	defer cleanup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := transfer(ctx, "password-only.txt", "password-only.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(target, "password-only.txt"))
+	if err != nil || string(got) != "authenticated session" {
+		t.Fatalf("content = %q, %v", got, err)
+	}
 }

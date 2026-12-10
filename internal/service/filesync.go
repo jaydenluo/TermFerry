@@ -37,6 +37,12 @@ type fileSyncState struct {
 	preview  *syncPreview
 	progress filesync.Progress
 	cancel   context.CancelFunc
+	retry    *syncRetry
+}
+
+type syncRetry struct {
+	task      filesync.Task
+	remaining map[string]string
 }
 
 type syncTree struct {
@@ -150,6 +156,15 @@ func (s *Service) LastFileSyncComparison(id string) (filesync.Comparison, error)
 	}
 	err := json.Unmarshal([]byte(value), &comparison)
 	return comparison, err
+}
+
+// OpenFileSyncBrowser uses the same saved server account as the sync task.
+func (s *Service) OpenFileSyncBrowser(serverID string, prompt AuthPrompt) (*WorkspaceInfo, error) {
+	server, err := s.servers.Get(serverID)
+	if err != nil {
+		return nil, err
+	}
+	return s.openWorkspaceConnection("workspace-"+uuid.NewString(), server, "", prompt)
 }
 
 func (s *Service) openSyncTree(ctx context.Context, endpoint filesync.Endpoint, prompt AuthPrompt) (*syncTree, error) {
@@ -312,7 +327,7 @@ func (s *Service) StartFileSync(id string, selected []string, prompt AuthPrompt)
 		chosen[name] = true
 	}
 	changes := []filesync.Change{}
-	progress := filesync.Progress{ID: id, State: "running", Errors: []string{}}
+	progress := filesync.Progress{ID: id, TaskID: plan.task.ID, State: "running", Errors: []string{}}
 	for _, change := range plan.Changes {
 		if !chosen[change.Path] {
 			continue
@@ -325,6 +340,10 @@ func (s *Service) StartFileSync(id string, selected []string, prompt AuthPrompt)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	state.cancel = cancel
+	state.retry = &syncRetry{task: plan.task, remaining: map[string]string{}}
+	for _, change := range changes {
+		state.retry.remaining[change.Path] = change.Action
+	}
 	state.preview = nil
 	progress.Total = len(changes)
 	state.progress = progress
@@ -371,6 +390,7 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 			defer state.mu.Unlock()
 			if err == nil {
 				state.progress.Completed++
+				delete(state.retry.remaining, change.Path)
 			} else if ctx.Err() == nil {
 				state.progress.Errors = append(state.progress.Errors, fmt.Sprintf("%s: %v", change.Path, err))
 			}
@@ -429,6 +449,10 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 		state.progress.State = "failed"
 	}
 	state.progress.Current = ""
+	state.progress.Retryable = state.progress.State != "success" && len(state.retry.remaining) > 0
+	if !state.progress.Retryable {
+		state.retry = nil
+	}
 	if plan.task.ID != "" {
 		task := plan.task
 		task.LastRun = time.Now().Format(time.RFC3339)
@@ -458,4 +482,70 @@ func (s *Service) CancelFileSync() {
 	if state.cancel != nil {
 		state.cancel()
 	}
+}
+
+// RetryFileSync rebuilds a fresh comparison and retries only unfinished selected paths.
+func (s *Service) RetryFileSync(id string, prompt AuthPrompt, scan func(filesync.ScanProgress)) (filesync.Progress, error) {
+	state := &s.fileSync
+	state.mu.Lock()
+	if state.cancel != nil || state.progress.ID != id || !state.progress.Retryable || state.retry == nil {
+		state.mu.Unlock()
+		return filesync.Progress{}, errors.New("没有可重试的同步任务")
+	}
+	task := state.retry.task
+	remaining := make(map[string]string, len(state.retry.remaining))
+	for name, action := range state.retry.remaining {
+		remaining[name] = action
+	}
+	state.mu.Unlock()
+	if task.ID != "" {
+		tasks, err := s.ListFileSyncTasks()
+		if err != nil {
+			return filesync.Progress{}, err
+		}
+		index := slices.IndexFunc(tasks, func(saved filesync.Task) bool { return saved.ID == task.ID })
+		if index < 0 {
+			return filesync.Progress{}, errors.New("同步任务已删除")
+		}
+		saved := tasks[index]
+		if saved.Left != task.Left || saved.Right != task.Right || saved.Direction != task.Direction || saved.Policy != task.Policy || saved.Transport != task.Transport || saved.Include != task.Include || saved.Exclude != task.Exclude || saved.SyncEmptyDirectories != task.SyncEmptyDirectories {
+			return filesync.Progress{}, errors.New("同步任务已修改，请重新比较目录")
+		}
+	}
+	plan, err := s.PreviewFileSync(task, prompt, scan)
+	if err != nil {
+		return filesync.Progress{}, err
+	}
+	paths := []string{}
+	for _, change := range plan.Changes {
+		original, selected := remaining[change.Path]
+		if !selected {
+			continue
+		}
+		if change.Action == original || ((original == "copy" || original == "replace") && (change.Action == "copy" || change.Action == "replace")) {
+			paths = append(paths, change.Path)
+		}
+	}
+	if len(paths) > 0 {
+		return s.StartFileSync(plan.ID, paths, prompt)
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.cancel != nil {
+		return filesync.Progress{}, errors.New("已有文件同步正在运行")
+	}
+	if state.preview == nil || state.preview.ID != plan.ID {
+		return filesync.Progress{}, errors.New("同步预览已失效，请重新比较")
+	}
+	state.progress = filesync.Progress{ID: plan.ID, TaskID: task.ID, State: "success", Errors: []string{}}
+	state.retry = nil
+	state.preview = nil
+	if task.ID != "" {
+		task.LastRun = time.Now().Format(time.RFC3339)
+		task.LastResult = "success"
+		if _, err := s.saveFileSyncTask(task, true); err != nil {
+			return filesync.Progress{}, err
+		}
+	}
+	return state.progress, nil
 }

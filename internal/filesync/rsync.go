@@ -79,21 +79,40 @@ func NewRsyncTransfer(ctx context.Context, source, target RsyncEndpoint, direct 
 	}
 	var rsh string
 	if remote.Conn != nil {
-		known, err := knownHostLine(remote)
+		if err := runRemote(ctx, remote.Conn, "rsync --version"); err != nil {
+			return nil, cleanup, fmt.Errorf("远程主机需要可执行的 rsync: %w", err)
+		}
+		relay, identity, closeRelay, err := rsyncRelay(ctx, remote)
 		if err != nil {
 			return nil, cleanup, err
+		}
+		remote = relay
+		if source.Conn != nil {
+			source = relay
+		} else {
+			target = relay
+		}
+		cleanup = closeRelay
+		known, err := knownHostLine(remote)
+		if err != nil {
+			cleanup()
+			return nil, func() {}, err
 		}
 		pin, err := os.CreateTemp("", "termferry-known-hosts-*")
 		if err != nil {
-			return nil, cleanup, err
+			cleanup()
+			return nil, func() {}, err
 		}
-		cleanup = func() { _ = os.Remove(pin.Name()) }
+		cleanup = func() { _ = os.Remove(pin.Name()); closeRelay() }
 		_, writeErr := fmt.Fprintln(pin, known)
 		if err := errors.Join(writeErr, pin.Close()); err != nil {
 			cleanup()
 			return nil, func() {}, err
 		}
 		rsh, err = remoteShell(filepath.ToSlash(pin.Name()), remote)
+		if err == nil {
+			rsh = strings.Replace(rsh, "-oIdentitiesOnly=no", "-oIdentitiesOnly=yes", 1) + " -i " + shellQuote(filepath.ToSlash(identity))
+		}
 		if err != nil {
 			cleanup()
 			return nil, func() {}, err
@@ -140,6 +159,9 @@ func findRsync(ctx context.Context) (string, error) {
 	}
 	return "", errors.New("本机需要可执行的 rsync 3.x，macOS 可使用 Homebrew 安装 rsync")
 }
+
+// FindRsync checks the same executable and version used by transfers.
+func FindRsync(ctx context.Context) (string, error) { return findRsync(ctx) }
 
 func joinRsyncPath(endpoint RsyncEndpoint, name string) string {
 	if endpoint.Conn != nil {

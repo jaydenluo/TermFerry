@@ -1,12 +1,20 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"time"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"termferry/internal/filesync"
+	"termferry/internal/service"
 )
+
+// OpenFileSyncBrowser opens an SFTP connection for selecting a remote folder.
+func (a *App) OpenFileSyncBrowser(serverID, flow string) (*service.WorkspaceInfo, error) {
+	return a.svc.OpenFileSyncBrowser(serverID, a.authPrompt(flow, 60*time.Second))
+}
 
 // ListFileSyncTasks 读取已保存的同步任务。
 func (a *App) ListFileSyncTasks() ([]filesync.Task, error) { return a.svc.ListFileSyncTasks() }
@@ -43,3 +51,35 @@ func (a *App) FileSyncProgress() filesync.Progress { return a.svc.FileSyncProgre
 
 // CancelFileSync 取消正在执行的同步。
 func (a *App) CancelFileSync() { a.svc.CancelFileSync() }
+
+func (a *App) CheckFileSyncRsync(task filesync.Task, flow string) ([]service.RsyncDependency, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	return a.svc.CheckFileSyncRsync(ctx, task, a.authPrompt(flow, 60*time.Second))
+}
+
+func (a *App) InstallFileSyncRsync(serverID, flow string) (service.RsyncDependency, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	if _, loaded := a.rsyncInstalls.LoadOrStore(flow, context.CancelFunc(cancel)); loaded {
+		return service.RsyncDependency{}, fmt.Errorf("正在安装 rsync，请稍后重试")
+	}
+	defer a.rsyncInstalls.Delete(flow)
+	return a.svc.InstallFileSyncRsync(ctx, serverID, a.authPrompt(flow, 60*time.Second))
+}
+
+func (a *App) CancelRsyncInstallation(flow string) bool {
+	if cancel, ok := a.rsyncInstalls.Load(flow); ok {
+		cancel.(context.CancelFunc)()
+		return true
+	}
+	return false
+}
+
+func (a *App) RetryFileSync(id, flow string) (filesync.Progress, error) {
+	return a.svc.RetryFileSync(id, a.authPrompt(flow, 60*time.Second), func(progress filesync.ScanProgress) {
+		if a.ctx != nil && flow != "" {
+			wailsruntime.EventsEmit(a.ctx, "filesync:scan:"+flow, progress)
+		}
+	})
+}

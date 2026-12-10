@@ -4,10 +4,14 @@ import { createPortal } from 'react-dom';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { ConnectionChallenge, useConnectionChallenge } from './ConnectionChallenge';
 import * as api from '../../wailsjs/go/main/App';
-import type { filesync } from '../../wailsjs/go/models';
+import { filesync } from '../../wailsjs/go/models';
+import type { service } from '../../wailsjs/go/models';
 import FileSyncTaskDialog, { newTask } from './FileSyncTaskDialog';
 import type { SyncTask } from './FileSyncTaskDialog';
 import type { ServerWithKeys } from '../types';
+import { useConfirmation } from './ConfirmationDialog';
+import RsyncInstallHelp from './RsyncInstallHelp';
+import RsyncInstallingDialog from './RsyncInstallingDialog';
 
 const transportLabels: Record<string, string> = { sftp: 'SFTP 加速', rsync: 'rsync 差量传输', direct: '服务器直传' };
 const resultLabels: Record<string, string> = { running: '运行中', success: '成功', failed: '部分或全部失败', cancelled: '已取消' };
@@ -33,6 +37,7 @@ function sizeLabel(bytes: number) {
 }
 
 export default function FileSyncPanel({ servers, active }: { servers: ServerWithKeys[]; active: boolean }) {
+  const requestConfirmation = useConfirmation();
   const [tasks, setTasks] = useState<filesync.Task[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [editor, setEditor] = useState<SyncTask>();
@@ -44,6 +49,9 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [rsyncHelp, setRsyncHelp] = useState<service.RsyncDependency>();
+  const [installation, setInstallation] = useState<{ dependency: service.RsyncDependency; flow: string; cancelling: boolean }>();
+  const installationCancelled = useRef(false);
   const [showDeletions, setShowDeletions] = useState(false);
   const [cancelRequested, setCancelRequested] = useState(false);
   const auth = useConnectionChallenge();
@@ -83,6 +91,7 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
         if (!mounted || !result.id) return;
         if (authRun.current && authRun.current.id !== result.id) return;
         setProgress(result);
+        if (result.taskId) runTask.current = result.taskId;
         if (result.state !== 'running' && lastRun.current !== result.id) {
           lastRun.current = result.id;
           if (authRun.current?.id === result.id) {
@@ -141,9 +150,73 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
     }
   }
 
+  function endpointName(endpoint: SyncTask['left']) {
+    return endpoint.serverId ? servers.find((server) => server.id === endpoint.serverId)?.alias ?? t("主机已移除") : t("本机");
+  }
+
+  useEffect(() => {
+    if (!installation?.cancelling) return;
+    const cancel = () => { void api.CancelRsyncInstallation(installation.flow).then((accepted) => {
+      if (accepted) auth.stop(installation.flow);
+    }).catch(() => {}); };
+    cancel();
+    const timer = window.setInterval(cancel, 250);
+    return () => window.clearInterval(timer);
+  }, [installation?.flow, installation?.cancelling]);
+
+  async function ensureRsync(syncTask: SyncTask, flow: string): Promise<boolean> {
+    if (!['rsync', 'direct'].includes(syncTask.transport)) return true;
+    setPending(t('正在检查 rsync…'));
+    const missing = await api.CheckFileSyncRsync(new filesync.Task(syncTask), flow);
+    for (const dependency of missing ?? []) {
+      if (!dependency.canInstall) { setRsyncHelp(dependency); return false; }
+      if (!await requestConfirmation({
+        title: t('安装 rsync'),
+        message: t('「{0}」（{1}）缺少 rsync 3.x。是否安装？将执行：{2}',
+          dependency.serverId ? dependency.label : t('本机'), dependency.system, dependency.command),
+        actionLabel: t('安装并继续'),
+      })) return false;
+      setPending(t('正在安装 rsync…'));
+      installationCancelled.current = false;
+      setInstallation({ dependency, flow, cancelling: false });
+      let installed: service.RsyncDependency;
+      try {
+        installed = await api.InstallFileSyncRsync(dependency.serverId, flow);
+      } catch (failure) {
+        installed = { ...dependency, error: diagnostic(failure) };
+      } finally {
+        setInstallation(undefined);
+      }
+      if (installationCancelled.current) { setNotice(t('已取消安装 rsync')); return false; }
+      if (!installed.ready) { setRsyncHelp(installed); return false; }
+    }
+    return true;
+  }
+
+  async function retryTransfer() {
+    if (!progress?.retryable || !task) return;
+    await perform(t('正在重新比较并重试…'), async () => {
+      const flow = auth.begin();
+      // Ignore the previous finished result while checking dependencies for this retry.
+      authRun.current = { id: 'retry-' + flow, flow };
+      let started = false;
+      try {
+        if (!await ensureRsync(task, flow)) return;
+        setPending(t('正在重新比较并重试…'));
+        const next = await api.RetryFileSync(progress.id, flow);
+        authRun.current = { id: next.id, flow };
+        runTask.current = task.id;
+        setProgress(next);
+        setPreview(undefined);
+        started = next.state === 'running';
+      } finally {
+        if (!started) { auth.stop(flow); authRun.current = undefined; }
+      }
+    });
+  }
+
   function endpointLabel(endpoint: SyncTask['left']) {
-    const name = endpoint.serverId ? servers.find((server) => server.id === endpoint.serverId)?.alias ?? t("主机已移除") : t("本机");
-    return name + ' · ' + endpoint.path;
+    return endpointName(endpoint) + ' · ' + endpoint.path;
   }
 
 
@@ -156,14 +229,39 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
             <button className="btn btn-ghost" disabled={disabled} onClick={() => setEditor(newTask())}>{t("新建任务")}</button>
           </div>
           {tasks.length === 0 && <p className="sync-quiet">{t("保存任务后可在这里再次打开。")}</p>}
-          {tasks.map((item) => (
-            <button className="sync-task" key={item.id} aria-pressed={task?.id === item.id} disabled={disabled} onClick={() => selectTask(item.id)}>
-              <strong title={item.name}>{item.name}</strong>
-              <span title={endpointLabel(item.left)}>{endpointLabel(item.left)}</span>
-              <span title={endpointLabel(item.right)}>{item.direction === 'right' ? '→ ' : '← '}{endpointLabel(item.right)}</span>
-              {item.lastRun && <span>{t(resultLabels[item.lastResult] ?? '—')} · {new Date(item.lastRun).toLocaleString(currentLanguage())}</span>}
-            </button>
-          ))}
+          <div className="sync-task-list">
+            {tasks.map((item) => {
+              const [source, target] = item.direction === 'left' ? [item.right, item.left] : [item.left, item.right];
+              const lastRun = item.lastRun ? new Date(item.lastRun) : undefined;
+              const lastRunLabel = lastRun && Number.isFinite(lastRun.getTime())
+                ? lastRun.toLocaleString(currentLanguage())
+                : '';
+              return (
+                <button type="button" className="sync-task" key={item.id} aria-pressed={task?.id === item.id}
+                  disabled={disabled} onClick={() => selectTask(item.id)}>
+                  <span className="sync-task-heading">
+                    <strong title={item.name}>{item.name}</strong>
+                    {lastRunLabel && resultLabels[item.lastResult] && (
+                      <span className="sync-task-result" data-result={item.lastResult}>{t(resultLabels[item.lastResult])}</span>
+                    )}
+                  </span>
+                  <span className="sync-task-route">
+                    {([source, target] as const).map((endpoint, index) => {
+                      const role = index === 0 ? t("源目录") : t("目标目录");
+                      return (
+                        <span key={index} className="sync-task-endpoint" title={role + ' · ' + endpointLabel(endpoint)}>
+                          <span className="sync-task-marker" aria-label={role}>{index === 0 ? '○' : '↳'}</span>
+                          <span className="sync-task-host">{endpointName(endpoint)}</span>
+                          <code>{endpoint.path}</code>
+                        </span>
+                      );
+                    })}
+                  </span>
+                  {lastRunLabel && <time className="sync-task-time" dateTime={item.lastRun}>{lastRunLabel}</time>}
+                </button>
+              );
+            })}
+          </div>
         </aside>
         <div className="panel sync-form">
           <div className="sync-content">
@@ -172,8 +270,10 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                 <div className="sync-overview-heading">
                   <h2 id="sync-selected-title">{task.name}</h2>
                   <div className="btn-row sync-controls">
-                    <button className="btn btn-danger-ghost" disabled={disabled} onClick={() => {
-                      if (window.confirm(t("删除这个同步任务？"))) void perform(t("删除任务"), async () => {
+                    <button className="btn btn-danger-ghost" disabled={disabled} onClick={async () => {
+                      if (await requestConfirmation({
+                        title: t("删除任务"), message: t("删除这个同步任务？"), actionLabel: t("删除"), danger: true,
+                      })) void perform(t("删除任务"), async () => {
                         await api.DeleteFileSyncTask(task.id);
                         listRevision.current++;
                         setTasks((current) => current.filter(({ id }) => id !== task.id));
@@ -213,9 +313,21 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                       <span className="mono">{endpointLabel(endpoint)}</span>
                     </div>
                   ))}
-                  <span className="sync-route-arrow" aria-label={task.direction === 'right' ? t("向右同步") : t("向左同步")} role="img">
+                  <button type="button" className="sync-route-arrow sync-route-toggle" disabled={disabled}
+                    aria-label={task.direction === 'right' ? t("向右同步，点击改为向左") : t("向左同步，点击改为向右")}
+                    title={task.direction === 'right' ? t("向右同步，点击改为向左") : t("向左同步，点击改为向右")}
+                    onClick={() => void perform(t("正在保存…"), async () => {
+                      const saved = await api.SaveFileSyncTask(new filesync.Task({ ...task, direction: task.direction === 'right' ? 'left' : 'right' }));
+                      listRevision.current++;
+                      setTasks((current) => current.map((item) => item.id === saved.id ? saved : item));
+                      setPreview(undefined);
+                      setSelected(new Set());
+                      setScan(undefined);
+                      setShowDeletions(false);
+                      setNotice(t("同步方向已切换，请重新比较目录。"));
+                    })}>
                     {task.direction === 'right' ? '→' : '←'}
-                  </span>
+                  </button>
                 </div>
                 <div className="sync-quiet">
                   {task.policy === 'mirror' ? t("文件镜像") : t("增量更新")} · {t(transportLabels[task.transport] ?? transportLabels.sftp ?? '—')}
@@ -308,12 +420,23 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                         </label>
                       ))}
                     </div>
-                    <button className="btn btn-primary" disabled={disabled || !selected.size} onClick={() => {
-                      if (counts.delete && !window.confirm(t("将从目标目录删除 ") + counts.delete + t(" 个选中的文件。继续同步？"))) return;
+                    <button className="btn btn-primary" disabled={disabled || !selected.size} onClick={async () => {
+                      if (counts.delete && !await requestConfirmation({
+                        title: t("文件同步"),
+                        message: t("将从目标目录删除 ") + counts.delete + t(" 个选中的文件。继续同步？"),
+                        actionLabel: t("同步所选（{0}）", selected.size), danger: true,
+                      })) return;
                       void perform(t("正在启动同步…"), async () => {
                         const flow = auth.begin();
                         authRun.current = { id: preview.id, flow };
                         try {
+                          if (task && chosen.some((change) => change.action === 'copy' || change.action === 'replace')
+                            && !await ensureRsync(task, flow)) {
+                            auth.stop(flow);
+                            authRun.current = undefined;
+                            return;
+                          }
+                          setPending(t('正在启动同步…'));
                           const started = await api.StartFileSync(preview.id, [...selected], flow);
                           runTask.current = task?.id;
                           setProgress(started);
@@ -358,6 +481,8 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                 <h2>{running ? t("正在同步") : t("最近执行结果")}</h2>
                 <div role="status" className="sync-preview-tools">
                   <span>{t(resultLabels[progress.state] ?? '—')} · {progress.completed}/{progress.total} · {sizeLabel(progress.bytes)} / {sizeLabel(progress.totalBytes)}</span>
+                  {!running && progress.retryable && <button type="button" className="btn btn-primary" disabled={disabled}
+                    onClick={() => void retryTransfer()}>{t('重试未完成项')}</button>}
                   {running && <button className="btn btn-ghost" disabled={cancelRequested} onClick={() => {
                     setCancelRequested(true);
                     if (authRun.current) auth.stop(authRun.current.flow);
@@ -366,12 +491,20 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                 </div>
                 {progress.current && <div className="sync-quiet mono">{progress.current}</div>}
                 {running && <progress max={progress.totalBytes || progress.total} value={progress.totalBytes ? progress.bytes : progress.completed} />}
+                {progress.errors?.some((failure) => failure.includes('Permission denied (')) && (
+                  <p className="alert alert-error">{t('SSH 登录认证失败，请检查登录账号和凭据。此错误发生在远程 rsync 启动之前。')}</p>
+                )}
                 {!!progress.errors?.length && <ul className="sync-errors">{progress.errors.map((failure, index) => <li key={index}>{diagnostic(failure)}</li>)}</ul>}
               </section>
             )}
           </div>
         </div>
       </div>
+      {installation && <RsyncInstallingDialog dependency={installation.dependency} cancelling={installation.cancelling} onCancel={() => {
+        installationCancelled.current = true;
+        setInstallation((current) => current ? { ...current, cancelling: true } : current);
+      }} />}
+      {rsyncHelp && <RsyncInstallHelp dependency={rsyncHelp} onClose={() => setRsyncHelp(undefined)} />}
       {editor && (
         <FileSyncTaskDialog task={editor} servers={servers} onClose={() => setEditor(undefined)} onSaved={(saved) => {
           listRevision.current++;
@@ -390,7 +523,7 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
             <div className="modal-body"><ConnectionChallenge key={auth.challenge.id} challenge={auth.challenge} answer={auth.answer} /></div>
           </div>
         </div>,
-        document.body,
+        document.querySelector('.rsync-help-dialog[open]') ?? document.body,
       )}
     </section>
   );

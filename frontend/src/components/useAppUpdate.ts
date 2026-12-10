@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckForUpdate, InstallUpdate, OpenUpdateDownloads } from '../../wailsjs/go/main/App';
 import { diagnostic, t } from '../i18n';
+import { useConfirmation } from './ConfirmationDialog';
 
 const preferenceKey = 'termferry.auto-check-updates';
 const checkInterval = 12 * 60 * 60 * 1000;
@@ -14,6 +15,7 @@ function readPreference() {
 }
 
 export function useAppUpdate(platform: string | undefined, notify: (message: string) => void) {
+  const requestConfirmation = useConfirmation();
   const supported = platform?.startsWith('darwin/') === true || platform === 'windows/amd64';
   const [automatic, setAutomatic] = useState(readPreference);
   const [version, setVersion] = useState('');
@@ -68,8 +70,16 @@ export function useAppUpdate(platform: string | undefined, notify: (message: str
 
   async function install() {
     if (!version || busy.current) return;
-    if (!window.confirm(t('安装 TermFerry {0} 并重启？SSH 会话将断开，请先保存远程编辑内容。', version))) return;
     busy.current = true;
+    const accepted = await requestConfirmation({
+      title: t('软件更新'),
+      message: t('安装 TermFerry {0} 并重启？SSH 会话将断开，请先保存远程编辑内容。', version),
+      actionLabel: t('安装 {0} 并重启', version),
+    });
+    if (!accepted) {
+      busy.current = false;
+      return;
+    }
     setError('');
     setStatus('installing');
     try {

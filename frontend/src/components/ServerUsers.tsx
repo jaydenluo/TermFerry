@@ -9,6 +9,7 @@ import PrivateKeyCopyButton from './PrivateKeyCopyButton';
 import ProvisionForm from './ProvisionForm';
 import RevealButton from './RevealButton';
 import { useToast } from './Toast';
+import { useConfirmation } from './ConfirmationDialog';
 
 const roles: Record<string, string> = { standard: '普通用户', admin: '管理员组', existing: '沿用远端权限' };
 const forwardingRestrictions = ['no-port-forwarding', 'no-agent-forwarding', 'no-X11-forwarding'];
@@ -34,6 +35,7 @@ export default function ServerUsers({ server, keys, onRefresh }: {
   const passwordLoginDialog = useRef<HTMLDialogElement>(null);
   const { challenge: readChallenge, answer: answerRead, begin: beginRead, stop: stopRead } = useConnectionChallenge();
   const toast = useToast();
+  const requestConfirmation = useConfirmation();
   const refresh = async () => setUsers((await AppAPI.ListServerUsers(server.id)) ?? []);
 
   useEffect(() => {
@@ -319,8 +321,11 @@ export default function ServerUsers({ server, keys, onRefresh }: {
                     <RevealButton path={privateKeyPath} label={t("定位密钥")} />
                     <button type="button" className="btn btn-danger-ghost btn-sm" title={removalHint}
                       disabled={pending || isDefault || username === server.user}
-                      onClick={() => {
-                        if (window.confirm(t("移除 {0} 的密钥「{1}」的服务器登录授权？", username, key?.name ?? binding.keyId))) {
+                      onClick={async () => {
+                        if (await requestConfirmation({
+                          title: t("移除"), message: t("移除 {0} 的密钥「{1}」的服务器登录授权？", username, key?.name ?? binding.keyId),
+                          actionLabel: t("移除"), danger: true,
+                        })) {
                           void run('revoke', username, binding.keyId);
                         }
                       }}>{t("移除")}</button>

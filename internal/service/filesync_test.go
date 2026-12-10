@@ -103,3 +103,71 @@ func TestSavedFileSyncRunsInSelectedDirection(t *testing.T) {
 		t.Fatalf("comparison after task deletion = %+v, %v", deleted, err)
 	}
 }
+
+func TestRetryFileSyncRefreshesOnlyUnfinishedSelections(t *testing.T) {
+	svc, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	source, target := t.TempDir(), t.TempDir()
+	write := func(name, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(source, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("done.txt", "done")
+	write("retry.txt", "before")
+	task, err := svc.SaveFileSyncTask(filesync.Task{Left: filesync.Endpoint{Path: source}, Right: filesync.Endpoint{Path: target}, Direction: "right", Policy: "update", Transport: "sftp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := svc.PreviewFileSync(task, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("retry.txt", "changed after preview")
+	if _, err = svc.StartFileSync(plan.ID, []string{"done.txt", "retry.txt"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	wait := func() filesync.Progress {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			p := svc.FileSyncProgress()
+			if p.State != "running" {
+				return p
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("sync did not finish")
+		return filesync.Progress{}
+	}
+	failed := wait()
+	if failed.State != "failed" || failed.Completed != 1 || !failed.Retryable {
+		t.Fatalf("failed progress = %+v", failed)
+	}
+	write("done.txt", "do not retransmit this completed file")
+	write("new.txt", "not selected")
+	next, err := svc.RetryFileSync(failed.ID, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.ID == failed.ID {
+		t.Fatal("retry reused stale preview")
+	}
+	completed := wait()
+	if completed.State != "success" || completed.Completed != 1 || completed.Retryable {
+		t.Fatalf("retry progress = %+v", completed)
+	}
+	for name, want := range map[string]string{"done.txt": "done", "retry.txt": "changed after preview"} {
+		got, err := os.ReadFile(filepath.Join(target, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v", name, got, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(target, "new.txt")); !os.IsNotExist(err) {
+		t.Fatalf("unselected file transferred: %v", err)
+	}
+}

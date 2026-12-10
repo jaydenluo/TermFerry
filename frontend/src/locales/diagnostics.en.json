@@ -1,4 +1,11 @@
 {
+  "远程主机需要可执行的 rsync: %w": "The remote host needs an executable rsync: {0}",
+  "没有可重试的同步任务": "No sync task is available to retry",
+  "同步任务已修改，请重新比较目录": "The sync task has changed. Compare the directories again.",
+  "检测 rsync 失败: %w": "Could not check rsync: {0}",
+  "无法读取 rsync 环境信息": "Could not read rsync environment details",
+  "安装 rsync 失败: %v\n%s": "Could not install rsync: {0}\n{1}",
+  "正在安装 rsync，请稍后重试": "An rsync installation is already running. Try again later.",
   "容器历史查询参数无效": "Invalid container history parameters",
   "Docker 采样数据不完整": "Incomplete Docker metrics sample",
   "请连接原服务器后重试传输": "Reconnect to the original server to retry the transfer",

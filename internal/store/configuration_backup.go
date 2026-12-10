@@ -4,13 +4,26 @@ import "termferry/internal/model"
 
 // ImportConfiguration merges or replaces groups, server profiles and sync tasks in one transaction.
 func (d *DB) ImportConfiguration(groups []string, servers []model.Server, syncKey, syncTasks, comparisonPrefix string, replace bool) ([]string, error) {
+	return d.ImportConfigurationSections(groups, servers, syncKey, syncTasks, comparisonPrefix, ConfigurationImportOptions{
+		WriteTasks: true, ReplaceServers: replace, ReplaceGroups: replace, ReplaceTasks: replace,
+	})
+}
+
+type ConfigurationImportOptions struct {
+	WriteTasks     bool
+	ReplaceServers bool
+	ReplaceGroups  bool
+	ReplaceTasks   bool
+}
+
+func (d *DB) ImportConfigurationSections(groups []string, servers []model.Server, syncKey, syncTasks, comparisonPrefix string, options ConfigurationImportOptions) ([]string, error) {
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	var deletedIDs []string
-	if replace {
+	if options.ReplaceServers {
 		rows, err := tx.Query(`DELETE FROM servers RETURNING id`)
 		if err != nil {
 			return nil, err
@@ -26,9 +39,13 @@ func (d *DB) ImportConfiguration(groups []string, servers []model.Server, syncKe
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
+	}
+	if options.ReplaceGroups {
 		if _, err := tx.Exec(`DELETE FROM server_groups`); err != nil {
 			return nil, err
 		}
+	}
+	if options.ReplaceTasks || options.ReplaceServers {
 		if _, err := tx.Exec(`DELETE FROM settings WHERE substr(k, 1, length(?)) = ?`, comparisonPrefix, comparisonPrefix); err != nil {
 			return nil, err
 		}
@@ -43,8 +60,10 @@ func (d *DB) ImportConfiguration(groups []string, servers []model.Server, syncKe
 			return nil, err
 		}
 	}
-	if _, err = tx.Exec(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, syncKey, syncTasks); err != nil {
-		return nil, err
+	if options.WriteTasks {
+		if _, err = tx.Exec(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, syncKey, syncTasks); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

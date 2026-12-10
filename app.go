@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,15 +17,17 @@ import (
 	"termferry/internal/service"
 	"termferry/internal/sshx"
 	"termferry/internal/terminal"
+	"termferry/internal/vault"
 )
 
 // App 是 Wails 绑定层，负责把 service 的能力暴露给前端。
 type App struct {
-	ctx         context.Context
-	svc         *service.Service
-	authReplies sync.Map
-	updateMu    sync.Mutex
-	transfers   workspaceTransferQueue
+	ctx           context.Context
+	svc           *service.Service
+	authReplies   sync.Map
+	rsyncInstalls sync.Map
+	updateMu      sync.Mutex
+	transfers     workspaceTransferQueue
 	// termServer 终端 WebSocket 服务，供前端 xterm.js 连接
 	termServer *terminal.Server
 }
@@ -257,6 +260,22 @@ func (a *App) HasPassword(serverID string) bool { return a.svc.HasPassword(serve
 // RevealPassword 读取钥匙串中保存的密码明文（供管理界面掩码/明文切换）。
 func (a *App) RevealPassword(serverID string) (string, error) {
 	return a.svc.RevealPassword(serverID)
+}
+
+// CopyServerConnection copies the saved server profile directly to the system clipboard.
+func (a *App) CopyServerConnection(serverID string) error {
+	server, err := a.svc.GetServer(serverID)
+	if err != nil {
+		return err
+	}
+	password, err := a.svc.RevealPassword(serverID)
+	var missing *vault.ErrNotFound
+	if err != nil && !errors.As(err, &missing) {
+		return err
+	}
+	text := fmt.Sprintf("名称: %s\n地址: %s\n端口: %d\n用户: %s\n密码: %s",
+		server.Alias, server.Host, server.Port, server.User, password)
+	return wailsruntime.ClipboardSetText(a.ctx, text)
 }
 
 // --- 远程工作台 ---

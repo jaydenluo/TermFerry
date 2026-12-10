@@ -84,7 +84,10 @@ func (s *Service) openWorkspace(workspaceID, serverID, password, username, keyID
 	if err != nil {
 		return nil, err
 	}
+	return s.openWorkspaceConnection(workspaceID, srv, password, prompt)
+}
 
+func (s *Service) openWorkspaceConnection(workspaceID string, srv *model.Server, password string, prompt AuthPrompt) (*WorkspaceInfo, error) {
 	s.wsMu.Lock()
 	if ws, ok := s.workspaces[workspaceID]; ok {
 		s.wsMu.Unlock()
@@ -111,8 +114,8 @@ func (s *Service) openWorkspace(workspaceID, serverID, password, username, keyID
 	}
 
 	ws := &workspace{
-		serverID:       serverID,
-		transferTarget: WorkspaceTransferTarget{ServerID: serverID, Alias: srv.Alias, Host: srv.Host, Port: srv.Port, User: srv.User, HostKey: hostKey},
+		serverID:       srv.ID,
+		transferTarget: WorkspaceTransferTarget{ServerID: srv.ID, Alias: srv.Alias, Host: srv.Host, Port: srv.Port, User: srv.User, HostKey: hostKey},
 		startDir:       startDir,
 		startupScript:  srv.Connection.StartupScript,
 		conn:           conn,

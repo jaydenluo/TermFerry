@@ -137,3 +137,55 @@ func TestConfigurationBackupMigratesLocalSyncPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigurationBackupSelectiveReplace(t *testing.T) {
+	svc, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	backup := ConfigurationBackup{
+		Version: 1, SourceOS: runtime.GOOS,
+		Servers: []BackupServer{{ID: "backup-host", Alias: "target", Host: "example.test", Port: 22, User: "ops"}},
+		Groups:  []string{"Original"},
+		Tasks: []filesync.Task{{
+			Name: "Publish", Left: filesync.Endpoint{Path: t.TempDir()},
+			Right: filesync.Endpoint{ServerID: "backup-host", Path: "/srv/app"}, Direction: "right", Policy: "update",
+		}},
+	}
+	imported, err := svc.ImportConfigurationBackup(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup.Groups = []string{"Replacement"}
+	backup.Servers[0].DefaultPath = "/srv"
+	backup.Tasks = []filesync.Task{}
+	if _, err := svc.ImportConfigurationSections(backup, ConfigurationSections{Groups: true}, true); err != nil {
+		t.Fatal(err)
+	}
+	after, err := svc.ConfigurationBackup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := imported.ServerIDs["backup-host"]
+	if len(after.Servers) != 1 || after.Servers[0].ID != id || after.Servers[0].DefaultPath != "" ||
+		len(after.Tasks) != 1 || after.Tasks[0].Right.ServerID != id || !slices.Equal(after.Groups, backup.Groups) {
+		t.Fatalf("group-only replacement changed other categories: %+v", after)
+	}
+	if _, err := svc.ImportConfigurationSections(backup, ConfigurationSections{Servers: true}, true); err != nil {
+		t.Fatal(err)
+	}
+	after, err = svc.ConfigurationBackup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Servers) != 1 || after.Servers[0].ID != id || after.Servers[0].DefaultPath != "/srv" ||
+		len(after.Tasks) != 1 || after.Tasks[0].Right.ServerID != id || !slices.Equal(after.Groups, backup.Groups) {
+		t.Fatalf("server-only replacement changed the sync task or group: %+v", after)
+	}
+	backup.Servers = []BackupServer{}
+	if _, err := svc.ImportConfigurationSections(backup, ConfigurationSections{Servers: true}, true); err == nil {
+		t.Fatal("replacement removed the server used by an unselected sync task")
+	}
+}
