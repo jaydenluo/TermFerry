@@ -1,6 +1,6 @@
 import { diagnostic, t } from '../i18n';
 import Dropdown from './Dropdown';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import AppAPI from '../api';
 import ExpiryDateField, { normalizeExpiryDate } from './ExpiryDateField';
 import type { ConnectionSettings, Key, ServerInput, ServerWithKeys } from '../types';
@@ -82,20 +82,41 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
     heartbeatMs: server?.connection?.heartbeatMs ?? undefined,
     jumpIds: server?.connection?.jumpIds ?? [],
   }));
+  const proxyId = useId();
+  const proxyInput = useRef<HTMLInputElement>(null);
+  const [proxyDraft, setProxyDraft] = useState<string>();
+  const proxyValue = proxyDraft ?? connection.proxyUrl;
   const [password, setPassword] = useState('');
   const [passwordEdited, setPasswordEdited] = useState(false);
   const [hasPassword, setHasPassword] = useState(false);
   const [remember, setRemember] = useState(true);
   const [reveal, setReveal] = useState(false);
-  const [operation, setOperation] = useState<SaveAction | 'test'>();
+  const [operation, setOperation] = useState<SaveAction>();
+  const [testing, setTesting] = useState(false);
+  const [stopped, setStopped] = useState(false);
+  const testFlow = useRef<string>();
   const [pickingKey, setPickingKey] = useState(false);
   const [showKeyPaste, setShowKeyPaste] = useState(false);
   const [privateKeyText, setPrivateKeyText] = useState('');
   const busy = !!operation || pickingKey;
   const [error, setError] = useState<{ message: string; connection?: boolean }>();
-  const [tested, setTested] = useState(false);
+  const [testResult, setTestResult] = useState<Awaited<ReturnType<typeof AppAPI.TestServerConnection>>>();
   const [saved, setSaved] = useState(false);
-  const auth = useConnectionChallenge();
+  const { begin, stop, challenge, answer } = useConnectionChallenge();
+  const cancelTest = useCallback(() => {
+    const flow = testFlow.current;
+    if (!flow) return;
+    testFlow.current = undefined;
+    void AppAPI.CancelServerConnectionTest(flow).catch(() => {});
+    return flow;
+  }, []);
+  const stopTest = useCallback(() => {
+    const flow = cancelTest();
+    if (!flow) return;
+    stop(flow);
+    setTesting(false);
+  }, [cancelTest, stop]);
+  useEffect(() => () => { cancelTest(); }, [cancelTest]);
 
   useEffect(() => {
     const element = dialog.current;
@@ -112,7 +133,11 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
     return () => { active = false; };
   }, [server?.id, vaultOk]);
 
-  useEffect(() => setTested(false), [alias, host, port, user, connection, passwordEdited, password, privateKeyText]);
+  useEffect(() => {
+    stopTest();
+    setTestResult(undefined);
+    setStopped(false);
+  }, [stopTest, alias, host, port, user, connection, proxyDraft, passwordEdited, password, privateKeyText]);
 
   const change = (patch: Partial<ConnectionSettings>) => setConnection((current) => ({ ...current, ...patch }));
   const candidates = servers.filter((candidate) => candidate.id !== savedId);
@@ -139,7 +164,7 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
       setReveal(false);
     }
     setError(undefined);
-    setTested(false);
+    setTestResult(undefined);
     setPage('basic');
   };
 
@@ -175,9 +200,33 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
     }
   };
 
+  const runTest = async (input: ServerInput) => {
+    const flow = begin();
+    testFlow.current = flow;
+    setTesting(true);
+    try {
+      const result = await AppAPI.TestServerConnection(input, flow);
+      if (testFlow.current === flow) setTestResult(result);
+    } catch (error) {
+      if (testFlow.current === flow) setError({ message: diagnostic(error), connection: true });
+    } finally {
+      if (testFlow.current === flow) {
+        testFlow.current = undefined;
+        stop(flow);
+        setTesting(false);
+      }
+    }
+  };
+
   const run = async (action: SaveAction | 'test') => {
+    if (action === 'test' && testFlow.current) {
+      stopTest();
+      setStopped(true);
+      return;
+    }
     setError(undefined);
-    setTested(false);
+    setTestResult(undefined);
+    setStopped(false);
     setSaved(false);
     const numberPort = Number(port);
     if (!alias.trim() || !host.trim() || !user.trim() || !Number.isInteger(numberPort) || numberPort < 1 || numberPort > 65535) {
@@ -197,55 +246,64 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
     if ([connection.timeoutMs, connection.heartbeatMs ?? 0].some((value) => !Number.isSafeInteger(value) || value < 0 || value > 2147483647)) {
       return fail(t("超时和心跳间隔必须在 0 到 2147483647 毫秒之间"), 'connection');
     }
-    if (connection.proxyUrl.trim() && !/^(http|socks5?):\/\//.test(connection.proxyUrl.trim())) {
-      return fail(t("请输入 HTTP 或 SOCKS5 代理地址"), 'proxy');
+    const proxyURL = proxyValue.trim();
+    if (proxyURL && !/^(https?|socks|socks5h?):\/\//i.test(proxyURL)) {
+      return fail(t("请输入有效的 HTTP、HTTPS 或 SOCKS5 代理地址和端口"), 'proxy');
     }
+    const draftConnection = proxyDraft === undefined ? connection : {
+      ...connection, proxyUrl: proxyURL,
+      proxyAuth: connection.proxyAuth && proxyURL === connection.proxyUrl,
+    };
     if (connection.jumpIds.some((id) => !candidates.some((candidate) => candidate.id === id))) {
       return fail(t("请选择链路中的每一台跳板机"), 'jumps');
     }
     const input: ServerInput = {
       id: savedId, alias: alias.trim(), host: host.trim(), user: user.trim(),
-      port: numberPort, group: group.trim(), note, connection, expiryDate: renewalDate,
+      port: numberPort, group: group.trim(), note, expiryDate: renewalDate,
+      connection: draftConnection,
       privateKeyText: pastedKey || undefined,
       password: passwordMode && (passwordEdited || action === 'test' || action === 'save-connect') ? password : '',
       passwordEdited: passwordMode && passwordEdited && (mode === 'edit' || action === 'test' || remember && vaultOk),
       rememberPassword: mode === 'add' && passwordMode && remember && vaultOk,
     };
 
+    if (action === 'test') {
+      await runTest(input);
+      return;
+    }
+    stopTest();
     setOperation(action);
-    let flow: string | undefined;
     try {
-      if (action === 'test') {
-        flow = auth.begin();
-        await AppAPI.TestServerConnection(input, flow);
-        setTested(true);
+      let id = savedId;
+      let persistedConnection: ConnectionSettings | undefined;
+      if (id) {
+        await AppAPI.UpdateServer(input);
       } else {
-        let id = savedId;
-        let persistedConnection: ConnectionSettings | undefined;
-        if (id) {
-          await AppAPI.UpdateServer(input);
-        } else {
-          const created = await AppAPI.AddServer(input);
-          id = created.id;
-          setSavedId(id);
-          persistedConnection = created.connection;
+        const created = await AppAPI.AddServer(input);
+        id = created.id;
+        setSavedId(id);
+        persistedConnection = created.connection;
+      }
+      const profile = await onSaved(id, action, passwordMode ? password : '');
+      if (action === 'save') {
+        const savedConnection: ConnectionSettings | undefined = profile?.connection ?? persistedConnection;
+        if (savedConnection) {
+          const { proxyUrl, proxyDisabled, proxyAuth } = savedConnection;
+          change({ proxyUrl, proxyDisabled, proxyAuth });
+          setProxyDraft(undefined);
         }
-        const profile = await onSaved(id, action, passwordMode ? password : '');
-        if (action === 'save') {
-          const keyPath = (profile?.connection ?? persistedConnection)?.privateKeyPath;
-          if (pastedKey && keyPath) chooseKey('', keyPath);
-          if (mode === 'edit' && passwordEdited && passwordMode) {
-            setHasPassword(!!password);
-            setPasswordEdited(false);
-            setReveal(false);
-          }
-          setSaved(true);
+        const keyPath = savedConnection?.privateKeyPath;
+        if (pastedKey && keyPath) chooseKey('', keyPath);
+        if (mode === 'edit' && passwordEdited && passwordMode) {
+          setHasPassword(!!password);
+          setPasswordEdited(false);
+          setReveal(false);
         }
+        setSaved(true);
       }
     } catch (error) {
-      setError({ message: diagnostic(error), connection: action === 'test' });
+      setError({ message: diagnostic(error) });
     } finally {
-      if (flow) auth.stop(flow);
       setOperation(undefined);
     }
   };
@@ -270,7 +328,10 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
         <nav className="server-settings-nav" aria-label={t("服务器设置")}>
           {pages.filter(([id]) => id !== 'details' || details).map(([id, label]) => (
             <button type="button" key={id} aria-current={id === page ? 'page' : undefined}
-              disabled={busy} onClick={() => setPage(id)}>
+              disabled={busy} onClick={() => {
+                if (id === 'details') stopTest();
+                setPage(id);
+              }}>
               {t(label)}
             </button>
           ))}
@@ -392,19 +453,47 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
               {candidates.length === 0 && <p className="hint">{t("先添加一台可用作跳板机的服务器。")}</p>}
             </>}
             {page === 'proxy' && <>
-              <div className="server-settings-notice">{t("代理先接入，再按顺序连接跳板机。支持 HTTP CONNECT 和 SOCKS5。")}</div>
+              <ol className="server-settings-notice server-proxy-help">
+                <li>{t("先连接代理，再按顺序连接已配置的跳板机。")}</li>
+                <li>{t("填写代理地址后，SSH 流量将通过代理转发。")}</li>
+                {([
+                  ['SOCKS5', 'socks5', 10808],
+                  ['HTTP CONNECT', 'http', 10809],
+                  ['HTTPS CONNECT', 'https', 10810],
+                ] as const).map(([label, scheme, port]) => (
+                  <li key={scheme}>
+                    {label}
+                    <div>{t("无认证")} <code>{scheme}://127.0.0.1:{port}</code></div>
+                    <div>{t("账号密码认证")} <code>{scheme}://user:psw@127.0.0.1:{port}</code></div>
+                  </li>
+                ))}
+              </ol>
               <label className="server-proxy-switch">
                 <input type="checkbox" role="switch" checked={connection.proxyDisabled}
                   onChange={(event) => change({ proxyDisabled: event.target.checked })} />
                 {t("禁用代理")}
               </label>
-              <Field label={t("代理地址")} hint={t("例如 socks5://127.0.0.1:10808 或 http://127.0.0.1:10809")}>
-                <input className="input" value={connection.proxyUrl} placeholder={t("未设置")} spellCheck={false} disabled={connection.proxyDisabled}
-                  onChange={(event) => change({ proxyUrl: event.target.value })} />
-              </Field>
+              <div className="field server-proxy-address">
+                <label className="field-label" htmlFor={proxyId}>{t("代理地址")}</label>
+                <div className="pw-field">
+                  <input ref={proxyInput} id={proxyId} className="input" type="text" value={proxyValue}
+                    placeholder="socks5://127.0.0.1:1080" spellCheck={false} autoComplete="off" disabled={connection.proxyDisabled}
+                    aria-describedby={proxyId + '-hint'} onChange={(event) => setProxyDraft(event.target.value)} />
+                  {proxyValue && <button type="button" className="pw-eye" aria-label={t("清空代理地址")}
+                    disabled={connection.proxyDisabled} onClick={() => {
+                      setProxyDraft('');
+                      proxyInput.current?.focus();
+                    }}>×</button>}
+                </div>
+                <span className="field-hint" id={proxyId + '-hint'}>
+                  {connection.proxyAuth && proxyValue.trim() === connection.proxyUrl
+                    ? t("已保存代理凭据。粘贴带账号密码的新链接可替换。")
+                    : t("留空则不使用代理。")}
+                </span>
+              </div>
             </>}
           </fieldset>
-          {auth.challenge && <ConnectionChallenge key={auth.challenge.id} challenge={auth.challenge} answer={auth.answer} />}
+          {challenge && <ConnectionChallenge key={challenge.id} challenge={challenge} answer={answer} />}
         </div>
         )}
       </div>
@@ -413,11 +502,32 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
       )}
       {page !== 'details' && (
       <footer className="modal-footer server-dialog-footer">
-        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => run('test')}>
-          {operation === 'test' ? t("测试中…") : t("测试连接")}
-        </button>
+        <div className="server-test-controls">
+          {testResult && (
+            <details className="server-test-result" open>
+              <summary>
+                <span role="status">{t("SSH 连接成功")}</span>
+                <span className="server-test-time">{t("总耗时")} {testResult.totalMillis} ms</span>
+              </summary>
+              <ul className="server-test-stages">
+                {testResult.stages.map(({ stage, hop, address, millis }) => (
+                  <li key={`${stage}-${hop ?? 0}`}>
+                    <span className="server-test-stage">
+                      {stage === 'proxy' ? t("代理连接") : stage === 'jump' ? t("跳板机 {0}", hop) : t("目标 SSH 连接")}
+                      <code>{address}</code>
+                    </span>
+                    <span className="server-test-time">{millis} ms</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          <button type="button" className="btn btn-ghost" disabled={busy && !testing} onClick={() => run('test')}>
+            {testing ? t("停止测试") : t("测试连接")}
+          </button>
+        </div>
         <div className={error ? 'server-test-error' : 'server-test-success'} role={error ? 'alert' : 'status'}>
-          {error?.message || (tested ? t("SSH 连接成功") : saved ? t("已保存") : '')}
+          {error?.message || (testing ? t("测试中…") : stopped ? t("已停止测试") : saved ? t("已保存") : '')}
         </div>
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => run('save')}>

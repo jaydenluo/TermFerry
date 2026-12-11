@@ -22,13 +22,14 @@ import (
 
 // App 是 Wails 绑定层，负责把 service 的能力暴露给前端。
 type App struct {
-	ctx           context.Context
-	svc           *service.Service
-	authReplies   sync.Map
-	rsyncInstalls sync.Map
-	dockerQueries sync.Map
-	updateMu      sync.Mutex
-	transfers     workspaceTransferQueue
+	ctx             context.Context
+	svc             *service.Service
+	authReplies     sync.Map
+	connectionTests sync.Map
+	rsyncInstalls   sync.Map
+	dockerQueries   sync.Map
+	updateMu        sync.Mutex
+	transfers       workspaceTransferQueue
 	// termServer 终端 WebSocket 服务，供前端 xterm.js 连接
 	termServer *terminal.Server
 }

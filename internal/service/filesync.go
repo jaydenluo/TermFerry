@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"termferry/internal/filesync"
+	"termferry/internal/sshx"
 )
 
 const syncTasksKey = "file_sync_tasks"
@@ -230,7 +231,7 @@ func (s *Service) openSyncTree(ctx context.Context, endpoint filesync.Endpoint, 
 		return nil, err
 	}
 	var publicKey ssh.PublicKey
-	conn, _, fingerprint, err := s.dialWorkspaceContext(ctx, server, "", prompt, func(key ssh.PublicKey) { publicKey = key })
+	conn, _, fingerprint, err := s.dialWorkspaceContext(ctx, server, "", prompt, sshx.Options{ObserveHostKey: func(key ssh.PublicKey) { publicKey = key }})
 	if err != nil {
 		return nil, err
 	}

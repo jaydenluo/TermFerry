@@ -31,7 +31,7 @@ export type Algorithm = 'ed25519' | 'rsa' | 'ecdsa';
 // --- 服务器 ---
 
 export type Server = model.Server;
-export type ConnectionSettings = model.ConnectionSettings;
+export type ConnectionSettings = model.ConnectionSettings & { proxyAuth?: boolean };
 
 /** 服务器列表项：附带绑定密钥与主密钥信息。 */
 export type ServerWithKeys = model.ServerWithKeys;

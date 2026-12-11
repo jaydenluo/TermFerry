@@ -51,6 +51,7 @@ type ConnectionSettings struct {
 	JumpIDs            []string `json:"jumpIds"`
 	ProxyDisabled      bool     `json:"proxyDisabled"`
 	ProxyURL           string   `json:"proxyUrl"`
+	ProxyAuth          bool     `json:"proxyAuth,omitempty"`
 }
 
 // Server 是一台被纳管的服务器。

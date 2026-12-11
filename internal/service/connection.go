@@ -29,8 +29,20 @@ func (s *Service) applyConnection(srv *model.Server, input *model.ConnectionSett
 	}
 	cfg.DefaultPath = strings.TrimSpace(cfg.DefaultPath)
 	cfg.ProxyURL = strings.TrimSpace(cfg.ProxyURL)
-	if _, err := sshx.ParseProxy(cfg.ProxyURL); err != nil {
+	endpoint, err := sshx.ParseProxy(cfg.ProxyURL)
+	if err != nil {
 		return err
+	}
+	if endpoint == nil {
+		cfg.ProxyAuth = false
+	} else {
+		cfg.ProxyURL = endpoint.String()
+		switch {
+		case endpoint.User != nil:
+			cfg.ProxyAuth = true
+		case cfg.ProxyAuth && (!srv.Connection.ProxyAuth || cfg.ProxyURL != srv.Connection.ProxyURL):
+			return errors.New("请输入代理用户名和密码")
+		}
 	}
 	switch cfg.AuthMode {
 	case "", "password", "interactive", "ask":
@@ -88,6 +100,22 @@ func (s *Service) connectionTarget(srv *model.Server, prompt AuthPrompt) (sshx.T
 		if err != nil {
 			return target, err
 		}
+		if route.Proxy != nil && cfg.ProxyAuth && route.Proxy.User == nil {
+			secret, err := s.vault.Retrieve(proxyCredentialKey(srv.ID))
+			if err != nil {
+				return target, errors.New("无法读取代理凭据，请重新填写代理用户名和密码")
+			}
+			endpoint, err := sshx.ParseProxy(secret)
+			if err != nil || endpoint == nil || endpoint.User == nil {
+				return target, errors.New("无法读取代理凭据，请重新填写代理用户名和密码")
+			}
+			auth := endpoint.User
+			endpoint.User = nil
+			if endpoint.String() != route.Proxy.String() {
+				return target, errors.New("无法读取代理凭据，请重新填写代理用户名和密码")
+			}
+			route.Proxy.User = auth
+		}
 	}
 	for _, id := range cfg.JumpIDs {
 		hop, err := s.servers.Get(id)
@@ -107,6 +135,49 @@ func (s *Service) connectionTarget(srv *model.Server, prompt AuthPrompt) (sshx.T
 		target.Route = route
 	}
 	return target, nil
+}
+
+func proxyCredentialKey(serverID string) string { return "proxy:" + serverID }
+
+// persistProxyCredentials stores only the credential reference with the server.
+// Keep the previous secret available if saving the server fails.
+func (s *Service) persistProxyCredentials(srv *model.Server, hadAuth bool, persist func() error) error {
+	cfg := &srv.Connection
+	endpoint, err := sshx.ParseProxy(cfg.ProxyURL)
+	if err != nil {
+		return err
+	}
+	var secret string
+	if endpoint != nil && endpoint.User != nil {
+		secret = endpoint.String()
+		endpoint.User = nil
+		cfg.ProxyURL = endpoint.String()
+	}
+	if secret == "" && (!hadAuth || cfg.ProxyAuth) {
+		return persist()
+	}
+	key := proxyCredentialKey(srv.ID)
+	var previous string
+	if hadAuth {
+		previous, err = s.vault.Retrieve(key)
+		var missing *vault.ErrNotFound
+		if err != nil && !errors.As(err, &missing) {
+			return err
+		}
+	}
+	write := func(value string) error {
+		if value == "" {
+			return s.vault.Delete(key)
+		}
+		return s.vault.Store(key, value)
+	}
+	if err := write(secret); err != nil {
+		return fmt.Errorf("保存代理凭据失败: %w", err)
+	}
+	if err := persist(); err != nil {
+		return errors.Join(err, write(previous))
+	}
+	return nil
 }
 
 func baseTarget(srv *model.Server) sshx.Target {
@@ -180,11 +251,11 @@ func (s *Service) configureAuth(srv *model.Server, target *sshx.Target, password
 	return sshx.AuthPassword, nil
 }
 
-func (s *Service) dialWorkspace(srv *model.Server, password string, prompt AuthPrompt, observers ...func(ssh.PublicKey)) (*ssh.Client, string, string, error) {
-	return s.dialWorkspaceContext(context.Background(), srv, password, prompt, observers...)
+func (s *Service) dialWorkspace(srv *model.Server, password string, prompt AuthPrompt) (*ssh.Client, string, string, error) {
+	return s.dialWorkspaceContext(context.Background(), srv, password, prompt, sshx.Options{})
 }
 
-func (s *Service) dialWorkspaceContext(ctx context.Context, srv *model.Server, password string, prompt AuthPrompt, observers ...func(ssh.PublicKey)) (*ssh.Client, string, string, error) {
+func (s *Service) dialWorkspaceContext(ctx context.Context, srv *model.Server, password string, prompt AuthPrompt, opts sshx.Options) (*ssh.Client, string, string, error) {
 	target, err := s.connectionTarget(srv, prompt)
 	if err != nil {
 		return nil, "", "", err
@@ -193,10 +264,10 @@ func (s *Service) dialWorkspaceContext(ctx context.Context, srv *model.Server, p
 	if err != nil {
 		return nil, "", "", err
 	}
-	opts := sshx.Options{AuthMethod: method, ExpectedHostKey: srv.HostKeyFingerprint, Timeout: 20 * time.Second, RetryEarlyHandshake: true}
-	if len(observers) != 0 {
-		opts.ObserveHostKey = observers[0]
-	}
+	opts.AuthMethod = method
+	opts.ExpectedHostKey = srv.HostKeyFingerprint
+	opts.Timeout = 20 * time.Second
+	opts.RetryEarlyHandshake = true
 	if prompt != nil && target.Timeout == 0 {
 		opts.Timeout = 60 * time.Second
 	}
@@ -221,16 +292,28 @@ func (s *Service) dialWorkspaceContext(ctx context.Context, srv *model.Server, p
 	return conn, label, fp, nil
 }
 
+type ConnectionTestResult struct {
+	TotalMillis int64              `json:"totalMillis"`
+	Stages      []sshx.RouteTiming `json:"stages"`
+}
+
 // TestServerConnection 使用表单草稿执行真实 SSH 握手。
 func (s *Service) TestServerConnection(in ServerInput, prompt AuthPrompt) error {
+	_, err := s.TestServerConnectionContext(context.Background(), in, prompt)
+	return err
+}
+
+func (s *Service) TestServerConnectionContext(ctx context.Context, in ServerInput, prompt AuthPrompt) (ConnectionTestResult, error) {
+	start := time.Now()
+	var result ConnectionTestResult
 	srv := &model.Server{ID: in.ID, Alias: in.Alias, Host: strings.TrimSpace(in.Host), Port: in.Port, User: strings.TrimSpace(in.User)}
 	if srv.Host == "" || srv.User == "" || srv.Port < 1 || srv.Port > 65535 {
-		return fmt.Errorf("请检查地址、登录用户和端口")
+		return result, fmt.Errorf("请检查地址、登录用户和端口")
 	}
 	if srv.ID != "" {
 		saved, err := s.servers.Get(srv.ID)
 		if err != nil {
-			return err
+			return result, err
 		}
 		if saved.Host == srv.Host && saved.Port == srv.Port {
 			srv.HostKeyFingerprint = saved.HostKeyFingerprint
@@ -239,23 +322,26 @@ func (s *Service) TestServerConnection(in ServerInput, prompt AuthPrompt) error 
 	}
 	keyPath, err := s.preparePastedPrivateKey(&in, "")
 	if err != nil {
-		return err
+		return result, err
 	}
 	if keyPath != "" {
 		defer os.Remove(keyPath)
 	}
 	if err := s.applyConnection(srv, in.Connection); err != nil {
-		return err
+		return result, err
 	}
 	if in.PasswordEdited && in.Password == "" && (srv.Connection.AuthMode == "password" || srv.Connection.AuthMode == "") {
-		return fmt.Errorf("需要登录密码")
+		return result, fmt.Errorf("需要登录密码")
 	}
-	conn, _, _, err := s.dialWorkspace(srv, in.Password, prompt)
+	conn, _, _, err := s.dialWorkspaceContext(ctx, srv, in.Password, prompt, sshx.Options{
+		ObserveRouteTimings: func(stages []sshx.RouteTiming) { result.Stages = stages },
+	})
 	if err != nil {
-		return err
+		return result, err
 	}
+	result.TotalMillis = time.Since(start).Milliseconds()
 	_ = conn.Close()
-	return nil
+	return result, nil
 }
 
 // preparePastedPrivateKey stores a pasted key in a private file and updates the request copy.

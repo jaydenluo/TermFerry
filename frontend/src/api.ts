@@ -72,6 +72,7 @@ export const App = {
   UpdateServer: (inp: ServerInput): Promise<void> =>
     WailsApp.UpdateServer(new service.ServerInput({ ...inp, id: inp.id ?? '' })),
   TestServerConnection: (inp: ServerInput, flow: string) => WailsApp.TestServerConnection(new service.ServerInput(inp), flow),
+  CancelServerConnectionTest: WailsApp.CancelServerConnectionTest,
   DeleteServer: (id: string): Promise<void> => WailsApp.DeleteServer(id),
   ImportServers: (inp: ImportServersInput): Promise<ImportResult> => WailsApp.ImportServers(inp),
   ListAuthorizedKeys: (serverID: string): Promise<string[]> => WailsApp.ListAuthorizedKeys(serverID),

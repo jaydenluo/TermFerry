@@ -580,7 +580,7 @@ export default function ServerList(p: Props) {
                   {resizeHandle(6)}
                 </th>
                 <th scope="col" aria-busy={latency.probing}>
-                  <div className="inventory-latency-head" title={t("从本机发起连接到收到服务器 SSH 响应的耗时，包含网络、代理及服务端响应时间。")}>
+                  <div className="inventory-latency-head" title={t("从本机沿配置的代理和跳板机连接，直到收到目标服务器 SSH 响应的耗时。")}>
                     {t("延迟")}
                     <button type="button" className="btn btn-ghost btn-sm inventory-latency-refresh"
                       title={t("重新探测延迟")} aria-label={t("重新探测延迟")} disabled={latency.probing || !visibleRows.length}

@@ -11,7 +11,7 @@
 >
 > [Explore models and pricing at TokenFLS →](https://www.tokenfls.com/register?aff=6C336V8Y23QX)
 
-**TermFerry is a desktop SSH client for switching servers from password to key-based login and managing access for individual SSH users. It also includes multi-server terminals, SFTP file management, and reusable folder sync tasks.**
+**TermFerry is a desktop SSH client for Windows, macOS, and Linux. It combines tabbed terminals, SFTP file management, rsync folder sync, and Docker container monitoring.** Use it to move servers from password to key-based login and manage access for individual SSH users.
 
 Use recent connections and session tabs to move between servers while checking logs, editing configuration, or deploying files. For one-off transfers, use the SFTP file tree in the workspace. For recurring deployments or backups, save a folder sync task and review what has changed before each run.
 
@@ -19,11 +19,11 @@ Use recent connections and session tabs to move between servers while checking l
 
 ## Main features
 
-The screenshots use demo servers and files. The SSH key setup and user access screenshots show the current development build.
+The application screenshots show TermFerry v1.1.4 with demo servers, files, and metrics.
 
 ### Switch from password to SSH key login and manage per-user access
 
-1. Create or import a key in **Keys**. In **Servers**, click the server name and open **User keys**.
+1. Create or import a key in **Keys**. In **Servers**, click the host's security status to open **User keys**.
 2. Click **Set up SSH key login**, select a key, and enter the server login password if prompted. TermFerry installs the public key for the current login account and verifies that key-based login works.
 3. After verification, click **Disable password login** if you want to turn off password authentication on the server. This requires root access or non-interactive sudo. TermFerry verifies key-only access before and after updating the SSH configuration and attempts to restore the configuration if the change fails.
 
@@ -35,7 +35,7 @@ From the same page, create a standard user, add a new user to the server’s adm
 
 ### Recent connections and multi-server SSH sessions
 
-The home screen shows up to 24 recently connected servers. Each open server has its own tab and retains its terminal and editor tabs as you switch. Open multiple interactive terminals in a workspace and run programs such as `vim` and `top`.
+The home screen shows up to 24 recently connected servers. Each open server retains its terminal and editor tabs as you switch. Open multiple interactive terminals, search terminal output, and reconnect after a disconnect. Connections can use multiple SSH jump hosts and an HTTP CONNECT, HTTPS CONNECT, or SOCKS5 proxy with optional username and password authentication.
 
 ![Recent connections with four demo servers ready to open](docs/readme-images/en/recent-connections.png)
 
@@ -43,7 +43,7 @@ The home screen shows up to 24 recently connected servers. Each open server has 
 
 ### SFTP transfers and remote editing
 
-Browse and filter remote folders, then upload or download files and folders from the file tree. The context menu provides actions for creating, renaming, copying, and changing permissions. Edit remote text files in the workspace. Saving creates a `.bak` backup of the original file.
+Browse, filter, and bookmark remote folders. Upload or download files and folders and track their progress in the transfer queue. The context menu provides actions for creating, renaming, copying, deleting, and changing permissions. Edit remote text files in the workspace. Saving creates a `.bak` backup of the original file.
 
 ![SFTP file tree and file actions menu](docs/readme-images/en/sftp-files.png)
 
@@ -53,18 +53,19 @@ Click an image in the SFTP file tree to preview it in a workspace tab. Use the s
 
 ![Remote image preview with folder navigation arrows and zoom controls](docs/readme-images/en/remote-image-preview.png)
 
-### Reusable folder sync tasks
+### Folder comparison, mirroring, and two-way sync
 
-Choose a local folder or a saved server for each endpoint. Sync between your computer and a remote host, or between two remote hosts. Each run follows the selected direction, which can be switched between `→` and `←`. Leave the task name blank to generate it from the source and destination folders.
+Choose a local folder or browse a saved server for each endpoint. Save a one-way task for deployments and backups, or use two-way sync to propagate changes from both folders. Leave the task name blank to generate it from the selected folders.
 
-Compare the folders first. TermFerry shows scan progress and discovered subfolders on both sides, followed by the planned additions, replacements, folder creation, and applicable deletions. Select the changes to apply. TermFerry keeps the task and the last comparison for reference. Run a fresh comparison before applying changes.
+Compare the folders to see planned changes, file sizes, and modification times before choosing what to apply. In one-way sync, overwriting a destination file with a newer or equal timestamp requires confirmation. Two-way sync uses the last matching file contents as a baseline. If a file differs on first comparison or both sides change it differently, choose the left version, the right version, or skip the file. Confirm deletions separately. You can run a fresh comparison to retry unfinished items.
 
-![Saved tasks on the left, with paths and selectable file changes on the right](docs/readme-images/en/sync-preview.png)
+![Two-way sync preview with file sizes, modification times, and conflict resolution options](docs/readme-images/en/sync-preview.png)
 
 | Setting | Behavior |
 | --- | --- |
 | Incremental update | Copy missing files and update files that are newer at the source. Keep files that exist only at the destination. |
 | File mirror | Replace files that differ. Select destination-only files in the preview to delete them. |
+| Two-way sync | Propagate changes in both directions and resolve file conflicts individually. |
 | Include and exclude | Enter one case-sensitive pattern per line. Patterns match paths relative to each root, using `/` as the separator. An empty include list allows all files. Exclusions take priority. Examples include `.git/**` and `**/*.log`. |
 | Sync empty folders | Preview eligible empty folders and create missing ones at the destination. |
 
@@ -73,8 +74,24 @@ Compare the folders first. TermFerry shows scan progress and discovered subfolde
 #### Transfer methods
 
 - **Accelerated SFTP** suits everyday sync. It pipelines writes for large files and transfers multiple small files in parallel. For two remote hosts, the desktop client relays the data.
-- **rsync delta transfer** suits repeated updates to large files. It can reuse matching blocks when a destination file already exists. The local machine needs rsync 3.x. A remote endpoint also needs rsync 3.x and must accept key-based login from the local OpenSSH client.
-- **Direct server transfer (rsync)** sends files from the source host to the destination host. Both hosts need rsync 3.x, and the source must be able to log in to the destination using an SSH key.
+- **rsync delta transfer** reuses matching blocks when a destination file already exists. It requires a local endpoint and rsync 3.x on both sides, and reuses TermFerry's authenticated SSH connection for remote transfers. TermFerry can check for rsync and help install it.
+- **Direct server transfer (rsync)** sends files from one remote host directly to another for one-way sync. Both hosts need rsync 3.x, and the source must be able to log in to the destination using an SSH key.
+
+### Remote Codex CLI and Docker setup
+
+Open **Install Codex** in the workspace to install Codex CLI with the official script or npm, configure the API URL and key, and optionally specify a model. On a host with Codex installed, you can update the API key, check and repair the command, or apply and undo the terminal copy patch.
+
+Use **Install Docker** to check Docker Engine and Compose, install them on the remote Linux host, and edit Docker Hub registry mirrors. Applying mirror changes restarts Docker and can briefly interrupt running containers.
+
+### Docker container logs and resource trends
+
+Open **View containers** in the workspace to see images, status, ports, logs, and live CPU and memory usage. Filter by Compose project or sort by resource usage. The page follows the selected server tab.
+
+![Docker container list with status, port mappings, and live resource metrics](docs/readme-images/en/docker-containers.png)
+
+Install the server-side collector from **Resource trends** to compare CPU, memory, CPU throttling, OOM kills, and optional disk I/O across containers. Sampling defaults to every 60 seconds with 60 days of history. Both settings are adjustable. The collector runs in Docker on a Linux host with cgroup v2 and keeps sampling after the desktop app closes. The SSH user needs permission to run Docker commands.
+
+![Resource trends comparing CPU, memory, and other metrics across containers](docs/readme-images/en/docker-resource-trends.png)
 
 ### Server and SSH key management
 
@@ -115,6 +132,8 @@ Server records, sync tasks, and activity logs are stored in a local SQLite datab
 
 TermFerry retains the original data directory name. Quit the app before copying the directory for a backup. Set `SKM_DATA_DIR` to use a different location.
 
+To move to another computer, open **Settings → Configuration backup and migration** and export the servers, groups, bookmarks, command shortcuts, and sync tasks as JSON. Preview the backup and choose which categories to merge or replace. Set up passwords, private keys, and API keys on the new computer. After moving between platforms, choose new local folders when prompted.
+
 ## Develop, test, and release
 
 TermFerry uses Go 1.26, Wails v2, React, TypeScript, and SQLite. Building on macOS requires Xcode Command Line Tools.
@@ -142,7 +161,7 @@ The updater reads `latest.json` from GitHub Pages and verifies the SHA-256 of th
 
 ### Server-side container metrics
 
-Connect to a Linux Docker host on the Containers page, and install the collector on the Resource trends tab. The Containers tab automatically refreshes live metrics. The default interval is 60 seconds and the default retention is 60 days. The collector runs independently and stores metrics in the server's `termferry-container-metrics` Docker volume. The desktop app reads history over SSH. The collector requires cgroup v2 and an SSH user who can run Docker commands. It collects CPU, memory, CPU throttling, and OOM kill counts by default. Disk I/O is optional.
+The collector stores metrics in the server's `termferry-container-metrics` Docker volume. The desktop app reads the history over SSH.
 
 The Publish container collector workflow publishes the same multi-architecture image to Tencent Cloud, GitHub Container Registry (GHCR), and Docker Hub. Deployment tries the configured repositories in that order. Enable public pulls for each repository you distribute to users. Keep the named Docker volume when recreating the collector to retain its history and settings. Use `docker stop termferry-collector` to pause server-side collection and the deployment control to start it again.
 

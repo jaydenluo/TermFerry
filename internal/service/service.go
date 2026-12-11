@@ -432,7 +432,7 @@ func (s *Service) AddServer(in ServerInput) (*model.Server, error) {
 			return nil, fmt.Errorf("密码保存到钥匙串失败: %w", err)
 		}
 	}
-	if err := s.servers.Create(srv); err != nil {
+	if err := s.persistProxyCredentials(srv, false, func() error { return s.servers.Create(srv) }); err != nil {
 		if savePassword {
 			err = errors.Join(err, s.vault.Delete(srv.ID))
 		}
@@ -446,6 +446,8 @@ func (s *Service) AddServer(in ServerInput) (*model.Server, error) {
 
 // UpdateServer 修改服务器。
 func (s *Service) UpdateServer(in ServerInput) error {
+	s.userMu.Lock()
+	defer s.userMu.Unlock()
 	if err := validateExpiryDate(in.ExpiryDate); err != nil {
 		return err
 	}
@@ -483,10 +485,13 @@ func (s *Service) UpdateServer(in ServerInput) error {
 			_ = os.Remove(keyPath)
 		}
 	}()
+	hadProxyAuth := srv.Connection.ProxyAuth
 	if err := s.applyConnection(srv, in.Connection); err != nil {
 		return err
 	}
-	if err := s.updateServerAndPassword(srv, in); err != nil {
+	if err := s.persistProxyCredentials(srv, hadProxyAuth, func() error {
+		return s.updateServerAndPassword(srv, in)
+	}); err != nil {
 		return err
 	}
 	keyPath = ""
@@ -507,6 +512,9 @@ func (s *Service) DeleteServer(id string) error {
 		return err
 	}
 	_ = s.vault.Delete(id)
+	if srv.Connection.ProxyAuth {
+		_ = s.vault.Delete(proxyCredentialKey(id))
+	}
 	s.audit(id, srv.Alias, model.ActionDeleteServer, model.ResultSuccess, "删除服务器 "+srv.Alias, "")
 	s.emitLog(model.LevelInfo, "", id, srv.Alias, "已删除服务器 "+srv.Alias)
 	return nil

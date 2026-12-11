@@ -114,8 +114,12 @@ func (s *Service) ImportConfigurationSections(backup ConfigurationBackup, sectio
 		return nil, err
 	}
 	aliases := make(map[string]model.Server, len(existing))
+	proxyCredentials := make(map[string]bool)
 	for _, server := range existing {
 		aliases[server.Alias] = server
+		if replaceServers && server.Connection.ProxyAuth {
+			proxyCredentials[server.ID] = true
+		}
 	}
 	tasks := []filesync.Task{}
 	if sections.Tasks && !replaceTasks || replaceServers && !sections.Tasks {
@@ -277,6 +281,11 @@ func (s *Service) ImportConfigurationSections(backup ConfigurationBackup, sectio
 		for _, id := range deletedIDs {
 			if err := s.vault.Delete(id); err != nil {
 				result.CredentialCleanupFailures++
+			}
+			if proxyCredentials[id] {
+				if err := s.vault.Delete(proxyCredentialKey(id)); err != nil {
+					result.CredentialCleanupFailures++
+				}
 			}
 		}
 	}

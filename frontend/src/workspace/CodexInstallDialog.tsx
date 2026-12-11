@@ -1,10 +1,11 @@
 import { diagnostic, t } from '../i18n';
 import { useEffect, useId, useRef, useState } from 'react';
 import { CanDownloadCodexInstaller, DeleteCodexAPIKey, GetCodexInstallation, InstallCodex, ReadCodexAPIKey, RemoveCodex, RepairCodexCommand, SetCodexCopyPatch, SaveCodexAPIKey } from '../../wailsjs/go/main/App';
-import { EventsOn } from '../../wailsjs/runtime/runtime';
+import { BrowserOpenURL, EventsOn } from '../../wailsjs/runtime/runtime';
 import type { WorkspaceInfo } from '../types';
 
 const defaultAddress = 'https://www.tokenfls.com';
+const tokenFlsKeysURL = `${defaultAddress}/keys`;
 const addressHistoryKey = 'termferry.codex-api-addresses';
 
 function readAddressHistory(): string[] {
@@ -327,14 +328,20 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
               {!version && <label className="field"><span className="field-label">{t("模型 ID（可选）")}</span>
                 <input className="input" value={model} onChange={(event) => setModel(event.target.value)} />
               </label>}
-              <div className="page-actions">
-                {changingKey && <button type="button" className="btn btn-ghost" onClick={() => {
-                  setChangingKey(false);
-                  setAPIKey('');
-                }}>{t("取消")}</button>}
-                <button className="btn btn-primary" type="submit" disabled={!apiKey.trim() || (!version && !method)}>
-                  {version ? t("保存 API Key") : t("安装并配置")}
-                </button>
+              <div className="codex-key-footer">
+                <a className="codex-key-link" href={tokenFlsKeysURL} onClick={(event) => {
+                  event.preventDefault();
+                  BrowserOpenURL(tokenFlsKeysURL);
+                }}>{t("去TokenFls申请ApiKey")}</a>
+                <div className="page-actions">
+                  {changingKey && <button type="button" className="btn btn-ghost" onClick={() => {
+                    setChangingKey(false);
+                    setAPIKey('');
+                  }}>{t("取消")}</button>}
+                  <button className="btn btn-primary" type="submit" disabled={!apiKey.trim() || (!version && !method)}>
+                    {version ? t("保存 API Key") : t("安装并配置")}
+                  </button>
+                </div>
               </div>
             </fieldset>
           </form>

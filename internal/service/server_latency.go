@@ -1,14 +1,12 @@
 package service
 
 import (
-	"bufio"
+	"context"
 	"fmt"
-	"io"
-	"net"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
+
+	"termferry/internal/sshx"
 )
 
 type ServerLatency struct {
@@ -33,35 +31,26 @@ func (s *Service) ProbeServerLatency(ids []string) ([]ServerLatency, error) {
 				result.Error = err.Error()
 				return
 			}
-			address := net.JoinHostPort(server.Host, strconv.Itoa(server.Port))
-			start := time.Now()
-			conn, err := net.DialTimeout("tcp", address, 3*time.Second)
+			target, err := s.connectionTarget(server, nil)
 			if err != nil {
 				result.Error = err.Error()
 				return
 			}
-			defer conn.Close()
-			if err := conn.SetDeadline(start.Add(3 * time.Second)); err != nil {
+			timeout := 3 * time.Second
+			if target.Route != nil {
+				timeout = 10 * time.Second
+			}
+			if target.Timeout > 0 && target.Timeout < timeout {
+				timeout = target.Timeout
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			latency, err := sshx.ProbeLatency(ctx, target)
+			if err != nil {
 				result.Error = err.Error()
 				return
 			}
-			if _, err := io.WriteString(conn, "SSH-2.0-TermFerryProbe\r\n"); err != nil {
-				result.Error = err.Error()
-				return
-			}
-			reader := bufio.NewReader(io.LimitReader(conn, 8192))
-			for line := 0; line < 50; line++ {
-				banner, err := reader.ReadString('\n')
-				if err != nil {
-					result.Error = fmt.Sprintf("未收到 SSH 协议响应: %v", err)
-					return
-				}
-				if strings.HasPrefix(banner, "SSH-2.0-") || strings.HasPrefix(banner, "SSH-1.99-") {
-					result.Millis = time.Since(start).Milliseconds()
-					return
-				}
-			}
-			result.Error = "未收到有效的 SSH 协议响应"
+			result.Millis = latency.Milliseconds()
 		})
 	}
 	probes.Wait()

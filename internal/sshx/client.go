@@ -70,6 +70,8 @@ type Options struct {
 	RecordHostKey func(fingerprint string) error
 	// ObserveHostKey 接收通过校验的实际主机公钥。
 	ObserveHostKey func(ssh.PublicKey)
+	// ObserveRouteTimings receives the stages of the successful connection attempt.
+	ObserveRouteTimings func([]RouteTiming)
 	// Timeout 连接超时
 	Timeout time.Duration
 	// RetryEarlyHandshake retries transport closure before the server host key arrives.
@@ -214,7 +216,7 @@ func dialSSHContext(ctx context.Context, t Target, opts Options) (*ssh.Client, s
 	addr := net.JoinHostPort(t.Host, fmt.Sprintf("%d", t.Port))
 	var conn *ssh.Client
 	for attempt := 0; ; attempt++ {
-		conn, err = connectRoute(ctx, addr, cfg, t.Route, timeout, t.Heartbeat)
+		conn, err = connectRoute(ctx, addr, cfg, t.Route, timeout, t.Heartbeat, opts.ObserveRouteTimings)
 		if err != nil && ctx.Err() != nil {
 			return nil, "", "", ctx.Err()
 		}

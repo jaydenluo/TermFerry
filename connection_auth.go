@@ -22,6 +22,10 @@ type connectionChallenge struct {
 }
 
 func (a *App) authPrompt(flow string, timeout time.Duration) service.AuthPrompt {
+	return a.authPromptContext(a.ctx, flow, timeout)
+}
+
+func (a *App) authPromptContext(parent context.Context, flow string, timeout time.Duration) service.AuthPrompt {
 	if flow == "" || a.ctx == nil {
 		return nil
 	}
@@ -33,11 +37,17 @@ func (a *App) authPrompt(flow string, timeout time.Duration) service.AuthPrompt 
 		reply := make(chan []string, 1)
 		a.authReplies.Store(id, reply)
 		defer a.authReplies.Delete(id)
-		ctx, cancel := context.WithTimeout(a.ctx, timeout)
+		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		wailsruntime.EventsEmit(a.ctx, "ssh:challenge:"+flow, connectionChallenge{id, host, instruction, questions, echo})
 		select {
 		case <-ctx.Done():
+			if err := parent.Err(); err != nil {
+				return nil, err
+			}
 			return nil, fmt.Errorf("等待认证输入超时")
 		case answers := <-reply:
 			if len(answers) != len(questions) {
@@ -56,12 +66,45 @@ func (a *App) AnswerConnectionChallenge(id string, answers []string) {
 }
 
 // TestServerConnection 校验当前表单草稿能否通过 SSH 认证。
-func (a *App) TestServerConnection(in service.ServerInput, flow string) error {
+func (a *App) TestServerConnection(in service.ServerInput, flow string) (service.ConnectionTestResult, error) {
 	timeout := 60 * time.Second
 	if in.Connection != nil && in.Connection.TimeoutMS > 0 && in.Connection.TimeoutMS <= 2147483647 {
 		timeout = time.Duration(in.Connection.TimeoutMS) * time.Millisecond
 	}
-	return a.svc.TestServerConnection(in, a.authPrompt(flow, timeout))
+	if flow == "" {
+		return a.svc.TestServerConnectionContext(context.Background(), in, nil)
+	}
+	if len(flow) > 100 {
+		return service.ConnectionTestResult{}, fmt.Errorf("invalid connection test ID")
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	defer cancel()
+	test := &connectionTest{cancel: cancel}
+	if existing, loaded := a.connectionTests.LoadOrStore(flow, test); loaded {
+		if existing.(*connectionTest).cancel == nil {
+			a.connectionTests.CompareAndDelete(flow, existing)
+		}
+		return service.ConnectionTestResult{}, context.Canceled
+	}
+	defer a.connectionTests.CompareAndDelete(flow, test)
+	return a.svc.TestServerConnectionContext(ctx, in, a.authPromptContext(ctx, flow, timeout))
+}
+
+type connectionTest struct{ cancel context.CancelFunc }
+
+// CancelServerConnectionTest also handles cancellation arriving before the test call.
+func (a *App) CancelServerConnectionTest(flow string) {
+	if flow == "" || len(flow) > 100 {
+		return
+	}
+	canceled := &connectionTest{}
+	if existing, loaded := a.connectionTests.LoadOrStore(flow, canceled); loaded {
+		if cancel := existing.(*connectionTest).cancel; cancel != nil {
+			cancel()
+		}
+		return
+	}
+	time.AfterFunc(30*time.Second, func() { a.connectionTests.CompareAndDelete(flow, canceled) })
 }
 
 // OpenWorkspaceAuthenticated 创建一个支持 SSH 认证提示的独立工作台。

@@ -3,6 +3,8 @@ package sshx
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -29,23 +32,45 @@ type Hop struct {
 	Options Options
 }
 
-// ParseProxy 校验代理地址。代理配置存于数据库，所以这里只接受无凭据地址。
+type RouteTiming struct {
+	Stage   string `json:"stage"`
+	Hop     int    `json:"hop,omitempty"`
+	Address string `json:"address"`
+	Millis  int64  `json:"millis"`
+}
+
+// ParseProxy validates a proxy endpoint without including credentials in errors.
 func ParseProxy(raw string) (*url.URL, error) {
 	if raw == "" {
 		return nil, nil
 	}
 	u, err := url.Parse(raw)
-	if err == nil && u.Hostname() != "" && u.User == nil && u.Path == "" &&
+	if err == nil && u.Hostname() != "" && (u.Path == "" || u.Path == "/") &&
 		u.RawQuery == "" && u.Fragment == "" && !u.ForceQuery {
 		port, portErr := strconv.Atoi(u.Port())
 		if portErr == nil && port > 0 && port <= 65535 {
 			switch u.Scheme {
-			case "http", "socks", "socks5":
+			case "http", "https", "socks", "socks5", "socks5h":
+				if u.User != nil {
+					username := u.User.Username()
+					password, _ := u.User.Password()
+					switch {
+					case username == "" || password == "":
+						return nil, errors.New("请输入代理用户名和密码")
+					case u.Scheme == "http" || u.Scheme == "https":
+						if strings.Contains(username, ":") {
+							return nil, errors.New("HTTP 代理用户名不能包含冒号")
+						}
+					case len(username) > 255 || len(password) > 255:
+						return nil, errors.New("SOCKS5 代理的用户名和密码各最多 255 字节")
+					}
+				}
+				u.Path, u.RawPath = "", ""
 				return u, nil
 			}
 		}
 	}
-	return nil, fmt.Errorf("代理地址须为 http://主机:端口 或 socks5://主机:端口，且不包含账号密码")
+	return nil, errors.New("请输入有效的 HTTP、HTTPS 或 SOCKS5 代理地址和端口")
 }
 
 type bufferedConn struct {
@@ -60,25 +85,57 @@ func dialEntry(ctx context.Context, addr string, endpoint *url.URL) (net.Conn, e
 	if endpoint == nil {
 		return dialer.DialContext(ctx, "tcp", addr)
 	}
-	if endpoint.Scheme != "http" {
-		socks, err := proxy.SOCKS5("tcp", endpoint.Host, nil, dialer)
+	if endpoint.Scheme != "http" && endpoint.Scheme != "https" {
+		var auth *proxy.Auth
+		if endpoint.User != nil {
+			password, _ := endpoint.User.Password()
+			auth = &proxy.Auth{User: endpoint.User.Username(), Password: password}
+		}
+		socks, err := proxy.SOCKS5("tcp", endpoint.Host, auth, dialer)
 		if err != nil {
 			return nil, err
 		}
-		return socks.(proxy.ContextDialer).DialContext(ctx, "tcp", addr)
+		conn, err := socks.(proxy.ContextDialer).DialContext(ctx, "tcp", addr)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, fmt.Errorf("SOCKS5 代理连接失败: %w", err)
+		}
+		return conn, nil
 	}
-	conn, err := dialer.DialContext(ctx, "tcp", endpoint.Host)
+	return dialHTTPProxy(ctx, dialer, addr, endpoint)
+}
+
+func dialHTTPProxy(ctx context.Context, dialer *net.Dialer, addr string, endpoint *url.URL) (net.Conn, error) {
+	raw, err := dialer.DialContext(ctx, "tcp", endpoint.Host)
 	if err != nil {
 		return nil, err
 	}
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	defer stop()
+	success := false
 	defer func() {
-		if err != nil {
-			_ = conn.Close()
+		if !success {
+			_ = raw.Close()
 		}
 	}()
 	deadline, _ := ctx.Deadline()
-	_ = conn.SetDeadline(deadline)
-	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: addr}, Host: addr}
+	_ = raw.SetDeadline(deadline)
+	var conn net.Conn = raw
+	if endpoint.Scheme == "https" {
+		secure := tls.Client(raw, &tls.Config{ServerName: endpoint.Hostname(), MinVersion: tls.VersionTLS12})
+		if err := secure.HandshakeContext(ctx); err != nil {
+			return nil, err
+		}
+		conn = secure
+	}
+	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: addr}, Host: addr, Header: make(http.Header)}
+	if endpoint.User != nil {
+		password, _ := endpoint.User.Password()
+		token := base64.StdEncoding.EncodeToString([]byte(endpoint.User.Username() + ":" + password))
+		req.Header.Set("Proxy-Authorization", "Basic "+token)
+	}
 	if err = req.Write(conn); err != nil {
 		return nil, err
 	}
@@ -86,18 +143,26 @@ func dialEntry(ctx context.Context, addr string, endpoint *url.URL) (net.Conn, e
 	var res *http.Response
 	res, err = http.ReadResponse(reader, req)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("无法读取 HTTP 代理响应")
 	}
-	if res.StatusCode != http.StatusOK {
-		err = fmt.Errorf("HTTP 代理拒绝连接（状态码 %d）", res.StatusCode)
-		return nil, err
+	if res.StatusCode == http.StatusProxyAuthRequired {
+		return nil, errors.New("HTTP 代理需要认证或拒绝了所填凭据（407）")
 	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP 代理拒绝连接（状态码 %d）", res.StatusCode)
+	}
+	if !stop() || ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	success = true
 	return bufferedConn{Conn: conn, reader: reader}, nil
 }
 
-func connectRoute(parent context.Context, addr string, config *ssh.ClientConfig, route *Route, timeout, heartbeat time.Duration) (*ssh.Client, error) {
-	ctx, cancel := context.WithTimeout(parent, timeout)
-	defer cancel()
+// openRoute establishes a transport to the target without starting its SSH handshake.
+func openRoute(ctx context.Context, addr string, route *Route, timings *[]RouteTiming) (net.Conn, net.Conn, func() bool, error) {
 	entry := addr
 	var endpoint *url.URL
 	var hops []Hop
@@ -108,33 +173,40 @@ func connectRoute(parent context.Context, addr string, config *ssh.ClientConfig,
 		}
 	}
 
+	entryStart := time.Now()
 	raw, err := dialEntry(ctx, entry, endpoint)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
+	}
+	if timings != nil && endpoint != nil {
+		*timings = append(*timings, RouteTiming{Stage: "proxy", Address: endpoint.Host, Millis: time.Since(entryStart).Milliseconds()})
 	}
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
-	defer stop()
-	deadline, _ := ctx.Deadline()
-	// 底层 TCP 的截止时间覆盖代理、每一跳及目标的 SSH 握手。
-	if err := raw.SetDeadline(deadline); err != nil {
-		_ = raw.Close()
-		return nil, err
-	}
-	connected := false
+	success := false
 	defer func() {
-		if !connected {
+		if !success {
+			stop()
 			_ = raw.Close()
 		}
 	}()
+	deadline, _ := ctx.Deadline()
+	// The entry connection bounds I/O through every nested SSH channel.
+	if err := raw.SetDeadline(deadline); err != nil {
+		return nil, nil, nil, err
+	}
 	var transport net.Conn = raw
 	for index, hop := range hops {
+		start := time.Now()
+		if index == 0 && endpoint == nil {
+			start = entryStart
+		}
 		hopConfig, _, _, err := clientConfig(hop.Target, hop.Options)
 		if err != nil {
-			return nil, fmt.Errorf("第 %d 跳认证配置: %w", index+1, err)
+			return nil, nil, nil, fmt.Errorf("第 %d 跳认证配置: %w", index+1, err)
 		}
 		relay, err := handshake(transport, targetAddress(hop.Target), hopConfig)
 		if err != nil {
-			return nil, fmt.Errorf("第 %d 跳 SSH 登录: %w", index+1, err)
+			return nil, nil, nil, fmt.Errorf("第 %d 跳 SSH 登录: %w", index+1, err)
 		}
 		next := addr
 		if index+1 < len(hops) {
@@ -142,8 +214,39 @@ func connectRoute(parent context.Context, addr string, config *ssh.ClientConfig,
 		}
 		transport, err = relay.Dial("tcp", next)
 		if err != nil {
-			return nil, fmt.Errorf("第 %d 跳转发到 %s: %w", index+1, next, err)
+			return nil, nil, nil, fmt.Errorf("第 %d 跳转发到 %s: %w", index+1, next, err)
 		}
+		if timings != nil {
+			*timings = append(*timings, RouteTiming{Stage: "jump", Hop: index + 1, Address: targetAddress(hop.Target), Millis: time.Since(start).Milliseconds()})
+		}
+	}
+	success = true
+	return transport, raw, stop, nil
+}
+
+func connectRoute(parent context.Context, addr string, config *ssh.ClientConfig, route *Route, timeout, heartbeat time.Duration, observe func([]RouteTiming)) (*ssh.Client, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	start := time.Now()
+	var timings []RouteTiming
+	var stages *[]RouteTiming
+	if observe != nil {
+		stages = &timings
+	}
+	transport, raw, stop, err := openRoute(ctx, addr, route, stages)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+	connected := false
+	defer func() {
+		if !connected {
+			_ = raw.Close()
+		}
+	}()
+	targetStart := start
+	if len(timings) > 0 {
+		targetStart = time.Now()
 	}
 	client, err := handshake(transport, addr, config)
 	if err != nil {
@@ -156,6 +259,9 @@ func connectRoute(parent context.Context, addr string, config *ssh.ClientConfig,
 	// The peer can close immediately after successful authentication.
 	_ = raw.SetDeadline(time.Time{})
 	connected = true
+	if observe != nil {
+		observe(append(timings, RouteTiming{Stage: "target", Address: addr, Millis: time.Since(targetStart).Milliseconds()}))
+	}
 
 	done := make(chan struct{})
 	go func() {
