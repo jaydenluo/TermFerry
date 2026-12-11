@@ -174,3 +174,11 @@ wails dev
 发布时更新 `wails.json` 的 `info.productVersion`，将升级日志中 `Unreleased` 的条目移入新版本小节，标题格式为 `## [vX.Y.Z] - YYYY-MM-DD`，并保留空的 `Unreleased` 小节。把发布改动提交到 `main` 后运行 `./scripts/release.sh`（需安装 `jq`）。脚本校验版本和升级日志，然后将提交和版本标签一起推送到 `origin`。加上 `--dry-run` 可预演推送。GitHub Actions 会构建 macOS、Windows 和 Linux 安装包，并将该版本的升级日志附在 Release 中。 [升级日志](CHANGELOG.md) · [发布工作流](.github/workflows/release.yml)
 
 更新器从 GitHub Pages 读取 `latest.json`，安装包从 GitHub Releases 下载并校验 SHA-256。首次上线时，在仓库的「Settings → Pages → Build and deployment」中选择「GitHub Actions」。更新清单工作流合入默认分支后，可手动运行一次「Publish update manifest」，为现有正式版生成清单。后续发布成功时会自动刷新。 [更新清单工作流](.github/workflows/update-manifest.yml)
+
+### 服务器端容器指标
+
+在「容器」页连接 Linux Docker 主机，在「资源趋势」标签安装采集器并查看历史。「容器列表」打开后会自动刷新即时指标。默认每 60 秒采样并保留 60 天，两项均可调整。采集器以独立 Docker 容器运行，指标写入服务器的 `termferry-container-metrics` 卷。桌面应用通过已有 SSH 连接读取历史。首版需要 cgroup v2 和有权运行 Docker 命令的 SSH 用户，默认采集 CPU、内存、CPU 限流与 OOM 次数，磁盘 I/O 可选。
+
+「Publish container collector」将同一个多架构镜像发布到腾讯云、GitHub Container Registry（GHCR）和 Docker Hub。部署时按腾讯云 → GHCR → Docker Hub 的顺序尝试已配置的仓库。供用户下载的仓库需允许公开拉取。删除或重建采集容器时保留同名数据卷，即可继续读取之前的历史和设置。可用 `docker stop termferry-collector` 暂停服务器采集，部署入口可以重新启动它。
+
+GHCR 使用 GitHub Actions 自带的令牌发布。首次发布后，在 GHCR 包设置中将其设为公开。要启用腾讯云和 Docker Hub，在 GitHub Actions 的仓库变量中设置 `COLLECTOR_DOCKERHUB_IMAGE`（`docker.io/jaydenluo/termferry-collector`）和 `COLLECTOR_TENCENT_IMAGE`（`ccr.ccs.tencentyun.com/jayden/termferry-collector`）。填入完整仓库地址即可，工作流会发布 `:latest` 和 `:v1` 标签，客户端安装时拉取 `:latest`。把发布凭据保存在 Actions Secrets 中，使用 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`、`TENCENT_REGISTRY_USERNAME` 和 `TENCENT_REGISTRY_PASSWORD`。

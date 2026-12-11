@@ -10,6 +10,27 @@ export interface ContextMenuItem {
   run(): void | Promise<void>;
   disabled?: boolean;
   danger?: boolean;
+  shortcut?: MenuShortcut;
+}
+
+export interface MenuShortcut {
+  key: string;
+  modifier?: 'Meta' | 'Control';
+  shift?: boolean;
+}
+
+export function matchesMenuShortcut(event: React.KeyboardEvent, shortcut: MenuShortcut) {
+  return !event.nativeEvent.isComposing && !event.repeat && !event.altKey
+    && event.metaKey === (shortcut.modifier === 'Meta')
+    && event.ctrlKey === (shortcut.modifier === 'Control')
+    && event.shiftKey === !!shortcut.shift
+    && event.key.toLowerCase() === shortcut.key.toLowerCase();
+}
+
+function shortcutLabel({ modifier, shift, key }: MenuShortcut) {
+  const label = key === 'Backspace' ? '⌫' : key;
+  if (modifier === 'Meta') return '⌘' + (shift ? '⇧' : '') + label;
+  return [modifier && 'Ctrl', shift && 'Shift', label].filter(Boolean).join('+');
 }
 
 type OpenMenu = (event: React.MouseEvent, label: string, groups: ContextMenuItem[][], anchor?: HTMLElement) => void;
@@ -162,6 +183,16 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
     };
   }, [menu]);
 
+  async function runItem(item: ContextMenuItem) {
+    setMenu(undefined);
+    menu?.origin?.focus({ preventScroll: true });
+    try {
+      await item.run();
+    } catch (error) {
+      toast.error(diagnostic(error));
+    }
+  }
+
   return (
     <MenuContext.Provider value={open}>
       {children}
@@ -169,7 +200,7 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
         <div
           ref={box}
           className={menu.label === t("快捷命令操作") ? 'ctx-menu ctx-menu-command'
-            : menu.label === t("远程文件操作") ? 'ctx-menu' : 'ctx-menu ctx-menu-compact'}
+            : menu.label === t("远程文件操作") ? 'ctx-menu ctx-menu-files' : 'ctx-menu ctx-menu-compact'}
           role="menu"
           tabIndex={-1}
           aria-label={menu.label}
@@ -183,6 +214,14 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
               menu.origin?.focus({ preventScroll: true });
               return;
             }
+            const shortcutItem = menu.groups.flat().find((item) =>
+              !item.disabled && item.shortcut && matchesMenuShortcut(event, item.shortcut));
+            if (shortcutItem) {
+              event.preventDefault();
+              event.stopPropagation();
+              void runItem(shortcutItem);
+              return;
+            }
             if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
             const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
             const current = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -193,27 +232,24 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
         >
           {menu.groups.map((group) => (
             <div className="ctx-group" role="group" key={group[0].label}>
-              {group.map(({ label, icon, run, disabled, danger }) => (
-                <button
-                  key={label}
-                  type="button"
-                  role="menuitem"
-                  className={danger ? 'ctx-item ctx-danger' : 'ctx-item'}
-                  disabled={disabled}
-                  onClick={async () => {
-                    setMenu(undefined);
-                    menu.origin?.focus({ preventScroll: true });
-                    try {
-                      await run();
-                    } catch (error) {
-                      toast.error(diagnostic(error));
-                    }
-                  }}
-                >
-                  {icon && <span className="ctx-item-icon" aria-hidden="true">{icon}</span>}
-                  {label}
-                </button>
-              ))}
+              {group.map((item) => {
+                const { label, icon, disabled, danger, shortcut } = item;
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    role="menuitem"
+                    className={'ctx-item' + (danger ? ' ctx-danger' : '') + (shortcut ? ' ctx-item-with-shortcut' : '')}
+                    disabled={disabled}
+                    aria-keyshortcuts={shortcut && [shortcut.modifier, shortcut.shift && 'Shift', shortcut.key].filter(Boolean).join('+')}
+                    onClick={() => void runItem(item)}
+                  >
+                    {icon && <span className="ctx-item-icon" aria-hidden="true">{icon}</span>}
+                    {label}
+                    {shortcut && <kbd aria-hidden="true">{shortcutLabel(shortcut)}</kbd>}
+                  </button>
+                );
+              })}
             </div>
           ))}
         </div>,

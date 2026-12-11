@@ -92,7 +92,7 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
   const [showKeyPaste, setShowKeyPaste] = useState(false);
   const [privateKeyText, setPrivateKeyText] = useState('');
   const busy = !!operation || pickingKey;
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{ message: string; connection?: boolean }>();
   const [tested, setTested] = useState(false);
   const [saved, setSaved] = useState(false);
   const auth = useConnectionChallenge();
@@ -119,7 +119,7 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
   const localKeys = keys.filter((key) => key.privateKeyPath);
   const passwordMode = connection.authMode === 'password' || connection.authMode === '';
   const legacy = server && !server.connection?.authMode;
-  const fail = (message: string, target: Page) => { setError(message); setPage(target); };
+  const fail = (message: string, target: Page) => { setError({ message }); setPage(target); };
 
   const pasteServer = (event: React.ClipboardEvent<HTMLDialogElement>) => {
     if (mode !== 'add' || busy || event.defaultPrevented) return;
@@ -138,7 +138,7 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
       setPasswordEdited(true);
       setReveal(false);
     }
-    setError('');
+    setError(undefined);
     setTested(false);
     setPage('basic');
   };
@@ -151,12 +151,12 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
 
   const pickKey = async () => {
     setPickingKey(true);
-    setError('');
+    setError(undefined);
     try {
       const path = await AppAPI.PickLocalPrivateKey();
       if (path) chooseKey('', path);
     } catch (error) {
-      setError(diagnostic(error));
+      setError({ message: diagnostic(error) });
     } finally {
       setPickingKey(false);
     }
@@ -171,12 +171,12 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
       setPassword(await AppAPI.RevealPassword(server.id));
       setReveal(true);
     } catch (error) {
-      setError(diagnostic(error));
+      setError({ message: diagnostic(error) });
     }
   };
 
   const run = async (action: SaveAction | 'test') => {
-    setError('');
+    setError(undefined);
     setTested(false);
     setSaved(false);
     const numberPort = Number(port);
@@ -243,7 +243,7 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
         }
       }
     } catch (error) {
-      setError(diagnostic(error));
+      setError({ message: diagnostic(error), connection: action === 'test' });
     } finally {
       if (flow) auth.stop(flow);
       setOperation(undefined);
@@ -408,13 +408,16 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
         </div>
         )}
       </div>
+      {page !== 'details' && error?.connection && (
+        <p className="hint server-test-connection-hint">{t("请检查服务器地址、端口和登录配置，确认网络可达。如需使用 VPN，请确认 VPN 已连接。")}</p>
+      )}
       {page !== 'details' && (
       <footer className="modal-footer server-dialog-footer">
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => run('test')}>
           {operation === 'test' ? t("测试中…") : t("测试连接")}
         </button>
         <div className={error ? 'server-test-error' : 'server-test-success'} role={error ? 'alert' : 'status'}>
-          {error || (tested ? t("SSH 连接成功") : saved ? t("已保存") : '')}
+          {error?.message || (tested ? t("SSH 连接成功") : saved ? t("已保存") : '')}
         </div>
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => run('save')}>

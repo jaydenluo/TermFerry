@@ -340,6 +340,19 @@ func (r *ServerRepo) List() ([]model.Server, error) {
 	return out, rows.Err()
 }
 
+// Rename 只更新服务器显示名称。
+func (r *ServerRepo) Rename(id, alias string) error {
+	result, err := r.db.sql.Exec(`UPDATE servers SET alias=?, updated_at=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM servers WHERE alias=? AND id<>?)`, alias, timeStr(time.Now()), id, alias, id)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count == 0 {
+		return fmt.Errorf("服务器不存在或别名已存在")
+	}
+	return err
+}
+
 // SetDefaultPath 只更新连接配置中的目录，保留同时变更的其他字段。
 func (r *ServerRepo) SetDefaultPath(id, directory string) error {
 	result, err := r.db.sql.Exec(`UPDATE servers SET connection=json_set(connection, '$.defaultPath', ?), updated_at=? WHERE id=?`, directory, timeStr(time.Now()), id)

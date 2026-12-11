@@ -23,21 +23,33 @@ import (
 
 const syncTasksKey = "file_sync_tasks"
 const syncComparisonPrefix = "file_sync_comparison:"
+const syncBaselinePrefix = syncComparisonPrefix + "baseline:"
+
+type syncBaseline struct {
+	Roots            [4]string
+	Left, Right      filesync.Endpoint
+	Include, Exclude string
+	Files            map[string]string
+}
 
 type syncPreview struct {
 	filesync.Preview
-	task      filesync.Task
-	expires   time.Time
-	leftHost  string
-	rightHost string
+	task        filesync.Task
+	expires     time.Time
+	roots       [4]string
+	snapshot    filesync.DirectorySnapshot
+	invalidated bool
+	baseline    *syncBaseline
 }
 
 type fileSyncState struct {
-	mu       sync.Mutex
-	preview  *syncPreview
-	progress filesync.Progress
-	cancel   context.CancelFunc
-	retry    *syncRetry
+	mu         sync.Mutex
+	preview    *syncPreview
+	progress   filesync.Progress
+	cancel     context.CancelFunc
+	comparison *filesync.Operation
+	transfer   *filesync.Operation
+	retry      *syncRetry
 }
 
 type syncRetry struct {
@@ -95,6 +107,9 @@ func (s *Service) defaultFileSyncName(task filesync.Task) string {
 		}
 		return host + " · " + path.Base(endpoint.Path)
 	}
+	if task.Policy == "two-way" {
+		return label(task.Left) + " ↔ " + label(task.Right)
+	}
 	source, target := task.Left, task.Right
 	if task.Direction == "left" {
 		source, target = target, source
@@ -126,6 +141,26 @@ func (s *Service) saveFileSyncTask(task filesync.Task, resultOnly bool) (filesyn
 		task = tasks[index]
 	} else {
 		task.LastRun, task.LastResult = tasks[index].LastRun, tasks[index].LastResult
+		if state := &s.fileSync; state.cancel != nil && state.progress.TaskID == task.ID {
+			return task, errors.New("请等待文件同步结束")
+		}
+		old := tasks[index]
+		if old.Policy != task.Policy {
+			if err := s.settings.Delete(syncBaselinePrefix + task.ID); err != nil {
+				return task, err
+			}
+		}
+		if !sameSyncConfig(old, task) {
+			if plan := s.fileSync.preview; plan != nil && plan.task.ID == task.ID {
+				if sameSyncScan(plan.task, task) {
+					retained := *plan
+					retained.invalidated = true
+					s.fileSync.preview = &retained
+				} else {
+					s.fileSync.preview = nil
+				}
+			}
+		}
 		tasks[index] = task
 	}
 	return task, s.writeFileSyncTasks(tasks)
@@ -141,10 +176,22 @@ func (s *Service) DeleteFileSyncTask(id string) error {
 		return err
 	}
 	tasks = slices.DeleteFunc(tasks, func(task filesync.Task) bool { return task.ID == id })
+	if state.cancel != nil && state.progress.TaskID == id {
+		return errors.New("请等待文件同步结束")
+	}
+	if err := s.settings.Delete(syncBaselinePrefix + id); err != nil {
+		return err
+	}
 	if err := s.settings.Delete(syncComparisonPrefix + id); err != nil {
 		return err
 	}
-	return s.writeFileSyncTasks(tasks)
+	if err := s.writeFileSyncTasks(tasks); err != nil {
+		return err
+	}
+	if state.preview != nil && state.preview.task.ID == id {
+		state.preview = nil
+	}
+	return nil
 }
 
 // LastFileSyncComparison 返回保存的比较清单，供重新打开任务时查看。
@@ -183,7 +230,7 @@ func (s *Service) openSyncTree(ctx context.Context, endpoint filesync.Endpoint, 
 		return nil, err
 	}
 	var publicKey ssh.PublicKey
-	conn, _, fingerprint, err := s.dialWorkspace(server, "", prompt, func(key ssh.PublicKey) { publicKey = key })
+	conn, _, fingerprint, err := s.dialWorkspaceContext(ctx, server, "", prompt, func(key ssh.PublicKey) { publicKey = key })
 	if err != nil {
 		return nil, err
 	}
@@ -252,52 +299,155 @@ func (s *Service) withSyncTrees(ctx context.Context, task filesync.Task, prompt 
 	return run(left, right)
 }
 
-func syncDirection(task filesync.Task, left, right *syncTree) (*syncTree, *syncTree) {
-	if task.Direction == "left" {
-		return right, left
-	}
-	return left, right
-}
-
 // PreviewFileSync 扫描两侧目录并生成需要确认的文件变更。
 func (s *Service) PreviewFileSync(task filesync.Task, prompt AuthPrompt, updates ...func(filesync.ScanProgress)) (filesync.Preview, error) {
+	return s.previewFileSync(task, "", prompt, updates...)
+}
+
+// ReplanFileSync builds a new plan from the specified preview's directory listing.
+func (s *Service) ReplanFileSync(task filesync.Task, previewID string, prompt AuthPrompt) (filesync.Preview, error) {
+	if previewID == "" {
+		return filesync.Preview{}, errors.New("同步预览已失效，请重新比较")
+	}
+	return s.previewFileSync(task, previewID, prompt)
+}
+
+func (s *Service) previewFileSync(task filesync.Task, previewID string, prompt AuthPrompt, updates ...func(filesync.ScanProgress)) (filesync.Preview, error) {
 	if err := filesync.Validate(task); err != nil {
 		return filesync.Preview{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
 	plan := syncPreview{task: task}
-	err := s.withSyncTrees(ctx, task, prompt, func(left, right *syncTree) error {
-		plan.LeftRoot, plan.RightRoot = left.root, right.root
-		plan.leftHost, plan.rightHost = left.host, right.host
-		source, target := syncDirection(task, left, right)
+	state := &s.fileSync
+	state.mu.Lock()
+	if state.cancel != nil {
+		state.mu.Unlock()
+		return filesync.Preview{}, errors.New("已有文件同步正在运行")
+	}
+	var cached *syncPreview
+	if previewID != "" {
+		cached = state.preview
+		if cached == nil || cached.ID != previewID || time.Now().After(cached.expires) ||
+			cached.task.ID != task.ID || !sameSyncScan(cached.task, task) {
+			state.mu.Unlock()
+			return filesync.Preview{}, errors.New("同步预览已失效，请重新比较")
+		}
+		plan.LeftRoot, plan.RightRoot = cached.LeftRoot, cached.RightRoot
+		plan.roots, plan.snapshot, plan.expires = cached.roots, cached.snapshot, cached.expires
+	}
+	rawBaseline := ""
+	if task.Policy == "two-way" && task.ID != "" {
+		rawBaseline = s.settings.Get(syncBaselinePrefix+task.ID, "")
+	}
+	if state.comparison != nil {
+		state.mu.Unlock()
+		return filesync.Preview{}, errors.New("已有目录比较正在运行")
+	}
+	ctx, operation := filesync.NewOperation(5 * time.Minute)
+	state.comparison = operation
+	defer func() {
+		operation.Stop()
+		state.mu.Lock()
+		state.comparison = nil
+		state.mu.Unlock()
+	}()
+	state.mu.Unlock()
+	compare := func(left, right filesync.Tree) error {
 		var err error
-		plan.Changes, err = filesync.Compare(ctx, task, source.Tree, target.Tree, updates...)
+		if task.Policy != "two-way" {
+			plan.Changes, plan.Directories, err = plan.snapshot.CompareOneWay(ctx, task)
+			return err
+		}
+
+		baseline := syncBaseline{Roots: plan.roots, Left: task.Left, Right: task.Right, Include: task.Include, Exclude: task.Exclude}
+		var saved syncBaseline
+		if rawBaseline != "" {
+			if err := json.Unmarshal([]byte(rawBaseline), &saved); err != nil {
+				return err
+			}
+		}
+		previous := saved.Files
+		if saved.Roots != baseline.Roots || saved.Left != baseline.Left || saved.Right != baseline.Right ||
+			saved.Include != baseline.Include || saved.Exclude != baseline.Exclude {
+			previous = nil
+		}
+		plan.Changes, baseline.Files, plan.Directories, plan.snapshot, err = plan.snapshot.CompareTwoWay(ctx, left, right, previous)
+		plan.baseline = &baseline
 		return err
-	})
+	}
+
+	var err error
+	if cached != nil && (task.Policy != "two-way" || plan.snapshot.HasDigests()) {
+		err = compare(nil, nil)
+	} else {
+		err = s.withSyncTrees(ctx, task, prompt, func(left, right *syncTree) error {
+			roots := syncTreeRoots(left, right)
+			if cached != nil {
+				if roots != plan.roots {
+					return errors.New("连接或目录已变更，请重新比较")
+				}
+			} else {
+				plan.LeftRoot, plan.RightRoot, plan.roots = left.root, right.root, roots
+				var scanErr error
+				plan.snapshot, scanErr = filesync.ScanForPreview(ctx, task, left.Tree, right.Tree, updates...)
+				if scanErr != nil {
+					return scanErr
+				}
+			}
+			return compare(left.Tree, right.Tree)
+		})
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		return filesync.Preview{}, cause
+	}
 	if err != nil {
 		return filesync.Preview{}, err
 	}
+	if err := filesync.Checkpoint(ctx); err != nil {
+		return filesync.Preview{}, context.Cause(ctx)
+	}
 	now := time.Now()
 	plan.ID = uuid.NewString()
-	plan.expires = now.Add(15 * time.Minute)
-	state := &s.fileSync
+	if cached == nil {
+		plan.expires = now.Add(15 * time.Minute)
+	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	if err := context.Cause(ctx); err != nil {
+		return filesync.Preview{}, err
+	}
+	if state.cancel != nil {
+		return filesync.Preview{}, errors.New("已有文件同步正在运行")
+	}
+	if cached != nil && (state.preview != cached || time.Now().After(cached.expires)) {
+		return filesync.Preview{}, errors.New("同步预览已失效，请重新比较")
+	}
 	if task.ID != "" {
 		tasks, err := s.ListFileSyncTasks()
 		if err != nil {
 			return filesync.Preview{}, err
 		}
-		if !slices.ContainsFunc(tasks, func(item filesync.Task) bool { return item.ID == task.ID }) {
-			return filesync.Preview{}, errors.New("同步任务已删除")
+		if !slices.ContainsFunc(tasks, func(item filesync.Task) bool { return item.ID == task.ID && sameSyncConfig(item, task) }) {
+			return filesync.Preview{}, errors.New("同步任务已修改或删除，请重新比较")
+		}
+		if plan.baseline != nil {
+			if s.settings.Get(syncBaselinePrefix+task.ID, "") != rawBaseline {
+				return filesync.Preview{}, errors.New("同步状态已变更，请重新比较")
+			}
+			if err := s.saveSyncBaseline(task.ID, plan.baseline); err != nil {
+				return filesync.Preview{}, err
+			}
+		}
+		direction := task.Direction
+		if task.Policy == "two-way" {
+			direction = task.Policy
 		}
 		data, err := json.Marshal(filesync.Comparison{
-			ComparedAt: now.Format(time.RFC3339),
-			Direction:  task.Direction,
-			Changes:    plan.Changes,
-			LeftRoot:   plan.LeftRoot,
-			RightRoot:  plan.RightRoot,
+			ComparedAt:  now.Format(time.RFC3339),
+			Direction:   direction,
+			Changes:     plan.Changes,
+			Directories: plan.Directories,
+			LeftRoot:    plan.LeftRoot,
+			RightRoot:   plan.RightRoot,
 		})
 		if err != nil {
 			return filesync.Preview{}, err
@@ -310,16 +460,44 @@ func (s *Service) PreviewFileSync(task filesync.Task, prompt AuthPrompt, updates
 	return plan.Preview, nil
 }
 
+func syncHostIdentity(tree *syncTree) string {
+	return fmt.Sprintf("%s|%s|%d|%s", tree.host, tree.endpoint.Host, tree.endpoint.Port, tree.endpoint.User)
+}
+
+func syncTreeRoots(left, right *syncTree) [4]string {
+	return [4]string{left.root, right.root, syncHostIdentity(left), syncHostIdentity(right)}
+}
+
+func sameSyncScan(a, b filesync.Task) bool {
+	return a.Left == b.Left && a.Right == b.Right && a.Include == b.Include && a.Exclude == b.Exclude &&
+		a.SyncEmptyDirectories == b.SyncEmptyDirectories
+}
+
+func sameSyncConfig(a, b filesync.Task) bool {
+	return sameSyncScan(a, b) && a.Direction == b.Direction && a.Policy == b.Policy && a.Transport == b.Transport
+}
+
+func (s *Service) saveSyncBaseline(id string, baseline *syncBaseline) error {
+	data, err := json.Marshal(baseline)
+	if err != nil {
+		return err
+	}
+	return s.settings.Set(syncBaselinePrefix+id, string(data))
+}
+
 // StartFileSync 执行预览中明确选中的文件变更。
-func (s *Service) StartFileSync(id string, selected []string, prompt AuthPrompt) (filesync.Progress, error) {
+func (s *Service) StartFileSync(id string, selected []string, prompt AuthPrompt, decisions ...map[string]string) (filesync.Progress, error) {
 	state := &s.fileSync
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	if state.cancel != nil {
 		return filesync.Progress{}, errors.New("已有文件同步正在运行")
 	}
+	if state.comparison != nil {
+		return filesync.Progress{}, errors.New("已有目录比较正在运行")
+	}
 	plan := state.preview
-	if plan == nil || plan.ID != id || time.Now().After(plan.expires) {
+	if plan == nil || plan.invalidated || plan.ID != id || time.Now().After(plan.expires) {
 		return filesync.Progress{}, errors.New("同步预览已失效，请重新比较")
 	}
 	chosen := make(map[string]bool, len(selected))
@@ -332,14 +510,33 @@ func (s *Service) StartFileSync(id string, selected []string, prompt AuthPrompt)
 		if !chosen[change.Path] {
 			continue
 		}
-		changes = append(changes, change)
-		progress.TotalBytes += change.Bytes
+		choice := ""
+		if len(decisions) > 0 {
+			choice = decisions[0][change.Path]
+		}
+		resolved, err := change.Resolve(choice)
+		if err != nil {
+			return filesync.Progress{}, fmt.Errorf("%s: %w", change.Path, err)
+		}
+		changes = append(changes, resolved)
+		progress.TotalBytes += resolved.Bytes
 	}
 	if len(changes) == 0 || len(changes) != len(chosen) {
 		return filesync.Progress{}, errors.New("请选择预览中的文件变更")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	state.cancel = cancel
+	// Run transfers before deletions, including deletes chosen during conflict resolution.
+	slices.SortStableFunc(changes, func(a, b filesync.Change) int {
+		if (a.Action == "delete") == (b.Action == "delete") {
+			return 0
+		}
+		if a.Action == "delete" {
+			return 1
+		}
+		return -1
+	})
+	ctx, operation := filesync.NewOperation(0)
+	state.cancel = operation.Stop
+	state.transfer = operation
 	state.retry = &syncRetry{task: plan.task, remaining: map[string]string{}}
 	for _, change := range changes {
 		state.retry.remaining[change.Path] = change.Action
@@ -347,7 +544,7 @@ func (s *Service) StartFileSync(id string, selected []string, prompt AuthPrompt)
 	state.preview = nil
 	progress.Total = len(changes)
 	state.progress = progress
-	go s.runFileSync(ctx, cancel, plan, changes, prompt)
+	go s.runFileSync(ctx, operation.Stop, plan, changes, prompt)
 	return progress, nil
 }
 
@@ -355,39 +552,66 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 	defer cancel()
 	state := &s.fileSync
 	err := s.withSyncTrees(ctx, plan.task, prompt, func(left, right *syncTree) error {
-		if left.root != plan.LeftRoot || right.root != plan.RightRoot || left.host != plan.leftHost || right.host != plan.rightHost {
+		if syncTreeRoots(left, right) != plan.roots {
 			return errors.New("连接或目录已变更，请重新比较")
 		}
-		source, target := syncDirection(plan.task, left, right)
-		var transfer []filesync.StagedTransfer
+		if plan.baseline != nil && (syncHostIdentity(left) != plan.baseline.Roots[2] || syncHostIdentity(right) != plan.baseline.Roots[3]) {
+			return errors.New("连接或目录已变更，请重新比较")
+		}
+		directions := map[string][2]*syncTree{"left": {left, right}, "right": {right, left}}
+		sideFor := func(change filesync.Change) string {
+			if change.Direction != "" {
+				return change.Direction
+			}
+			if plan.task.Direction == "left" {
+				return "right"
+			}
+			return "left"
+		}
+		transfers := map[string][]filesync.StagedTransfer{}
 		workers := 4
-		switch plan.task.Transport {
-		case "rsync", "direct":
-			if !slices.ContainsFunc(changes, func(change filesync.Change) bool {
-				return change.Action == "copy" || change.Action == "replace"
-			}) {
-				break
-			}
-			copyFile, cleanup, err := filesync.NewRsyncTransfer(ctx, source.endpoint, target.endpoint, plan.task.Transport == "direct")
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			transfer = append(transfer, copyFile)
+		if plan.task.Transport == "rsync" || plan.task.Transport == "direct" {
 			workers = 2
+			for _, change := range changes {
+				side := sideFor(change)
+				if len(transfers[side]) != 0 || change.Action != "copy" && change.Action != "replace" {
+					continue
+				}
+				pair := directions[side]
+				copyFile, cleanup, err := filesync.NewRsyncTransfer(ctx, pair[0].endpoint, pair[1].endpoint, plan.task.Transport == "direct")
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+				transfers[side] = []filesync.StagedTransfer{copyFile}
+			}
 		}
 
 		apply := func(change filesync.Change) {
+			if err := filesync.Checkpoint(ctx); err != nil {
+				return
+			}
 			state.mu.Lock()
 			state.progress.Current = change.Path
 			state.mu.Unlock()
-			err := filesync.Apply(ctx, source.Tree, target.Tree, change, func(n int64) {
+			side := sideFor(change)
+			pair := directions[side]
+			synced, err := filesync.ApplyResolved(filesync.WithoutPause(ctx), pair[0].Tree, pair[1].Tree, change, func(n int64) {
 				state.mu.Lock()
 				state.progress.Bytes += n
 				state.mu.Unlock()
-			}, transfer...)
+			}, transfers[side]...)
 			state.mu.Lock()
 			defer state.mu.Unlock()
+			if plan.baseline != nil {
+				for name, digest := range synced {
+					if digest == "" {
+						delete(plan.baseline.Files, name)
+					} else {
+						plan.baseline.Files[name] = digest
+					}
+				}
+			}
 			if err == nil {
 				state.progress.Completed++
 				delete(state.retry.remaining, change.Path)
@@ -442,6 +666,11 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 	if errors.Is(err, io.EOF) && ctx.Err() == nil {
 		state.progress.Errors = append(state.progress.Errors, "SFTP 连接已断开")
 	}
+	if plan.baseline != nil && plan.task.ID != "" {
+		if err := s.saveSyncBaseline(plan.task.ID, plan.baseline); err != nil {
+			state.progress.Errors = append(state.progress.Errors, "保存双向同步状态: "+err.Error())
+		}
+	}
 	state.progress.State = "success"
 	if ctx.Err() != nil {
 		state.progress.State = "cancelled"
@@ -449,7 +678,7 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 		state.progress.State = "failed"
 	}
 	state.progress.Current = ""
-	state.progress.Retryable = state.progress.State != "success" && len(state.retry.remaining) > 0
+	state.progress.Retryable = plan.baseline == nil && state.progress.State != "success" && len(state.retry.remaining) > 0
 	if !state.progress.Retryable {
 		state.retry = nil
 	}
@@ -462,6 +691,8 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 		}
 	}
 	state.cancel = nil
+	state.transfer = nil
+	state.progress.Paused = false
 }
 
 // FileSyncProgress 返回当前或最近一次同步的进度。
@@ -482,6 +713,33 @@ func (s *Service) CancelFileSync() {
 	if state.cancel != nil {
 		state.cancel()
 	}
+}
+
+// SetFileSyncPaused pauses or resumes an active file sync operation.
+func (s *Service) SetFileSyncPaused(comparison, paused bool) bool {
+	state := &s.fileSync
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if comparison {
+		return state.comparison != nil && state.comparison.SetPaused(paused)
+	}
+	if state.transfer == nil || !state.transfer.SetPaused(paused) {
+		return false
+	}
+	state.progress.Paused = paused
+	return true
+}
+
+// StopFileSyncComparison cancels an in-flight comparison, including a paused one.
+func (s *Service) StopFileSyncComparison() bool {
+	state := &s.fileSync
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.comparison == nil {
+		return false
+	}
+	state.comparison.Stop()
+	return true
 }
 
 // RetryFileSync rebuilds a fresh comparison and retries only unfinished selected paths.
@@ -508,7 +766,7 @@ func (s *Service) RetryFileSync(id string, prompt AuthPrompt, scan func(filesync
 			return filesync.Progress{}, errors.New("同步任务已删除")
 		}
 		saved := tasks[index]
-		if saved.Left != task.Left || saved.Right != task.Right || saved.Direction != task.Direction || saved.Policy != task.Policy || saved.Transport != task.Transport || saved.Include != task.Include || saved.Exclude != task.Exclude || saved.SyncEmptyDirectories != task.SyncEmptyDirectories {
+		if !sameSyncConfig(saved, task) {
 			return filesync.Progress{}, errors.New("同步任务已修改，请重新比较目录")
 		}
 	}
@@ -521,6 +779,10 @@ func (s *Service) RetryFileSync(id string, prompt AuthPrompt, scan func(filesync
 		original, selected := remaining[change.Path]
 		if !selected {
 			continue
+		}
+		if change.Review {
+			// A fresh preview cannot reuse an earlier overwrite approval.
+			return filesync.Progress{}, errors.New("请重新比较并确认要覆盖的文件")
 		}
 		if change.Action == original || ((original == "copy" || original == "replace") && (change.Action == "copy" || change.Action == "replace")) {
 			paths = append(paths, change.Path)

@@ -1,6 +1,6 @@
 import { diagnostic, t } from '../i18n';
 import { useEffect, useId, useRef, useState } from 'react';
-import { CanDownloadCodexInstaller, DeleteCodexAPIKey, GetCodexInstallation, InstallCodex, ReadCodexAPIKey, RemoveCodex, SaveCodexAPIKey } from '../../wailsjs/go/main/App';
+import { CanDownloadCodexInstaller, DeleteCodexAPIKey, GetCodexInstallation, InstallCodex, ReadCodexAPIKey, RemoveCodex, RepairCodexCommand, SetCodexCopyPatch, SaveCodexAPIKey } from '../../wailsjs/go/main/App';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import type { WorkspaceInfo } from '../types';
 
@@ -140,6 +140,43 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
     }
   }
 
+  async function toggleCopyPatch() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    const enabled = !installation?.copyPatched;
+    setStage(enabled ? t("正在关闭 Codex 备用屏幕模式…") : t("正在撤销复制补丁…"));
+    try {
+      await SetCodexCopyPatch(info.workspaceId, enabled);
+      setInstallation((current) => current && { ...current, copyPatched: enabled });
+      setNotice(enabled ? t("已关闭 Codex 备用屏幕模式。请退出并重新运行 Codex，再用鼠标选中输出文字复制。")
+        : t("已撤销复制补丁。请退出并重新运行 Codex。"));
+    } catch (failure) {
+      setError(diagnostic(failure));
+    } finally {
+      setStage('');
+      setBusy(false);
+    }
+  }
+
+  async function repairCommand() {
+    if (busy) return;
+    setError('');
+    setNotice('');
+    setStage(t("正在检查终端中的 codex 命令…"));
+    setBusy(true);
+    try {
+      const version = await RepairCodexCommand(info.workspaceId);
+      setNotice(t("已验证新终端可运行 {0}。", version));
+    } catch (failure) {
+      setError(diagnostic(failure));
+    } finally {
+      setStage('');
+      setBusy(false);
+    }
+  }
+
   async function remove() {
     if (busy) return;
     setError('');
@@ -202,6 +239,11 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
               setError('');
               selectAddress(readAddressHistory()[0] ?? defaultAddress);
             }}>{t("换 API Key")}</button>
+            <button type="button" className="btn btn-ghost" disabled={busy}
+              onClick={() => void repairCommand()}>{t("检查并修复命令")}</button>
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void toggleCopyPatch()}>
+              {installation?.copyPatched ? t("撤销复制补丁") : t("修复复制补丁")}
+            </button>
             <button type="button" className="btn btn-danger" disabled={busy} onClick={() => {
               setNotice('');
               setError('');

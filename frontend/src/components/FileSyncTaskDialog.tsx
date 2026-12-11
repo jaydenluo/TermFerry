@@ -1,4 +1,5 @@
 import { diagnostic, t } from '../i18n';
+import FileSyncDirection, { getSyncDirection, syncDirectionSettings } from './FileSyncDirection';
 import Dropdown from './Dropdown';
 import FileSyncDirectoryDialog from './FileSyncDirectoryDialog';
 import React, { useEffect, useRef, useState } from 'react';
@@ -67,10 +68,11 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
   function endpointEditor(side: 'left' | 'right') {
     const endpoint = draft[side];
     const title = side === 'left' ? t("左侧") : t("右侧");
+    const twoWay = draft.policy === 'two-way';
     const source = side === 'left' ? draft.direction === 'right' : draft.direction === 'left';
     return (
       <fieldset className="sync-endpoint" disabled={!!pending}>
-        <legend>{title} · {source ? t("源目录") : t("目标目录")}</legend>
+        <legend>{title}{!twoWay && (source ? " · " + t("源目录") : " · " + t("目标目录"))}</legend>
         <label className="field">
           <span className="field-label">{title}{t("位置")}</span>
           <Dropdown className="input" value={endpoint.serverId} onValueChange={(value) => editEndpoint(side, { serverId: value, path: '' })}>
@@ -128,14 +130,13 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
           </label>
           <div className="sync-endpoints">
             {endpointEditor('left')}
-            <button type="button" className="btn btn-ghost sync-direction" aria-label={draft.direction === 'right' ? t("向右同步，点击改为向左") : t("向左同步，点击改为向右")}
-              disabled={!!pending} onClick={() => setDraft({ ...draft, direction: draft.direction === 'right' ? 'left' : 'right' })}>
-              <strong aria-hidden="true">{draft.direction === 'right' ? '→' : '←'}</strong>
-              {draft.direction === 'right' ? t("向右同步") : t("向左同步")}
-            </button>
+            <FileSyncDirection value={getSyncDirection(draft)} disabled={!!pending}
+              onChange={(direction) => setDraft((current) => ({ ...current, ...syncDirectionSettings(current, direction) }))} />
             {endpointEditor('right')}
           </div>
-          <fieldset className="sync-choice-group" disabled={!!pending} aria-describedby="sync-policy-help">
+          {draft.policy === 'two-way' ? (
+            <p className="field-hint sync-direction-help">{t("同步两侧各自的修改。同名文件首次不一致或两侧都修改时，由你选择保留的版本。删除需单独确认。")}</p>
+          ) : <fieldset className="sync-choice-group" disabled={!!pending} aria-describedby="sync-policy-help">
             <legend className="field-label">{t("策略")}</legend>
             <div className="sync-choice-row">
               {[
@@ -150,7 +151,7 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
               ))}
             </div>
             <span className="field-hint" id="sync-policy-help">{draft.policy === 'mirror' ? t("覆盖有差异的文件。目标侧独有文件需在预览中勾选后才会删除。") : t("复制缺失文件，更新源侧较新的文件，保留目标侧独有文件。")}</span>
-          </fieldset>
+          </fieldset>}
           <label className="field">
             <span className="checkbox-inline">
               <input type="checkbox" checked={!!draft.syncEmptyDirectories} disabled={!!pending}
@@ -165,22 +166,30 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
               aria-describedby="sync-transport-help" disabled={!!pending}>
               <div className="sync-choice-row">
                 {[
-                  { value: 'sftp', label: 'SFTP 加速', disabled: false },
-                  { value: 'rsync', label: 'rsync 差量传输', disabled: bothRemote },
-                  { value: 'direct', label: '服务器直传（rsync）', disabled: !bothRemote },
-                ].map(({ value, label, disabled }) => (
-                  <label className="sync-choice" key={value}>
-                    <input type="radio" name="sync-transport" value={value} checked={transport === value}
-                      disabled={disabled} onChange={() => setDraft({ ...draft, transport: value })} />
-                    {t(label)}
-                  </label>
+                  { value: 'sftp', label: 'SFTP 加速' },
+                  { value: 'rsync', label: 'rsync 差量传输', reason: bothRemote ? t("rsync 差量传输要求至少一侧为本机目录。") : undefined },
+                  { value: 'direct', label: '服务器直传（rsync）', reason: !bothRemote ? t("服务器直传要求左右两侧都选择远程服务器。") : undefined },
+                ].map(({ value, label, reason }) => (
+                  <div className="sync-transport-choice" key={value} tabIndex={reason ? 0 : undefined}
+                    aria-describedby={reason ? `sync-transport-${value}-reason` : undefined}>
+                    <label className="sync-choice">
+                      <input type="radio" name="sync-transport" value={value} checked={transport === value}
+                        disabled={!!reason} onChange={() => setDraft({ ...draft, transport: value })} />
+                      {t(label)}
+                    </label>
+                    {reason && (
+                      <span className="sync-transport-reason" id={`sync-transport-${value}-reason`} role="tooltip">
+                        {reason}
+                      </span>
+                    )}
+                  </div>
                 ))}
               </div>
               <span className="field-hint" id="sync-transport-help">
                 {transport === 'direct'
                   ? t("适合两台远程主机之间同步。文件由源主机直接发到目标主机，已有文件可按数据块更新。两台主机都需安装 rsync 3.x，且源主机能用 SSH 密钥登录目标主机。")
                   : transport === 'rsync'
-                    ? t("适合反复同步只改动一部分的大文件。目标侧已有文件时会复用相同的数据块，新文件会完整传输。本机需安装 rsync 3.x。连接远程主机时，远端也需安装 rsync 3.x，并能用本机 OpenSSH 的密钥登录。")
+                    ? t("适合反复同步只改动一部分的大文件。目标侧已有文件时会复用相同的数据块，新文件会完整传输。本机与远程主机需安装 rsync 3.x，传输复用软件已认证的 SSH 连接。")
                     : t("适合日常同步，无需安装 rsync。大文件分块流水写入，多个小文件并行传输。两台远程主机之间的文件会经本机中转。")}
               </span>
             </fieldset>

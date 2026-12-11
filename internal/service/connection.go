@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -180,6 +181,10 @@ func (s *Service) configureAuth(srv *model.Server, target *sshx.Target, password
 }
 
 func (s *Service) dialWorkspace(srv *model.Server, password string, prompt AuthPrompt, observers ...func(ssh.PublicKey)) (*ssh.Client, string, string, error) {
+	return s.dialWorkspaceContext(context.Background(), srv, password, prompt, observers...)
+}
+
+func (s *Service) dialWorkspaceContext(ctx context.Context, srv *model.Server, password string, prompt AuthPrompt, observers ...func(ssh.PublicKey)) (*ssh.Client, string, string, error) {
 	target, err := s.connectionTarget(srv, prompt)
 	if err != nil {
 		return nil, "", "", err
@@ -188,7 +193,7 @@ func (s *Service) dialWorkspace(srv *model.Server, password string, prompt AuthP
 	if err != nil {
 		return nil, "", "", err
 	}
-	opts := sshx.Options{AuthMethod: method, ExpectedHostKey: srv.HostKeyFingerprint, Timeout: 20 * time.Second}
+	opts := sshx.Options{AuthMethod: method, ExpectedHostKey: srv.HostKeyFingerprint, Timeout: 20 * time.Second, RetryEarlyHandshake: true}
 	if len(observers) != 0 {
 		opts.ObserveHostKey = observers[0]
 	}
@@ -198,10 +203,10 @@ func (s *Service) dialWorkspace(srv *model.Server, password string, prompt AuthP
 	if method == "" {
 		opts.AuthMethod = sshx.AuthPublicKey
 	}
-	conn, fp, err := sshx.Dial(target, opts)
-	if err != nil && method == "" && target.Password != "" {
+	conn, fp, err := sshx.DialContext(ctx, target, opts)
+	if err != nil && method == "" && target.Password != "" && sshx.CanFallbackToPassword(err) {
 		opts.AuthMethod = sshx.AuthPassword
-		conn, fp, err = sshx.Dial(target, opts)
+		conn, fp, err = sshx.DialContext(ctx, target, opts)
 	}
 	if err != nil {
 		return nil, "", "", err

@@ -2,6 +2,7 @@
 package sshx
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -71,6 +72,8 @@ type Options struct {
 	ObserveHostKey func(ssh.PublicKey)
 	// Timeout 连接超时
 	Timeout time.Duration
+	// RetryEarlyHandshake retries transport closure before the server host key arrives.
+	RetryEarlyHandshake bool
 }
 
 // Client 是已建立的 SSH 连接。
@@ -171,11 +174,20 @@ func RunOn(conn *ssh.Client, cmd string) (string, int, error) {
 // SFTP 与流式会话（终端）需要拿到 *ssh.Client 自行开通道，
 // 因此单独暴露这个入口；主机密钥校验策略与 Connect 完全一致。
 func Dial(t Target, opts Options) (*ssh.Client, string, error) {
-	conn, fingerprint, _, err := dialSSH(t, opts)
-	if err != nil {
-		return nil, "", err
-	}
-	return conn, fingerprint, nil
+	return DialContext(context.Background(), t, opts)
+}
+
+// CanFallbackToPassword excludes server identity and interrupted connection errors.
+func CanFallbackToPassword(err error) bool {
+	return !errors.Is(err, errEarlyHandshakeClosed) && !errors.Is(err, ErrHostKeyMismatch) &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
+// DialContext cancels connection setup when ctx ends. The caller owns the
+// returned connection and controls its lifetime after setup.
+func DialContext(ctx context.Context, t Target, opts Options) (*ssh.Client, string, error) {
+	conn, fingerprint, _, err := dialSSHContext(ctx, t, opts)
+	return conn, fingerprint, err
 }
 
 // dialSSH 建立底层 SSH 连接，返回原始客户端、主机密钥指纹与实际使用的认证方式。
@@ -183,6 +195,10 @@ func Dial(t Target, opts Options) (*ssh.Client, string, error) {
 // Connect、StreamSession、SFTP 都复用这个函数，
 // 保证三种连接方式的主机密钥校验策略完全一致。
 func dialSSH(t Target, opts Options) (*ssh.Client, string, AuthMethod, error) {
+	return dialSSHContext(context.Background(), t, opts)
+}
+
+func dialSSHContext(ctx context.Context, t Target, opts Options) (*ssh.Client, string, AuthMethod, error) {
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = 15 * time.Second
@@ -196,11 +212,31 @@ func dialSSH(t Target, opts Options) (*ssh.Client, string, AuthMethod, error) {
 		return nil, "", "", err
 	}
 	addr := net.JoinHostPort(t.Host, fmt.Sprintf("%d", t.Port))
-	conn, err := connectRoute(addr, cfg, t.Route, timeout, t.Heartbeat)
+	var conn *ssh.Client
+	for attempt := 0; ; attempt++ {
+		conn, err = connectRoute(ctx, addr, cfg, t.Route, timeout, t.Heartbeat)
+		if err != nil && ctx.Err() != nil {
+			return nil, "", "", ctx.Err()
+		}
+		if !opts.RetryEarlyHandshake || !errors.Is(err, errEarlyHandshakeClosed) || attempt >= 2 {
+			break
+		}
+		delay := 350 * time.Millisecond * time.Duration(1<<attempt)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, "", "", ctx.Err()
+		case <-timer.C:
+		}
+	}
 	if err != nil {
 		if strings.Contains(err.Error(), "unable to authenticate") ||
 			strings.Contains(err.Error(), "no supported methods remain") {
 			return nil, "", "", fmt.Errorf("%w: %v", ErrAuthFailed, err)
+		}
+		if errors.Is(err, errEarlyHandshakeClosed) {
+			return nil, "", "", fmt.Errorf("与 %s 的 SSH 握手提前断开: %w", addr, err)
 		}
 		return nil, "", "", fmt.Errorf("连接 %s 失败: %w", addr, err)
 	}

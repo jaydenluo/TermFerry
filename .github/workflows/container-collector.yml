@@ -1,0 +1,75 @@
+name: Publish container collector
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: container-collector-image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    env:
+      GHCR_IMAGE: ghcr.io/jaydenluo/termferry-collector
+      DOCKERHUB_IMAGE: ${{ vars.COLLECTOR_DOCKERHUB_IMAGE }}
+      TENCENT_IMAGE: ${{ vars.COLLECTOR_TENCENT_IMAGE }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate destination repositories
+        id: registries
+        run: |
+          set -euo pipefail
+          if [[ -n "$DOCKERHUB_IMAGE" && ! "$DOCKERHUB_IMAGE" =~ ^docker\.io/[a-z0-9_-]+/[a-z0-9_.-]+$ ]]; then
+            echo "::error::Set COLLECTOR_DOCKERHUB_IMAGE to docker.io/namespace/repository"
+            exit 1
+          fi
+          if [[ -n "$TENCENT_IMAGE" && ! "$TENCENT_IMAGE" =~ ^[a-z0-9.-]+/[a-z0-9_-]+/[a-z0-9_.-]+$ ]]; then
+            echo "::error::Set COLLECTOR_TENCENT_IMAGE to the full Tencent registry repository without a tag"
+            exit 1
+          fi
+          {
+            echo "tencent_host=${TENCENT_IMAGE%%/*}"
+            echo 'tags<<EOF'
+            printf '%s:latest\n%s:v1\n' "$GHCR_IMAGE" "$GHCR_IMAGE"
+            if [[ -n "$TENCENT_IMAGE" ]]; then
+              printf '%s:latest\n%s:v1\n' "$TENCENT_IMAGE" "$TENCENT_IMAGE"
+            fi
+            if [[ -n "$DOCKERHUB_IMAGE" ]]; then
+              printf '%s:latest\n%s:v1\n' "$DOCKERHUB_IMAGE" "$DOCKERHUB_IMAGE"
+            fi
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v3
+        if: env.DOCKERHUB_IMAGE != ''
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/login-action@v3
+        if: env.TENCENT_IMAGE != ''
+        with:
+          registry: ${{ steps.registries.outputs.tencent_host }}
+          username: ${{ secrets.TENCENT_REGISTRY_USERNAME }}
+          password: ${{ secrets.TENCENT_REGISTRY_PASSWORD }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: cmd/container-collector/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+          sbom: false
+          outputs: type=image,push=true,oci-mediatypes=false
+          tags: ${{ steps.registries.outputs.tags }}

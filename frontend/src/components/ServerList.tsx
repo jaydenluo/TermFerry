@@ -27,8 +27,52 @@ interface Props {
   onDetails(id: string): void;
   selectedId?: string;
   onEdit(id: string): void;
+  onRename(id: string, alias: string): Promise<void>;
   onDelete(id: string): Promise<void>;
   onOpenWorkspace(id: string): void;
+}
+
+function ServerName({ server, onRename, draggable, onDragStart, onDragEnd }: {
+  server: ServerWithKeys;
+  onRename: Props['onRename'];
+  draggable: boolean;
+  onDragStart(event: React.DragEvent<HTMLButtonElement>): void;
+  onDragEnd(): void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(server.alias);
+  const [saving, setSaving] = useState(false);
+  const busy = React.useRef(false);
+  const cancelled = React.useRef(false);
+  const toast = useToast();
+  const save = async () => {
+    if (busy.current || cancelled.current) return;
+    const alias = draft.trim();
+    if (!alias) {toast.error(t('别名不能为空'));return;}
+    if (alias === server.alias) {setEditing(false);return;}
+    busy.current = true;
+    setSaving(true);
+    try {
+      await onRename(server.id, alias);
+      setEditing(false);
+    } catch (error) {
+      toast.error(diagnostic(error));
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  };
+  if (editing) return <input className="input input-sm inventory-name-input" autoFocus
+    aria-label={t('服务器名称')} value={draft} disabled={saving}
+    onFocus={(event) => event.currentTarget.select()} onChange={(event) => setDraft(event.target.value)}
+    onBlur={() => void save()} onKeyDown={(event) => {
+      event.stopPropagation();
+      if (event.key === 'Enter') {event.preventDefault();void save();}
+      if (event.key === 'Escape') {event.preventDefault();cancelled.current=true;setEditing(false);}
+    }} />;
+  return <button type="button" className="inventory-name inventory-name-button" title={t('点击修改名称')}
+    draggable={draggable} onDragStart={onDragStart} onDragEnd={onDragEnd}
+    onClick={() => {cancelled.current=false;setDraft(server.alias);setEditing(true);}}>{server.alias}</button>;
 }
 
 function ServerSelection({ label, servers, selected, onCheck }: {
@@ -69,7 +113,7 @@ export function serverStatus(s: ServerWithKeys): {
   if (s.passwordAuthState === 'enabled') {
     return { level: 'warn', label: t("密码登录开启") };
   }
-  if (!s.primaryFingerprint) {
+  if (!s.primaryFingerprint && !s.keys?.length) {
     return { level: 'warn', label: t("未绑定密钥") };
   }
   return { level: 'ok', label: t("正常") };
@@ -294,7 +338,7 @@ export default function ServerList(p: Props) {
   );
 
   const addressActions = (server: ServerWithKeys) => (
-    <>
+    <span className="inventory-address-actions">
       <CopyButton text={server.host} hint={t("复制 IP")} iconOnly />
       <Tooltip text={t("复制连接信息")}>
         <button type="button" className="btn btn-ghost btn-sm copy-btn copy-btn-icon" aria-label={t("复制连接信息")}
@@ -308,11 +352,12 @@ export default function ServerList(p: Props) {
           }}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M8 4h11a1 1 0 0 1 1 1v11M5 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" />
+            <circle cx="16" cy="8" r="5" />
+            <path d="m12.5 11.5-9 9H7v-3h3v-3l2.5-3M17 7h.01" />
           </svg>
         </button>
       </Tooltip>
-    </>
+    </span>
   );
 
   const renderServer = (server: ServerWithKeys) => {
@@ -336,9 +381,7 @@ export default function ServerList(p: Props) {
         <td><input type="checkbox" checked={selected.has(server.id)} aria-label={t("选择 {0}", server.alias)}
           onChange={(event) => p.onCheck([server.id], event.target.checked)} /></td>
         <th scope="row" className={groupedView ? 'inventory-tree-leaf' : undefined}>
-          <button type="button" className="inventory-name inventory-name-button"
-            onClick={() => p.onDetails(server.id)}
-            title={groupedView ? t("{0} · 拖到分组以移动", server.alias) : server.alias}
+          <ServerName server={server} onRename={p.onRename}
             draggable={groupedView && !moving}
             onDragStart={(event) => {
               event.dataTransfer.effectAllowed = 'move';
@@ -346,18 +389,17 @@ export default function ServerList(p: Props) {
               dragging.current = server;
               setDraggedId(server.id);
             }}
-            onDragEnd={endDrag}>
-            {server.alias}
-          </button>
+            onDragEnd={endDrag} />
           {!groupedView && server.group && <span className="inventory-group" title={server.group}>{server.group}</span>}
         </th>
         <td>
           <div className="inventory-address">
-            <code title={server.host}>{server.host}</code>
             {addressActions(server)}
+            <code title={server.host}>{server.host}</code>
           </div>
         </td>
-        <td><span className={`status-pill pill-${status.level}`}>{status.label}</span></td>
+        <td><button type="button" className={`status-pill inventory-security-button pill-${status.level}`}
+          title={t('管理用户密钥')} onClick={() => p.onDetails(server.id)}>{status.label}</button></td>
         <td>
           {server.expiryDate ? (
             <div className={expiryStatus ? 'inventory-expiry inventory-expiry-urgent' : 'inventory-expiry'}>
@@ -370,7 +412,7 @@ export default function ServerList(p: Props) {
         <td><ServerMetrics reading={metrics.readings[server.id]} realtime={metrics.realtime} /></td>
         <td className="inventory-latency">
           {probe?.error ? (
-            <span className="inventory-latency-error" title={t("无法直连此服务器的 SSH 端口")}>{t("不可达")}</span>
+            <span className="inventory-latency-error" title={diagnostic(probe.error || t("未收到服务器 SSH 响应"))}>{t("不可达")}</span>
           ) : probe ? (
             <span className="inventory-latency-value">{probe.millis === 0 ? '<1' : probe.millis} ms</span>
           ) : <span className="inventory-metric-unavailable">—</span>}
@@ -473,15 +515,15 @@ export default function ServerList(p: Props) {
                     <header className="server-card-head">
                       <input type="checkbox" checked={selected.has(server.id)} aria-label={t("选择 {0}", server.alias)}
                         onChange={(event) => p.onCheck([server.id], event.target.checked)} />
-                      <button type="button" className="inventory-name inventory-name-button" title={server.alias}
-                        onClick={() => p.onDetails(server.id)}>{server.alias}</button>
-                      <span className={`status-pill pill-${status.level}`}>{status.label}</span>
+                      <ServerName server={server} onRename={p.onRename} draggable={false} onDragStart={() => {}} onDragEnd={() => {}} />
+                      <button type="button" className={`status-pill inventory-security-button pill-${status.level}`}
+                        title={t('管理用户密钥')} onClick={() => p.onDetails(server.id)}>{status.label}</button>
                     </header>
                     <div className="inventory-address server-card-address">
-                      <code>{server.host}</code>
                       {addressActions(server)}
+                      <code>{server.host}</code>
                       <span className="server-card-latency">
-                        {probe?.error ? <span className="inventory-latency-error" title={t("无法直连此服务器的 SSH 端口")}>{t("不可达")}</span>
+                        {probe?.error ? <span className="inventory-latency-error" title={diagnostic(probe.error || t("未收到服务器 SSH 响应"))}>{t("不可达")}</span>
                           : probe ? <span className="inventory-latency-value">{probe.millis === 0 ? '<1' : probe.millis} ms</span> : '—'}
                       </span>
                     </div>
@@ -538,7 +580,7 @@ export default function ServerList(p: Props) {
                   {resizeHandle(6)}
                 </th>
                 <th scope="col" aria-busy={latency.probing}>
-                  <div className="inventory-latency-head" title={t("本机直连 SSH 端口的 TCP 连接耗时")}>
+                  <div className="inventory-latency-head" title={t("从本机发起连接到收到服务器 SSH 响应的耗时，包含网络、代理及服务端响应时间。")}>
                     {t("延迟")}
                     <button type="button" className="btn btn-ghost btn-sm inventory-latency-refresh"
                       title={t("重新探测延迟")} aria-label={t("重新探测延迟")} disabled={latency.probing || !visibleRows.length}

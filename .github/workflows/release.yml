@@ -36,6 +36,18 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Embed collector image repositories
+        env:
+          DOCKERHUB_IMAGE: ${{ vars.COLLECTOR_DOCKERHUB_IMAGE }}
+          TENCENT_IMAGE: ${{ vars.COLLECTOR_TENCENT_IMAGE }}
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const file = 'internal/service/collector_images.json';
+            const [tencent, ghcr, dockerHub] = JSON.parse(fs.readFileSync(file, 'utf8'));
+            const images = [process.env.TENCENT_IMAGE || tencent, ghcr, process.env.DOCKERHUB_IMAGE || dockerHub];
+            fs.writeFileSync(file, JSON.stringify(images));
+          "
       - name: Install Wails
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
       - name: Build macOS disk image
@@ -97,6 +109,18 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Embed collector image repositories
+        env:
+          DOCKERHUB_IMAGE: ${{ vars.COLLECTOR_DOCKERHUB_IMAGE }}
+          TENCENT_IMAGE: ${{ vars.COLLECTOR_TENCENT_IMAGE }}
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const file = 'internal/service/collector_images.json';
+            const [tencent, ghcr, dockerHub] = JSON.parse(fs.readFileSync(file, 'utf8'));
+            const images = [process.env.TENCENT_IMAGE || tencent, ghcr, process.env.DOCKERHUB_IMAGE || dockerHub];
+            fs.writeFileSync(file, JSON.stringify(images));
+          "
       - name: Install Wails
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
       - name: Build Debian and RPM packages

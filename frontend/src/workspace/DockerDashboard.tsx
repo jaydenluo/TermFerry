@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { GetContainerHost, GetContainerHistory, SetContainerMonitoring, GetDockerContainerLogs, ListDockerContainers } from '../../wailsjs/go/main/App';
-import type { ServerWithKeys } from '../types';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { EventsOn } from '../../wailsjs/runtime/runtime';
+import { GetContainerWorkspaceID, GetLiveContainerSamples, GetDockerContainerLogs, ListDockerContainers, ConfigureRemoteCollector, QueryRemoteCollectorRequest, CancelContainerQuery } from '../../wailsjs/go/main/App';
 import { bytes } from './WorkspaceMonitor';
-import { ResourceTrend } from './ResourceTrend';
-import type { ResourcePoint } from './ResourceTrend';
+import { ResourceTrend, ResourceTrendGroup } from './ResourceTrend';
+import type { ResourcePoint, ResourceSeries } from './ResourceTrend';
 import CopyButton from '../components/CopyButton';
+import Dropdown from '../components/Dropdown';
 import { diagnostic, t } from '../i18n';
 import './DockerDashboard.css';
 
@@ -19,28 +21,46 @@ const healthLabels: Record<string, string> = {
   healthy: '健康', unhealthy: '不健康', starting: '健康检查中',
 };
 
-function useDockerPoll<T>(load: () => Promise<T>, active: boolean, interval: number) {
+async function queryCollector(signal: AbortSignal, workspaceId: string, containerId: string, minutes: number) {
+  if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+  const requestId = crypto.randomUUID();
+  const cancel = () => { void CancelContainerQuery(requestId).catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    return await QueryRemoteCollectorRequest(workspaceId, containerId, minutes, requestId);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+function useDockerPoll<T>(load: (signal: AbortSignal) => Promise<T>, active: boolean, interval: number) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [request, setRequest] = useState(0);
+  const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
+  useEffect(() => {
+    const update = () => setVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
 
   useEffect(() => {
-    if (!active) return;
-    let disposed = false;
+    if (!active || !visible) return;
+    const controller = new AbortController();
     let timer: number | undefined;
 
     async function poll() {
       setBusy(true);
       try {
-        const result = await load();
-        if (disposed) return;
+        const result = await load(controller.signal);
+        if (controller.signal.aborted) return;
         setData(result);
         setError('');
       } catch (failure) {
-        if (!disposed) setError(diagnostic(failure));
+        if (!controller.signal.aborted) setError(diagnostic(failure));
       } finally {
-        if (!disposed) {
+        if (!controller.signal.aborted) {
           setBusy(false);
           if (interval > 0) timer = window.setTimeout(poll, interval);
         }
@@ -49,10 +69,10 @@ function useDockerPoll<T>(load: () => Promise<T>, active: boolean, interval: num
 
     void poll();
     return () => {
-      disposed = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [load, active, interval, request]);
+  }, [load, active, visible, interval, request]);
 
   return { data, error, busy, refresh: () => setRequest((value) => value + 1) };
 }
@@ -100,14 +120,15 @@ function DockerLogs({ workspaceId, container, active, goBack }: {
   );
 }
 
-type Sample = Awaited<ReturnType<typeof GetContainerHistory>>[number];
+type Sample = Awaited<ReturnType<typeof GetLiveContainerSamples>>[number];
 const periods = [
   [15, '15 分钟'], [60, '1 小时'], [360, '6 小时'], [1440, '24 小时'], [10080, '7 天'],
+  [43200, '30 天'], [86400, '60 天'],
 ] as const;
 
 const formatCPU = (value: number) => value.toFixed(1) + '%';
 const formatRate = (value: number) => bytes(value) + '/s';
-const gap = 48_000;
+
 
 function showSample(value: number | undefined, format: (value: number) => string) {
   return value === undefined || value < 0 ? '—' : format(value);
@@ -117,103 +138,249 @@ function rate(current: number, previous: number | undefined, seconds: number) {
   return previous === undefined || previous < 0 || current < previous ? undefined : (current - previous) / seconds;
 }
 
-function ContainerTrends({ serverId, containerId, minutes, latest }: {
-  serverId: string;
-  containerId: string;
-  minutes: number;
-  latest?: Sample;
-}) {
-  const load = useCallback(() => GetContainerHistory(serverId, containerId, minutes), [serverId, containerId, minutes]);
-  const { data, error, busy } = useDockerPoll(load, true, 10_000);
-  const samples = data ?? [];
-  const end = Date.now();
-  const start = end - minutes * 60_000;
-  const points = (fields: (keyof Pick<Sample, 'cpu' | 'memory' | 'netRx' | 'netTx' | 'diskRead' | 'diskWrite'>)[], counters = false): ResourcePoint[] =>
-    samples.flatMap((sample, index) => {
-      if (sample.time < start) return [];
-      const previous = samples[index - 1];
-      const elapsed = previous ? sample.time - previous.time : 0;
-      const breakBefore = !previous || elapsed > gap || elapsed <= 0 || previous.started !== sample.started;
-      return [{
-        time: sample.time, breakBefore,
-        values: fields.map((field) => counters
-          ? breakBefore ? undefined : rate(sample[field], previous?.[field], elapsed / 1000)
-          : sample[field] >= 0 ? sample[field] : undefined),
-      }];
-    });
-  const summary = (field: 'cpu' | 'memory', format: (value: number) => string) => {
-    const values = samples.filter((sample) => sample.time >= start && sample[field] >= 0).map((sample) => sample[field]);
-    return [
-      [t("当前值"), showSample(latest?.[field], format)],
-      [t("平均值"), values.length ? format(values.reduce((sum, value) => sum + value, 0) / values.length) : '—'],
-      [t("峰值"), values.length ? format(Math.max(...values)) : '—'],
-    ];
-  };
+type ChartContainer = { id: string; label: string; color: string };
+type ChartField = keyof Pick<Sample, 'cpu' | 'memory' | 'diskRead' | 'diskWrite' | 'throttled' | 'oomKills'>;
 
-  return <div className="container-trends">
-    {error && <p className="docker-dashboard-message" role="alert">{error}</p>}
-    {!data && busy && <p className="docker-dashboard-message" role="status">{t("加载中…")}</p>}
-    <div className="container-summaries">
-      {(['cpu', 'memory'] as const).map((field) => <section key={field}>
-        <h3>{field === 'cpu' ? 'CPU' : t("内存")}</h3>
-        <dl>{summary(field, field === 'cpu' ? formatCPU : bytes).map(([label, value]) =>
-          <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-      </section>)}
-    </div>
-    <div className="container-trend-grid">
-      <ResourceTrend title={t("CPU 使用率")} points={points(['cpu'])} labels={['CPU']} format={formatCPU} start={start} end={end} />
-      <ResourceTrend title={t("内存占用")} points={points(['memory'])} labels={[t("内存")]} format={bytes} start={start} end={end} />
-      <ResourceTrend title={t("网络速率")} points={points(['netRx', 'netTx'], true)} labels={[t("接收"), t("发送")]} format={formatRate} start={start} end={end} />
-      <ResourceTrend title={t("磁盘 I/O 速率")} points={points(['diskRead', 'diskWrite'], true)} labels={[t("读取"), t("写入")]} format={formatRate} start={start} end={end} />
-    </div>
+function ContainerTrends({ containers, minutes, latest, workspaceId, interval, diskIO, memoryTotal, messageTarget }: {
+  containers: ChartContainer[];
+  minutes: number;
+  latest: Sample[];
+  workspaceId: string;
+  interval: number;
+  diskIO: boolean;
+  memoryTotal: number;
+  messageTarget: HTMLDivElement | null;
+}) {
+  const trends = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const root = trends.current;
+    const area = root?.closest('.container-chart-content');
+    const grid = root?.querySelector<HTMLElement>('.container-trend-grid');
+    if (!root || !area || !grid) return;
+    let frame: number | undefined;
+    const fit = () => {
+      frame = undefined;
+      const cards = [...grid.querySelectorAll<HTMLElement>('.resource-trend')];
+      const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
+      const gap = parseFloat(getComputedStyle(grid).rowGap) || 0;
+      let overhead = 0;
+      for (let index = 0; index < cards.length; index += columns) {
+        overhead += Math.max(...cards.slice(index, index + columns).map((card) =>
+          card.getBoundingClientRect().height - (card.querySelector('canvas')?.getBoundingClientRect().height ?? 0)));
+      }
+      const rows = Math.ceil(cards.length / columns);
+      const summary = root.querySelector<HTMLElement>('.container-summaries');
+      const summaryHeight = summary ? summary.getBoundingClientRect().height + 12 : 0;
+      const height = Math.max(60, Math.min(300, Math.floor((area.clientHeight - summaryHeight - overhead - gap * (rows - 1) - 4) / Math.max(1, rows))));
+      root.style.setProperty('--plot-height', height + 'px');
+    };
+    const schedule = () => { if (frame === undefined) frame = requestAnimationFrame(fit); };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(area);
+    root.querySelectorAll('.resource-trend-legend, .resource-trend-times, .container-summaries').forEach((node) => observer.observe(node));
+    schedule();
+    return () => { observer.disconnect(); if (frame !== undefined) cancelAnimationFrame(frame); };
+  }, [containers.length, diskIO]);
+  const containerIds = containers.map(({ id }) => id).join(',');
+  const historyKey = JSON.stringify([workspaceId, minutes, containerIds]);
+  const [partialHistory, setPartialHistory] = useState<{
+    key: string; histories: Map<string, Sample[]>; failures: number; failedIds: Set<string>; completed: number;
+  }>();
+  const load = useCallback(async (signal: AbortSignal) => {
+    const ids = containerIds.split(',');
+    const histories = new Map<string, Sample[]>();
+    let failures = 0;
+    const failedIds = new Set<string>();
+    let next = 0;
+    let completed = 0;
+    let publishTimer: number | undefined;
+    const publish = () => {
+      publishTimer = undefined;
+      if (signal.aborted) return;
+      const updates = new Map(histories);
+      const failed = failures;
+      const count = completed;
+      setPartialHistory((current) => ({ key: historyKey,
+        histories: new Map([...(current?.key === historyKey ? current.histories : []), ...updates]),
+        failures: failed, failedIds: new Set(failedIds), completed: count }));
+    };
+    const cancelPublish = () => window.clearTimeout(publishTimer);
+    signal.addEventListener('abort', cancelPublish, { once: true });
+    async function fetchHistory() {
+      while (!signal.aborted && next < ids.length) {
+        const id = ids[next++];
+        try {
+          histories.set(id, (await queryCollector(signal, workspaceId, id, minutes)).latest ?? []);
+        } catch {
+          failures++;
+          failedIds.add(id);
+          histories.set(id, []);
+        }
+        if (signal.aborted) return;
+        completed++;
+        // Batch fast responses without holding up slower containers.
+        if (publishTimer === undefined) publishTimer = window.setTimeout(publish, 100);
+      }
+    }
+    try {
+      await Promise.all(Array.from({ length: Math.min(2, ids.length) }, fetchHistory));
+      window.clearTimeout(publishTimer);
+      publish();
+    } finally {
+      cancelPublish();
+      signal.removeEventListener('abort', cancelPublish);
+    }
+    return { histories, failures, failedIds };
+  }, [containerIds, minutes, workspaceId, historyKey]);
+  const { data: completeHistory, error, busy } = useDockerPoll(load, true, Math.max(interval * 1000, 30_000));
+  const data = partialHistory?.key === historyKey ? partialHistory : completeHistory;
+  const end = useMemo(() => Date.now(), [data?.histories, minutes]);
+  const start = end - minutes * 60_000;
+  const sampleGap = Math.max(interval * 1600, minutes * 60_000 / 400);
+  const charts = useMemo(() => {
+    const seriesFor = (field: ChartField | ((sample: Sample) => number), counter = false): ResourceSeries[] =>
+      containers.map((container) => {
+        const read = typeof field === 'function' ? field : (sample: Sample) => sample[field] ?? -1;
+        const samples = data?.histories.get(container.id) ?? [];
+        const points: ResourcePoint[] = [];
+        let previousValue: number | undefined;
+        samples.forEach((sample, index) => {
+          const previous = samples[index - 1];
+          const elapsed = previous ? sample.time - previous.time : 0;
+          const breakBefore = !previous || elapsed > sampleGap || elapsed <= 0 || previous.started !== sample.started;
+          const current = read(sample);
+          const value = counter
+            ? breakBefore ? undefined : rate(current, read(previous), elapsed / 1000)
+            : current >= 0 ? current : undefined;
+          if (sample.time >= start && value !== undefined) {
+            points.push({ time: sample.time, value, breakBefore: breakBefore || previousValue === undefined });
+          }
+          previousValue = value;
+        });
+        const emptyMessage = data?.failedIds.has(container.id) ? t("历史指标读取失败")
+          : !samples.length ? t("此周期暂无采样")
+          : typeof field === 'function' && samples.every((sample) => sample.memoryLimit <= 0) ? t("容器未设置内存上限")
+          : counter && samples.length < 2 ? t("此周期采样不足，无法计算速率") : t("此指标暂不可用");
+        return { ...container, points, emptyMessage };
+      });
+    return {
+      cpu: seriesFor('cpu'), memory: seriesFor('memory'),
+      oom: seriesFor('oomKills'), throttled: seriesFor('throttled'),
+      memoryLimit: seriesFor(({ memory, memoryLimit }) => memoryLimit > 0 && memory >= 0 ? 100 * memory / memoryLimit : -1),
+      diskRead: diskIO ? seriesFor('diskRead', true) : [],
+    };
+  }, [containers, data?.histories, data?.failedIds, start, sampleGap, diskIO]);
+  const { cpu, memory } = charts;
+  const singleLatest = containers.length === 1 ? latest.find(({ id }) => id === containers[0].id) : undefined;
+
+  return <div ref={trends} className="container-trends">
+    {messageTarget && createPortal(<>
+      {error && <span className="container-history-error" role="alert" title={error}>{error}</span>}
+      {!!data?.failures && <span className="container-history-error" role="alert">{t("有 {0} 个容器的历史指标读取失败。", data.failures)}</span>}
+      {busy && <span role="status">{t("正在读取历史指标（{0}/{1}）…", partialHistory?.key === historyKey ? partialHistory.completed : 0, containers.length)}</span>}
+    </>, messageTarget)}
+    {containers.length === 1 && <div className="container-summaries">
+      {([
+        { field: 'cpu', label: 'CPU', series: cpu, format: formatCPU },
+        { field: 'memory', label: t("内存"), series: memory, format: bytes },
+      ] as const).map(({ field, label, series, format }) => {
+        const values = series[0].points.map(({ value }) => value);
+        const summary = [
+          [t("当前值"), showSample(singleLatest?.[field], format)],
+          [t("平均值"), values.length ? format(values.reduce((sum, value) => sum + value, 0) / values.length) : '—'],
+          [t("峰值"), values.length ? format(Math.max(...values)) : '—'],
+        ];
+        return <section key={field}>
+          <h3>{label}</h3>
+          <dl>{summary.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+        </section>;
+      })}
+    </div>}
+    <ResourceTrendGroup key={containerIds}>
+      <ResourceTrend loading={busy} zoomable title={t("CPU 使用率")} series={cpu} format={formatCPU} start={start} end={end} scaleMax={100} />
+      <ResourceTrend loading={busy} title={t("内存占用")} series={memory} format={bytes} start={start} end={end} scaleMax={memoryTotal} />
+      <ResourceTrend loading={busy} title={t("OOM 终止次数")} series={charts.oom} format={String} start={start} end={end} />
+      <ResourceTrend loading={busy} title={t("内存上限使用率")}
+        series={charts.memoryLimit}
+        format={formatCPU}
+        start={start} end={end} scaleMax={100} />
+      <ResourceTrend loading={busy} title={t("CPU 限流次数")} series={charts.throttled} format={String} start={start} end={end} />
+      {diskIO && <>
+        <ResourceTrend loading={busy} title={t("磁盘读取速率")} series={charts.diskRead} format={formatRate} start={start} end={end} />
+      </>}
+    </ResourceTrendGroup>
   </div>;
 }
 
-function DockerHost({ serverId, onConnect, minutes }: {
-  serverId: string;
-  onConnect(): void;
-  minutes: number;
+function ContainerHostStatus({ target, label, lastTime }: {
+  target: HTMLDivElement | null;
+  label: string;
+  lastTime?: number;
 }) {
-  const loadHost = useCallback(() => GetContainerHost(serverId), [serverId]);
-  const host = useDockerPoll(loadHost, true, 5000);
-  const workspaceId = host.data?.workspaceId ?? '';
+  if (!target) return null;
+  return createPortal(<>
+    <span className="container-connection" data-connected="true">{label}</span>
+    <span>{t("最后采样 {0}", lastTime ? new Date(lastTime).toLocaleString() : '—')}</span>
+  </>, target);
+}
+
+const containerColumns = [
+  { id: 'name', label: '容器', width: 28 },
+  { id: 'project', label: '项目', width: 14 },
+  { id: 'state', label: '状态', width: 14 },
+  { id: 'cpu', label: 'CPU', width: 8 },
+  { id: 'memory', label: '内存', width: 12 },
+  { id: 'ports', label: '端口', width: 38 },
+] as const;
+
+function LiveContainers({ workspaceId, statusTarget }: {
+  workspaceId: string;
+  statusTarget: HTMLDivElement | null;
+}) {
+  const [sort, setSort] = useState<'name' | 'cpu' | 'memory'>('name');
+  const [selected, setSelected] = useState<Container>();
+  const [projectFilter, setProjectFilter] = useState<string | null>(null);
+  const grouped = sort === 'name';
+  const columns = containerColumns.filter(({ id }) => !grouped || id !== 'project');
+  const [columnWidths, setColumnWidths] = useState<{ grouped?: number[]; sorted?: number[] }>({});
+  const layout = grouped ? 'grouped' : 'sorted';
+  const widths = columnWidths[layout] ?? columns.map(({ id, width }) => !grouped && id === 'name' ? width - 14 : width);
+  const resizeStart = useRef<{ left: number; x: number; tableWidth: number; widths: number[] }>();
+
+  function resizeBoundary(left: number, delta: number, original: number[]) {
+    const minimum = 5;
+    const change = Math.max(minimum - original[left], Math.min(original[left + 1] - minimum, delta));
+    const next = [...original];
+    next[left] += change;
+    next[left + 1] -= change;
+    setColumnWidths((current) => ({ ...current, [layout]: next }));
+  }
+
   const loadContainers = useCallback(() => ListDockerContainers(workspaceId), [workspaceId]);
-  const containers = useDockerPoll(loadContainers, !!workspaceId, 5000);
-  const latest = host.data?.latest ?? [];
-  const lastTime = latest[0]?.time;
+  const loadSamples = useCallback(() => GetLiveContainerSamples(workspaceId), [workspaceId]);
+  const containers = useDockerPoll(loadContainers, !selected, 5000);
+  const samples = useDockerPoll(loadSamples, !selected, 10_000);
+  const latest = samples.data ?? [];
+  const lastTime = samples.error ? undefined : latest[0]?.time;
   const stats = new Map(latest.map((sample) => [sample.id, sample]));
   const live = (id: string) => {
     const sample = stats.get(id);
-    return sample && workspaceId && host.data?.monitoring && Date.now() - sample.time < gap ? sample : undefined;
+    return !samples.error && sample && Date.now() - sample.time < 25_000 ? sample : undefined;
   };
-  const [sort, setSort] = useState<'name' | 'cpu' | 'memory'>('name');
-  const [selected, setSelected] = useState<{ id: string; name: string }>();
-  const [tab, setTab] = useState<'trends' | 'logs'>('trends');
-  const [changeError, setChangeError] = useState('');
-  const [changing, setChanging] = useState(false);
-
-  async function toggleMonitoring() {
-    setChanging(true);
-    setChangeError('');
-    try {
-      await SetContainerMonitoring(serverId, !host.data?.monitoring);
-      host.refresh();
-    } catch (err) {
-      setChangeError(diagnostic(err));
-    } finally {
-      setChanging(false);
-    }
-  }
-
   const groups = new Map<string, Container[]>();
-  const currentContainers = workspaceId ? containers.data ?? [] : [];
-  const listed = new Set(currentContainers.map(({ id }) => id));
+  const currentContainers = containers.data ?? [];
   for (const container of currentContainers) {
     const items = groups.get(container.project) ?? [];
     items.push(container);
     groups.set(container.project, items);
   }
-  const historical = latest.filter(({ id }) => !listed.has(id));
+  const projects = [...groups.keys()].sort((a, b) => a && b ? a.localeCompare(b) : b ? 1 : a ? -1 : 0);
+  const activeProject = projectFilter !== null && groups.has(projectFilter) ? projectFilter : null;
+  const visibleContainers = activeProject === null ? currentContainers : groups.get(activeProject)!;
+  const visibleProjects = activeProject === null ? projects : [activeProject];
+  const tables = sort === 'name'
+    ? visibleProjects.map((project) => ({ project, items: groups.get(project)! }))
+    : visibleContainers.length ? [{ project: '', items: visibleContainers }] : [];
   const compare = (a: Container, b: Container) => {
     if (sort !== 'name') {
       const aValue = a.state === 'running' ? live(a.id)?.[sort] : undefined;
@@ -224,114 +391,408 @@ function DockerHost({ serverId, onConnect, minutes }: {
     return a.name.localeCompare(b.name);
   };
 
-  function select(item: { id: string; name: string }) {
-    setSelected(item);
-    setTab('trends');
+  if (selected) {
+    return <DockerLogs workspaceId={workspaceId} container={selected} active goBack={() => setSelected(undefined)} />;
   }
 
   return <>
-    <div className="container-host-status">
-      <span className="container-connection" data-connected={!!workspaceId}>
-        {host.data ? workspaceId ? t("已连接") : t("未连接") : t("加载中…")}
-      </span>
-      {!workspaceId && <button type="button" className="btn btn-ghost" onClick={onConnect}>{t("连接服务器")}</button>}
-      <span>{t("最后采样 {0}", lastTime ? new Date(lastTime).toLocaleString() : '—')}</span>
-      <label className="container-monitor-toggle">
-        <input type="checkbox" checked={host.data?.monitoring ?? false} disabled={changing || !host.data}
-          onChange={() => void toggleMonitoring()} />
-        {t("采集容器指标")}
+    <ContainerHostStatus target={statusTarget} label={t("已连接")} lastTime={lastTime} />
+    {containers.error && <p className="docker-dashboard-message" role="alert">{containers.error}</p>}
+    {!containers.error && samples.error && <p className="docker-dashboard-message" role="alert">{samples.error}</p>}
+    <div className="docker-dashboard-toolbar container-list-toolbar">
+      <div className="container-project-filters" role="group" aria-label={t("按容器项目筛选")}>
+        <button type="button" className="btn btn-ghost btn-sm" aria-pressed={activeProject === null}
+          onClick={() => setProjectFilter(null)}>{t("全部")}</button>
+        {projects.map((project) => {
+          const label = project || t("独立容器");
+          return <button key={project} type="button" className="btn btn-ghost btn-sm" title={label}
+            aria-pressed={activeProject === project} onClick={() => setProjectFilter(project)}>{label}</button>;
+        })}
+      </div>
+      <strong className="container-list-count">{t("{0} 个容器", visibleContainers.length)}</strong>
+      <label className="container-control">{t("排序")}
+        <select className="input input-sm" value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}>
+          <option value="name">{t("名称")}</option><option value="cpu">CPU</option><option value="memory">{t("内存")}</option>
+        </select>
       </label>
     </div>
-    <p className="docker-dashboard-message">{t("启用后，应用在 SSH 连接期间每 30 秒采样一次，历史保留 7 天。")}</p>
-    {[host.error, host.data?.error && diagnostic(host.data.error), changeError, workspaceId && containers.error].filter(Boolean).map((message, index) =>
-      <p key={index} className="docker-dashboard-message" role="alert">{message}</p>)}
-    {selected ? <>
-      <div className="docker-dashboard-toolbar">
-        <button type="button" className="btn btn-ghost" onClick={() => setSelected(undefined)}>‹ {t("返回容器")}</button>
-        <strong className="mono">{selected.name}</strong>
-        <div className="container-detail-tabs" role="group" aria-label={selected.name}>
-          <button type="button" className="btn btn-ghost" aria-pressed={tab === 'trends'} onClick={() => setTab('trends')}>{t("资源趋势")}</button>
-          <button type="button" className="btn btn-ghost" aria-pressed={tab === 'logs'} disabled={!listed.has(selected.id)}
-            onClick={() => setTab('logs')}>{t("日志")}</button>
-        </div>
-      </div>
-      {tab === 'logs' && workspaceId && listed.has(selected.id)
-        ? <DockerLogs workspaceId={workspaceId} container={currentContainers.find(({ id }) => id === selected.id)!} active goBack={() => setTab('trends')} />
-        : <ContainerTrends key={selected.id + ':' + minutes} serverId={serverId} containerId={selected.id} minutes={minutes}
-        latest={currentContainers.some(({ id, state }) => id === selected.id && state === 'running') ? live(selected.id) : undefined} />}
-    </> : <>
-      <div className="docker-dashboard-toolbar">
-        <strong>{t("{0} 个容器", currentContainers.length)}</strong>
-        <label className="container-control">{t("排序")}
-          <select className="input" value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}>
-            <option value="name">{t("名称")}</option><option value="cpu">CPU</option><option value="memory">{t("内存")}</option>
-          </select>
-        </label>
-      </div>
-      {workspaceId && !containers.error && !currentContainers.length &&
-        <p className="docker-dashboard-message">{containers.data ? t("这台服务器暂无容器") : t("正在读取 Docker 容器…")}</p>}
-      {!workspaceId && !historical.length && <p className="docker-dashboard-message">{t("连接服务器后可查看 Docker 容器。")}</p>}
-      <div className="docker-dashboard-list">
-        {(sort === 'name' ? [...groups.entries()].sort(([a], [b]) => a ? b ? a.localeCompare(b) : -1 : 1)
-          : currentContainers.length ? [['', currentContainers] as const] : []).map(([project, items]) =>
-          <section key={project} className="docker-project">
-            {sort === 'name' && <h3>{project || t("独立容器")}</h3>}
-            <table className="container-table">
-              <thead><tr><th>{t("容器")}</th>{sort !== 'name' && <th>{t("项目")}</th>}<th>{t("状态")}</th><th>CPU</th><th>{t("内存")}</th><th>{t("端口")}</th></tr></thead>
-              <tbody>{[...items].sort(compare).map((container) => {
-                const sample = container.state === 'running' ? live(container.id) : undefined;
-                return <tr key={container.id}>
-                  <td><button type="button" className="container-name" onClick={() => select(container)}>{container.name}</button>
-                    <div className="docker-container-image" title={container.image}>{container.image}</div></td>
-                  {sort !== 'name' && <td>{container.project || '—'}</td>}
-                  <td><div className="docker-container-state" data-state={container.state}>
-                    <span>{t(stateLabels[container.state] ?? "未知状态")}</span>
-                    {container.health && <span data-health={container.health}>{t(healthLabels[container.health] ?? container.health)}</span>}
-                  </div></td>
-                  <td className="mono">{showSample(sample?.cpu, formatCPU)}</td>
-                  <td className="mono">{showSample(sample?.memory, bytes)}</td>
-                  <td className="docker-container-ports">{container.ports || '—'}</td>
-                </tr>;
-              })}</tbody>
-            </table>
-          </section>)}
-        {historical.length > 0 && <section className="docker-project">
-          <h3>{t("历史容器")}</h3>
-          <ul>{historical.map((item) => <li key={item.id}>
-            <button type="button" className="container-name" onClick={() => select(item)}>{item.name} · {item.id.slice(0, 12)}</button>
-            <time>{new Date(item.time).toLocaleString()}</time>
-          </li>)}</ul>
-        </section>}
-      </div>
-    </>}
+    {!containers.error && !currentContainers.length &&
+      <p className="docker-dashboard-message">{containers.data ? t("这台服务器暂无容器") : t("正在读取 Docker 容器…")}</p>}
+    <div className="docker-dashboard-list">
+      {tables.map(({ project, items }) =>
+        <section key={project} className="docker-project">
+          {sort === 'name' && <h3 title={project || t("独立容器")}>{project || t("独立容器")}</h3>}
+          <table className="container-table">
+            <colgroup>
+              {columns.map(({ id }, index) => <col key={id} style={{ width: widths[index] + '%' }} />)}
+            </colgroup>
+            <thead><tr>{columns.map(({ id, label }, index) => {
+              const next = columns[index + 1];
+              const resizePorts = next?.id === 'ports';
+              const resizedIndex = resizePorts ? index + 1 : index;
+              return <th key={id} scope="col">{t(label)}
+                {next && <span className="inventory-column-resizer" role="separator" tabIndex={0}
+                  aria-orientation="vertical" aria-label={t("调整「{0}」列宽", t(columns[resizedIndex].label))}
+                  aria-valuemin={5} aria-valuemax={Math.round(widths[index] + widths[index + 1] - 5)}
+                  aria-valuenow={Math.round(widths[resizedIndex])}
+                  title={t("拖动调整列宽，方向键微调")}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0 || !event.isPrimary) return;
+                    const tableWidth = event.currentTarget.closest('table')?.getBoundingClientRect().width;
+                    if (!tableWidth) return;
+                    event.preventDefault();
+                    event.currentTarget.focus();
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    resizeStart.current = { left: index, x: event.clientX, tableWidth, widths };
+                  }}
+                  onPointerMove={(event) => {
+                    const drag = resizeStart.current;
+                    if (drag?.left !== index || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+                    resizeBoundary(index, (event.clientX - drag.x) * 100 / drag.tableWidth, drag.widths);
+                  }}
+                  onLostPointerCapture={() => { resizeStart.current = undefined; }}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                    event.preventDefault();
+                    resizeBoundary(index, event.key === 'ArrowRight' ? 1 : -1, widths);
+                  }} />}
+              </th>;
+            })}</tr></thead>
+            <tbody>{[...items].sort(compare).map((container) => {
+              const sample = container.state === 'running' ? live(container.id) : undefined;
+              const status = t(stateLabels[container.state] ?? "未知状态");
+              const health = container.health ? t(healthLabels[container.health] ?? container.health) : '';
+              const cpu = showSample(sample?.cpu, formatCPU);
+              const memory = showSample(sample?.memory, bytes);
+              return <tr key={container.id}>
+                <td><button type="button" className="container-name" title={container.name}
+                  onClick={() => setSelected(container)}>{container.name}</button>
+                  <div className="docker-container-image" title={container.image}>{container.image}</div></td>
+                {sort !== 'name' && <td title={container.project || undefined}>{container.project || '—'}</td>}
+                <td title={health ? status + ' · ' + health : status}>
+                  <div className="docker-container-state" data-state={container.state}>
+                    <span>{status}</span>
+                    {health && <span data-health={container.health}>{health}</span>}
+                  </div>
+                </td>
+                <td className="mono" title={cpu}>{cpu}</td>
+                <td className="mono" title={memory}>{memory}</td>
+                <td className="docker-container-ports" title={container.ports || undefined}>{container.ports || '—'}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </section>)}
+    </div>
   </>;
 }
 
-export default function DockerDashboard({ servers, serverId, onServerChange, onConnect }: {
-  servers: ServerWithKeys[];
-  serverId: string;
-  onServerChange(id: string): void;
-  onConnect(id: string): void;
+type CollectorOperation = { progress: string } | { error: string };
+
+export function useCollectorOperations() {
+  const [operations, setOperations] = useState<Partial<Record<string, CollectorOperation>>>({});
+  const activeServers = useRef(new Set<string>());
+
+  async function configure(serverId: string, workspaceId: string, interval: number, days: number, diskIO: boolean) {
+    if (activeServers.current.has(serverId)) return;
+    activeServers.current.add(serverId);
+    const updateProgress = (progress: string) => setOperations((current) => ({ ...current, [serverId]: { progress } }));
+    updateProgress(t("正在连接服务器…"));
+
+    let stopProgress: (() => void) | undefined;
+    let failure: CollectorOperation | undefined;
+    try {
+      const requestId = crypto.randomUUID();
+      stopProgress = EventsOn('collector:progress:' + requestId, (stage: string, image: string) => {
+        switch (stage) {
+          case 'checking': updateProgress(t("正在检查 Docker 环境…")); break;
+          case 'pulling': updateProgress(t("正在拉取镜像 {0}", image)); break;
+          case 'starting': updateProgress(t("正在启动采集器容器…")); break;
+          case 'verifying': updateProgress(t("正在验证采集器…")); break;
+          case 'configuring': updateProgress(t("正在写入采集设置…")); break;
+        }
+      });
+      await ConfigureRemoteCollector(workspaceId, interval, days, diskIO, requestId);
+    } catch (err) {
+      failure = { error: diagnostic(err) };
+    } finally {
+      stopProgress?.();
+      activeServers.current.delete(serverId);
+      setOperations((current) => {
+        const next = { ...current };
+        if (failure) next[serverId] = failure;
+        else delete next[serverId];
+        return next;
+      });
+    }
+  }
+
+  return { operations, configure };
+}
+
+type CollectorActions = {
+  operation?: CollectorOperation;
+  onConfigure(workspaceId: string, interval: number, days: number, diskIO: boolean): Promise<void>;
+};
+
+const samplingIntervals = ['10', '15', '30', '60', '120', '300', '600', '3600'];
+const retentionDays = ['1', '7', '14', '30', '60', '90', '180', '365'];
+
+function CollectorSettings({ interval, days, diskIO, changing, onSave }: {
+  interval: number;
+  days: number;
+  diskIO: boolean;
+  changing: boolean;
+  onSave(interval: number, days: number, diskIO: boolean): Promise<void>;
 }) {
-  const selected = servers.find((server) => server.id === serverId) ?? servers[0];
-  const [minutes, setMinutes] = useState(15);
+  const [intervalInput, setIntervalInput] = useState(String(interval));
+  const [daysInput, setDaysInput] = useState(String(days));
+  const [error, setError] = useState('');
+  return <form className="container-collector-settings" onSubmit={(event) => {
+    event.preventDefault();
+    const samplingInterval = Number(intervalInput);
+    const retention = Number(daysInput);
+    if (!/^\d+$/.test(intervalInput) || samplingInterval < 10 || samplingInterval > 3600) {
+      setError(t("采集间隔请输入 10 至 3600 秒的整数。"));
+      return;
+    }
+    if (!/^\d+$/.test(daysInput) || retention < 1 || retention > 365) {
+      setError(t("保留天数请输入 1 至 365 天的整数。"));
+      return;
+    }
+    setError('');
+    void onSave(samplingInterval, retention, new FormData(event.currentTarget).has('diskIO'));
+  }}>
+    <div className="container-control container-collector-number">{t("采集间隔（秒）")}
+      <Dropdown aria-label={t("采集间隔（秒）")} className="input input-sm" inputMode="numeric"
+        suggestions={samplingIntervals} value={intervalInput} disabled={changing}
+        onValueChange={(value) => { setIntervalInput(value); setError(''); }} />
+    </div>
+    <div className="container-control container-collector-number">{t("保留天数")}
+      <Dropdown aria-label={t("保留天数")} className="input input-sm" inputMode="numeric"
+        suggestions={retentionDays} value={daysInput} disabled={changing}
+        onValueChange={(value) => { setDaysInput(value); setError(''); }} />
+    </div>
+    <label className="container-monitor-toggle"><input type="checkbox" name="diskIO" defaultChecked={diskIO} disabled={changing} />
+      {t("采集磁盘 I/O")}
+    </label>
+    <button className="btn btn-ghost btn-sm" type="submit" disabled={changing}>
+      {changing ? t("正在配置采集器…") : t("保存采集设置")}
+    </button>
+    {error && <p className="docker-dashboard-message container-settings-error" role="alert">{error}</p>}
+  </form>;
+}
+
+function ContainerCharts({ workspaceId, serverId, statusTarget, operation, onConfigure }: CollectorActions & {
+  workspaceId: string;
+  serverId: string;
+  statusTarget: HTMLDivElement | null;
+}) {
+  const progress = operation && 'progress' in operation ? operation.progress : undefined;
+  const changeError = operation && 'error' in operation ? operation.error : undefined;
+  const changing = progress !== undefined;
+  const loadRemote = useCallback((signal: AbortSignal) => queryCollector(signal, workspaceId, '', 0), [workspaceId]);
+  const remote = useDockerPoll(loadRemote, !changing, 30_000);
+  const state = remote.data;
+  const ready = state?.status === 'ready' && !remote.error;
+  const loadContainers = useCallback(() => ListDockerContainers(workspaceId), [workspaceId]);
+  const containers = useDockerPoll(loadContainers, ready, 30_000);
+  const preferencesKey = 'termferry.container-chart-preferences.' + serverId;
+  const [preferences] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(preferencesKey) ?? 'null');
+      return {
+        minutes: periods.some(([value]) => value === saved?.minutes) ? saved.minutes as number : 15,
+        excludedIds: new Set<string>(Array.isArray(saved?.excludedIds)
+          ? saved.excludedIds.filter((id: unknown) => typeof id === 'string') : []),
+      };
+    } catch { return { minutes: 15, excludedIds: new Set<string>() }; }
+  });
+  const [minutes, setMinutes] = useState(preferences.minutes);
+  const [excludedIds, setExcludedIds] = useState(preferences.excludedIds);
+  const picker = useRef<HTMLDetailsElement>(null);
+  const [messageTarget, setMessageTarget] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem(preferencesKey, JSON.stringify({ minutes, excludedIds: [...excludedIds] }));
+    } catch { /* 当前会话仍保留选择 */ }
+  }, [preferencesKey, minutes, excludedIds]);
+  useEffect(() => {
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && picker.current && !picker.current.contains(event.target)) picker.current.open = false;
+    };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, []);
+
+  const progressIndicator = changing && <div className="container-collector-progress">
+    <progress aria-label={t("采集器操作进度")} />
+    <p role="status">{progress}</p>
+  </div>;
+
+  const chartContainers = useMemo(() => {
+    const choices = new Map((state?.latest ?? []).map(({ id, name }) => [id, name]));
+    for (const { id, name } of containers.data ?? []) choices.set(id, name);
+    return [...choices].sort(([a], [b]) => a.localeCompare(b)).map(([id, name], index) => ({
+      id, label: name,
+      color: `hsl(${(156 + index * 137.508) % 360} 66% 61%)`,
+    }));
+  }, [state?.latest, containers.data]);
+  const selectedContainers = useMemo(() => chartContainers.filter(({ id }) => !excludedIds.has(id)), [chartContainers, excludedIds]);
+  const latest = state?.latest ?? [];
+
+  if (!ready || !state) {
+    const repair = state?.status === 'repair';
+    const dockerMissing = state?.status === 'docker_missing';
+    const installable = !remote.error && (state?.status === 'missing' || repair);
+    return <div className="container-chart-empty">
+      {remote.error ? <>
+        <p role="alert">{remote.error}</p>
+        <button type="button" className="btn btn-ghost" onClick={remote.refresh}>{t("重试")}</button>
+      </> : dockerMissing ? <>
+        <h2>{t("请先安装 Docker")}</h2>
+        <p>{t("安装 Docker 后，返回此处安装采集器。")}</p>
+        <button type="button" className="btn btn-ghost" onClick={remote.refresh}>{t("重新检查")}</button>
+      </> : installable ? <>
+        <h2>{repair ? t("采集器需要修复") : t("安装采集器")}</h2>
+        <p>{t("TermFerry 会在这台服务器上运行一个轻量 Docker 采集器，短测内存占用约 5.5 MiB。退出应用后，采集仍会继续。")}</p>
+        <p>{t("拉取镜像使用目标服务器的网络。")}</p>
+        <button type="button" className="btn btn-primary" disabled={changing}
+          onClick={() => void onConfigure(workspaceId, 0, 0, false)}>
+          {changing ? t("正在配置采集器…") : repair ? t("修复采集器") : t("安装采集器")}
+        </button>
+      </> : !changing && <p role="status">{t("正在检查采集器…")}</p>}
+      {progressIndicator}
+      {changeError && <p className="docker-dashboard-message" role="alert">{changeError}</p>}
+    </div>;
+  }
+
+  const lastTime = latest[0]?.time;
+  return <>
+    <ContainerHostStatus target={statusTarget} label={t("采集器运行中")} lastTime={lastTime} />
+    <div className="container-chart-toolbar">
+      <div className="container-page-controls">
+        {chartContainers.length > 0 && <details ref={picker} className="container-chart-picker"
+          onBlur={(event) => {
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }} onKeyDown={(event) => {
+            if (event.key === 'Escape' && event.currentTarget.open) {
+              event.preventDefault();event.stopPropagation();event.currentTarget.open = false;
+              event.currentTarget.querySelector('summary')?.focus();
+            }
+          }}>
+          <summary className="btn btn-ghost btn-sm">
+            {selectedContainers.length === chartContainers.length ? t("全部容器") : t("已选 {0} 个容器", selectedContainers.length)}
+          </summary>
+          <div className="container-chart-picker-menu">
+            <div className="container-chart-picker-actions">
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setExcludedIds(new Set())}>{t("全选")}</button>
+              <button type="button" className="btn btn-ghost btn-sm"
+                onClick={() => setExcludedIds(new Set(chartContainers.map(({ id }) => id)))}>{t("清空选择")}</button>
+            </div>
+            <div className="container-chart-picker-options">
+              {chartContainers.map(({ id, label, color }) => <label key={id} title={label}>
+                <input type="checkbox" checked={!excludedIds.has(id)} onChange={(event) => {
+                  const checked = event.currentTarget.checked;
+                  setExcludedIds((current) => {
+                    const next = new Set(current);
+                    if (checked) next.delete(id);
+                    else next.add(id);
+                    return next;
+                  });
+                }} />
+                <i style={{ background: color }} aria-hidden="true" />
+                <span>{label}</span>
+              </label>)}
+            </div>
+          </div>
+        </details>}
+        <div className="container-control">{t("历史周期")}
+          <Dropdown aria-label={t("历史周期")} className="input input-sm" value={String(minutes)} onValueChange={(value) => setMinutes(Number(value))}>
+            {periods.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+          </Dropdown>
+        </div>
+      </div>
+      <div className="container-history-status" ref={setMessageTarget} />
+      <CollectorSettings key={`${state.interval}:${state.days}:${state.diskIO}`} interval={state.interval}
+        days={state.days} diskIO={state.diskIO} changing={changing}
+        onSave={(interval, days, diskIO) => onConfigure(workspaceId, interval, days, diskIO)} />
+    </div>
+    <div className="container-chart-content">
+    {progressIndicator}
+    {changeError && <p className="docker-dashboard-message" role="alert">{changeError}</p>}
+    {selectedContainers.length ? <ContainerTrends key={minutes} workspaceId={workspaceId} containers={selectedContainers}
+      minutes={minutes} interval={state.interval} diskIO={state.diskIO} memoryTotal={state.memoryTotal} latest={latest} messageTarget={messageTarget} />
+      : <p className="docker-dashboard-message" role="status">
+        {chartContainers.length ? t("请选择要显示的容器。") : t("等待采集器记录容器指标。")}
+      </p>}
+    </div>
+  </>;
+}
+
+const containerViewKey = 'termferry.container-view';
+
+export default function DockerDashboard({ serverId, onBack, onConnect, operation, onConfigure }: CollectorActions & {
+  serverId: string;
+  onBack(): void;
+  onConnect(): void;
+}) {
+  const [tab, setTab] = useState<'list' | 'charts'>(() => {
+    try {
+      return localStorage.getItem(containerViewKey) === 'charts' ? 'charts' : 'list';
+    } catch {
+      return 'list';
+    }
+  });
+  const [statusTarget, setStatusTarget] = useState<HTMLDivElement | null>(null);
+
+  function selectTab(next: typeof tab) {
+    setTab(next);
+    try {
+      localStorage.setItem(containerViewKey, next);
+    } catch {
+      // 本地存储不可用时，仍允许在当前页面切换。
+    }
+  }
+
   return <section className="docker-dashboard" aria-label={t("容器")}>
     <header className="container-page-header">
-      <h1>{t("容器")} <span>Docker</span></h1>
-      <div className="container-page-controls">
-        <label className="container-control">{t("服务器")}
-          <select className="input" value={selected?.id ?? ''} onChange={(event) => onServerChange(event.target.value)}>
-            {!selected && <option value="">{t("暂无服务器")}</option>}
-            {servers.map(({ id, alias, host }) => <option key={id} value={id}>{alias} · {host}</option>)}
-          </select>
-        </label>
-        <label className="container-control">{t("历史周期")}
-          <select className="input" value={minutes} onChange={(event) => setMinutes(Number(event.target.value))}>
-            {periods.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
-          </select>
-        </label>
+      <div className="container-page-title">
+        <button type="button" className="btn btn-ghost" onClick={onBack}>
+          <span aria-hidden="true">‹</span> {t("返回工作台")}
+        </button>
+        <h1>{t("容器")} <span>Docker</span></h1>
       </div>
+      <div className="container-view-tabs" role="group" aria-label={t("容器视图")}>
+        <button type="button" aria-pressed={tab === 'list'} onClick={() => selectTab('list')}>{t("容器列表")}</button>
+        <button type="button" aria-pressed={tab === 'charts'} onClick={() => selectTab('charts')}>{t("资源趋势")}</button>
+      </div>
+      <div className="container-host-status" ref={setStatusTarget} />
     </header>
-    {selected && <DockerHost key={selected.id} serverId={selected.id} minutes={minutes} onConnect={() => onConnect(selected.id)} />}
+    <div className={`container-page-content container-page-content-${tab}`}>
+      <ConnectedContainerView key={serverId} serverId={serverId} tab={tab} onConnect={onConnect} statusTarget={statusTarget}
+        operation={operation} onConfigure={onConfigure} />
+    </div>
   </section>;
+}
+
+function ConnectedContainerView({ serverId, tab, onConnect, statusTarget, operation, onConfigure }: CollectorActions & {
+  serverId: string;
+  tab: 'list' | 'charts';
+  onConnect(): void;
+  statusTarget: HTMLDivElement | null;
+}) {
+  const loadHost = useCallback(() => GetContainerWorkspaceID(serverId), [serverId]);
+  const host = useDockerPoll(loadHost, true, 5000);
+  const workspaceId = host.data;
+  return <>
+    {host.error ? <p className="docker-dashboard-message" role="alert">{host.error}</p>
+      : host.data === undefined ? <p className="docker-dashboard-message" role="status">{t("加载中…")}</p>
+      : !workspaceId ? <div className="container-chart-empty">
+        <p>{t("连接服务器后可查看 Docker 容器。")}</p>
+        <button type="button" className="btn btn-primary" onClick={onConnect}>{t("马上连接")}</button>
+      </div>
+      : tab === 'list' ? <LiveContainers key={workspaceId} workspaceId={workspaceId} statusTarget={statusTarget} />
+      : <ContainerCharts key={workspaceId} workspaceId={workspaceId} serverId={serverId} statusTarget={statusTarget}
+        operation={operation} onConfigure={onConfigure} />}
+  </>;
 }

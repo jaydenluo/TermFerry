@@ -62,6 +62,7 @@ export const App = {
   MoveServerToGroup: WailsApp.MoveServerToGroup,
   CreateServerGroup: WailsApp.CreateServerGroup,
   RenameServerGroup: WailsApp.RenameServerGroup,
+  RenameServer: WailsApp.RenameServer,
   ListServers: (): Promise<ServerWithKeys[]> => WailsApp.ListServers(),
   GetServer: (id: string): Promise<ServerWithKeys> => WailsApp.GetServer(id),
   // 服务端 ServerInput.id 是必填字段（新增时留空串即可），
@@ -169,6 +170,7 @@ export const Workspace = {
   ReadImage: WailsApp.ReadRemoteImage,
   WriteFile: (workspaceID: string, path: string, content: string): Promise<void> =>
     WailsApp.WriteRemoteFile(workspaceID, path, content),
+  WriteFileIfUnchanged: WailsApp.WriteRemoteFileIfUnchanged,
   RunCommand: (workspaceID: string, cmd: string): Promise<string> =>
     WailsApp.RunRemoteCommand(workspaceID, cmd),
   Upload: (workspaceID: string, localPath: string, remoteDir: string): Promise<string> =>

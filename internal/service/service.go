@@ -27,16 +27,15 @@ import (
 
 // Service 是应用服务总管。
 type Service struct {
-	containerCollector containerCollector
-	fileSync           fileSyncState
-	db                 *store.DB
-	keys               *store.KeyRepo
-	servers            *store.ServerRepo
-	bindings           *store.BindingRepo
-	auditRepo          *store.AuditRepo
-	logs               *store.LogRepo
-	settings           *store.SettingRepo
-	userMu             sync.Mutex
+	fileSync  fileSyncState
+	db        *store.DB
+	keys      *store.KeyRepo
+	servers   *store.ServerRepo
+	bindings  *store.BindingRepo
+	auditRepo *store.AuditRepo
+	logs      *store.LogRepo
+	settings  *store.SettingRepo
+	userMu    sync.Mutex
 
 	keygen  *keygen.Manager
 	vault   vault.Vault
@@ -114,14 +113,11 @@ func New(dataDir string) (*Service, error) {
 	s.cron = cron.New()
 	s.cron.Start()
 	s.loadSchedule()
-	s.startContainerCollector()
 	return s, nil
 }
 
 // Close 关闭服务。
 func (s *Service) Close() error {
-	s.containerCollector.cancel()
-	s.containerCollector.workers.Wait()
 	s.cron.Stop()
 	return s.db.Close()
 }
@@ -580,6 +576,22 @@ func (s *Service) ListServers() ([]model.ServerWithKeys, error) {
 				}
 			}
 		}
+		users, err := s.ListServerUsers(srv.ID)
+		if err != nil {
+			return nil, err
+		}
+		known := map[string]bool{}
+		for _, key := range item.Keys {
+			known[key.ID] = true
+		}
+		for _, user := range users {
+			for _, binding := range user.Keys {
+				if key, ok := keyMap[binding.KeyID]; ok && !known[key.ID] {
+					item.Keys = append(item.Keys, key)
+					known[key.ID] = true
+				}
+			}
+		}
 		out = append(out, item)
 	}
 	return out, nil
@@ -912,4 +924,16 @@ func (s *Service) dialForProvision(srv *model.Server, target sshx.Target, passwo
 	return nil, fmt.Errorf(
 		"无法连接 %s@%s:%d：请填写该机器的登录密码，或在添加服务器时勾选「记住密码」存入系统钥匙串",
 		srv.User, srv.Host, srv.Port)
+}
+
+// RenameServer changes only the display name, preserving connection and security settings.
+func (s *Service) RenameServer(id, alias string) error {
+	alias = strings.TrimSpace(alias)
+	if alias == "" {
+		return fmt.Errorf("别名不能为空")
+	}
+	if _, err := s.servers.Get(id); err != nil {
+		return err
+	}
+	return s.servers.Rename(id, alias)
 }

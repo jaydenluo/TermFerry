@@ -141,7 +141,7 @@ func (s *Service) ApplyServerUser(in ServerUserInput, prompt AuthPrompt) ([]stri
 		if in.Role != "standard" && in.Role != "admin" {
 			return nil, fmt.Errorf("请选择账号权限")
 		}
-	case "adopt", "inspect":
+	case "adopt", "inspect", "verify-existing", "default-existing", "revoke-existing":
 	case "bind", "revoke":
 		if role == "" {
 			return nil, fmt.Errorf("请先纳管此用户")
@@ -174,13 +174,17 @@ func (s *Service) ApplyServerUser(in ServerUserInput, prompt AuthPrompt) ([]stri
 		}
 	}
 
+	if (in.Action == "revoke" || in.Action == "revoke-existing") && in.Username == srv.User {
+		return nil, fmt.Errorf("请使用另一位管理用户撤销当前管理账号的密钥")
+	}
 	conn, _, _, err := s.dialWorkspace(srv, "", prompt)
 	if err != nil {
 		return nil, fmt.Errorf("连接管理账号 %s 失败: %w", srv.User, err)
 	}
 	defer conn.Close()
-	if in.Action == "revoke" && in.Username == srv.User {
-		return nil, fmt.Errorf("请使用另一位管理用户撤销当前管理账号的密钥")
+	switch in.Action {
+	case "verify-existing", "default-existing", "revoke-existing":
+		return nil, s.manageExistingServerUserKey(conn, in, srv, prompt)
 	}
 	var backup provision.BackupHandle
 	admin := sshx.PrivilegedCommands(conn)
@@ -256,6 +260,80 @@ func (s *Service) ApplyServerUser(in ServerUserInput, prompt AuthPrompt) ([]stri
 	return []string{}, nil
 }
 
+// Match the existing authorization by its public key and keep the original options and comment.
+func (s *Service) manageExistingServerUserKey(conn *ssh.Client, in ServerUserInput, srv *model.Server, prompt AuthPrompt) error {
+	key, err := s.keys.Get(in.KeyID)
+	if err != nil {
+		return err
+	}
+	publicKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(key.PublicKey))
+	if err != nil {
+		return fmt.Errorf("所选密钥缺少有效公钥")
+	}
+	inspect := in
+	inspect.Action = "inspect"
+	out, err := manageRemoteServerUser(conn, inspect, "", srv.User)
+	if err != nil {
+		return err
+	}
+	fingerprint := ssh.FingerprintSHA256(publicKey)
+	var line string
+	for _, entry := range strings.Split(out, "\n") {
+		remoteKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(entry))
+		if err != nil || ssh.FingerprintSHA256(remoteKey) != fingerprint {
+			continue
+		}
+		if line != "" && line != entry {
+			return fmt.Errorf("同一公钥存在多条不同的授权记录，请先在服务器上核对")
+		}
+		line = entry
+	}
+	if line == "" {
+		return fmt.Errorf("服务器上已找不到此公钥授权")
+	}
+	if in.Action == "revoke-existing" {
+		var count int
+		if err := s.db.SQL().QueryRow(`SELECT COUNT(*) FROM server_user_keys k JOIN keys ON keys.id=k.key_id
+			WHERE k.server_id=? AND k.username=? AND (k.key_id=? OR keys.fingerprint=?)`,
+			in.ServerID, in.Username, in.KeyID, fingerprint).Scan(&count); err != nil {
+			return err
+		}
+		if count != 0 {
+			return fmt.Errorf("此密钥已登记，请刷新后重试")
+		}
+		in.Action = "revoke"
+		_, err := manageRemoteServerUser(conn, in, line, srv.User)
+		return err
+	}
+
+	login := serverUserLogin(srv, in.Username, in.KeyID)
+	verified, _, _, err := s.dialWorkspace(login, "", prompt)
+	if err != nil {
+		return err
+	}
+	_ = verified.Close()
+	tx, err := s.db.SQL().Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`INSERT INTO server_users (server_id, username, role) VALUES (?,?,'existing') ON CONFLICT DO NOTHING`,
+		in.ServerID, in.Username); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO server_user_keys (server_id, username, key_id, authorized_line, verified)
+		VALUES (?,?,?,?,1) ON CONFLICT (server_id, username, key_id) DO UPDATE SET verified=1`,
+		in.ServerID, in.Username, in.KeyID, line); err != nil {
+		return err
+	}
+	if in.Action == "default-existing" {
+		if err = setDefaultServerUser(tx, in); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // loginServer 为工作台选择已登记账号及私钥，管理操作仍使用原连接配置。
 func (s *Service) loginServer(srv *model.Server, username, keyID string) (*model.Server, error) {
 	if username == "" && keyID == "" {
@@ -276,12 +354,16 @@ func (s *Service) loginServer(srv *model.Server, username, keyID string) (*model
 		}
 		return nil, err
 	}
+	return serverUserLogin(srv, username, id), nil
+}
+
+func serverUserLogin(srv *model.Server, username, keyID string) *model.Server {
 	login := *srv
 	login.User = username
 	login.Connection.AuthMode = "key"
-	login.Connection.KeyID = id
+	login.Connection.KeyID = keyID
 	login.Connection.PrivateKeyPath = ""
-	return &login, nil
+	return &login
 }
 
 func (s *Service) verifyServerUser(in ServerUserInput, srv *model.Server, prompt AuthPrompt) error {
@@ -310,16 +392,20 @@ func (s *Service) verifyServerUser(in ServerUserInput, srv *model.Server, prompt
 			return err
 		}
 		defer tx.Rollback()
-		if _, err = tx.Exec(`UPDATE server_users SET default_key_id=NULL WHERE server_id=?`, in.ServerID); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(`UPDATE server_users SET default_key_id=? WHERE server_id=? AND username=?`,
-			in.KeyID, in.ServerID, in.Username); err != nil {
+		if err = setDefaultServerUser(tx, in); err != nil {
 			return err
 		}
 		return tx.Commit()
 	}
 	return nil
+}
+
+func setDefaultServerUser(tx *sql.Tx, in ServerUserInput) error {
+	if _, err := tx.Exec(`UPDATE server_users SET default_key_id=NULL WHERE server_id=?`, in.ServerID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE server_users SET default_key_id=? WHERE server_id=? AND username=?`, in.KeyID, in.ServerID, in.Username)
+	return err
 }
 
 func (s *Service) ClearDefaultServerUser(serverID string) error {
@@ -334,7 +420,15 @@ func quoteUserCommand(value string) string {
 }
 
 func manageRemoteServerUser(conn *ssh.Client, in ServerUserInput, line, manager string) (string, error) {
-	args := []string{remoteUserScript, "termferry", in.Action, in.Username, in.Role, line, manager}
+	var blob string
+	if in.Action == "revoke" {
+		key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+		if err != nil {
+			return "", err
+		}
+		blob = strings.Fields(string(ssh.MarshalAuthorizedKey(key)))[1]
+	}
+	args := []string{remoteUserScript, "termferry", in.Action, in.Username, in.Role, line, manager, blob}
 	for i, arg := range args {
 		args[i] = quoteUserCommand(arg)
 	}

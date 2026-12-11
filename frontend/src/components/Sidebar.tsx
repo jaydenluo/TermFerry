@@ -5,20 +5,19 @@ import appMark from '../assets/images/app-mark.png';
 const PAGES = [
   { id: 'workspace', label: '远程工作台' },
   { id: 'servers', label: '服务器' },
-  { id: 'containers', label: '容器' },
   { id: "sync", label: "文件同步" },
   { id: 'keys', label: '密钥' },
   { id: 'logs', label: '日志' },
   { id: 'settings', label: '设置' },
 ] as const;
 
-export type ViewMode = typeof PAGES[number]['id'];
+type SidebarPage = typeof PAGES[number]['id'];
+export type ViewMode = SidebarPage | 'containers';
 const sidebarCollapsedKey = 'termferry.sidebar-collapsed';
 
-const NAV_ICON_PATHS: Record<ViewMode, string> = {
+const NAV_ICON_PATHS: Record<SidebarPage, string> = {
   workspace: 'M3 2h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM6 6.5 9 10l-3 3.5m5-.5h3',
   servers: 'M3 2h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Zm-1 8h16M6 6h.1M6 14h.1m4-8h4m-4 8h4',
-  containers: 'm10 2 8 4v8l-8 4-8-4V6l8-4Zm0 8 8-4m-8 4L2 6m8 4v8',
   sync: 'M3 7h14m-5-5 5 5-5 5m5 1H3m5-5-5 5 5 5',
   keys: 'M10.5 10.2a5 5 0 1 0-3.7-3.7L2 11.3V18h5v-3h3v-3l1.8-1.8M14 6h.01',
   logs: 'M4 2h8l4 4v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V2Zm8 0v4h4M7 9h6m-6 3h6m-6 3h4',
@@ -27,12 +26,13 @@ const NAV_ICON_PATHS: Record<ViewMode, string> = {
 
 
 export default function Sidebar({
-  view, workspaceCount, runningTaskCount, onViewChange,
+  view, version, workspaceCount, runningTaskCount, onViewChange,
 }: {
-  view: ViewMode;
+  view: SidebarPage;
+  version?: string;
   workspaceCount: number;
   runningTaskCount: number;
-  onViewChange(view: ViewMode): void;
+  onViewChange(view: SidebarPage): void;
 }) {
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -54,9 +54,10 @@ export default function Sidebar({
 
   return (
     <aside className={`app-sidebar${collapsed ? ' is-collapsed' : ''}`}>
-      <div className="sidebar-brand">
+      <div className="sidebar-brand" title={version ? `TermFerry ${version}` : 'TermFerry'}>
         <img src={appMark} alt="" draggable={false} />
-        <span>TermFerry</span>
+        <span className="sidebar-brand-name">TermFerry</span>
+        {version && <span className="sidebar-brand-version">{version}</span>}
       </div>
       <nav className="sidebar-nav" aria-label={t("主导航")}>
         {PAGES.map(({ id, label }) => (

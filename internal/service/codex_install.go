@@ -49,16 +49,9 @@ func (s *Service) InstallCodex(ctx context.Context, workspaceID, method, baseURL
 		return "", fmt.Errorf("当前安装入口不支持架构 %s", arch)
 	}
 
-	configDir := path.Join(ws.sftp.HomeDir(), ".codex")
-	configLocation, err := runCodexInstallCommand(ctx, ws.conn, `printf '%s' "${CODEX_HOME:-}"`, "")
+	configDir, err := codexConfigDir(ctx, ws)
 	if err != nil {
-		return "", fmt.Errorf("读取 Codex 配置目录失败")
-	}
-	if configLocation != "" {
-		configDir = configLocation
-	}
-	if !path.IsAbs(configDir) {
-		return "", fmt.Errorf("Codex 配置目录必须是绝对路径")
+		return "", err
 	}
 	staging := path.Join(configDir, ".termferry-"+uuid.NewString())
 	installPrefix := path.Join(ws.sftp.HomeDir(), ".local")
@@ -111,6 +104,12 @@ func (s *Service) InstallCodex(ctx context.Context, workspaceID, method, baseURL
 	version, err := runCodexInstallCommand(ctx, ws.conn, nodePath+q(binary)+" --version", "")
 	if err != nil {
 		return "", fmt.Errorf("Codex 无法在当前 Linux 环境运行（%s）", arch)
+	}
+	if method != "configure" {
+		version, err = verifyCodexShell(ctx, ws, binary, progress)
+		if err != nil {
+			return "", err
+		}
 	}
 
 	progress("保存 API 配置并验证登录…")
@@ -174,6 +173,21 @@ fi`
 	return strings.TrimSpace(version), nil
 }
 
+func codexConfigDir(ctx context.Context, ws *workspace) (string, error) {
+	configDir := path.Join(ws.sftp.HomeDir(), ".codex")
+	configLocation, err := runCodexInstallCommand(ctx, ws.conn, `printf '%s' "${CODEX_HOME:-}"`, "")
+	if err != nil {
+		return "", fmt.Errorf("读取 Codex 配置目录失败")
+	}
+	if configLocation != "" {
+		configDir = configLocation
+	}
+	if !path.IsAbs(configDir) {
+		return "", fmt.Errorf("Codex 配置目录必须是绝对路径")
+	}
+	return configDir, nil
+}
+
 func runCodexInstallCommand(ctx context.Context, conn *ssh.Client, command, input string) (string, error) {
 	session, err := conn.NewSession()
 	if err != nil {
@@ -201,8 +215,9 @@ func findCodex(ctx context.Context, ws *workspace) (string, error) {
 }
 
 type CodexInstallation struct {
-	Version string `json:"version"`
-	Source  string `json:"source"`
+	Version     string `json:"version"`
+	Source      string `json:"source"`
+	CopyPatched *bool  `json:"copyPatched,omitempty"`
 }
 
 func (s *Service) GetCodexInstallation(ctx context.Context, workspaceID string) (CodexInstallation, error) {
@@ -220,7 +235,14 @@ func (s *Service) GetCodexInstallation(ctx context.Context, workspaceID string) 
 		return CodexInstallation{}, fmt.Errorf("检测到 Codex，但无法读取版本")
 	}
 	target, _ := runCodexInstallCommand(ctx, ws.conn, "readlink -f "+quotedBinary+" 2>/dev/null || readlink "+quotedBinary+" 2>/dev/null", "")
-	return CodexInstallation{Version: strings.TrimSpace(version), Source: codexInstallationSource(binary, target)}, nil
+	installation := CodexInstallation{Version: strings.TrimSpace(version), Source: codexInstallationSource(binary, target)}
+	if dir, err := codexConfigDir(ctx, ws); err == nil {
+		if _, settings, err := readCodexCopyConfig(ctx, ws, dir); err == nil {
+			patched := settings["alternate_screen"] == "never"
+			installation.CopyPatched = &patched
+		}
+	}
+	return installation, nil
 }
 
 func codexInstallationSource(binary, target string) string {

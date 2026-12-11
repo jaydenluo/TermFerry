@@ -3,11 +3,15 @@ package sshx
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -91,8 +95,8 @@ func dialEntry(ctx context.Context, addr string, endpoint *url.URL) (net.Conn, e
 	return bufferedConn{Conn: conn, reader: reader}, nil
 }
 
-func connectRoute(addr string, config *ssh.ClientConfig, route *Route, timeout, heartbeat time.Duration) (*ssh.Client, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+func connectRoute(parent context.Context, addr string, config *ssh.ClientConfig, route *Route, timeout, heartbeat time.Duration) (*ssh.Client, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	entry := addr
 	var endpoint *url.URL
@@ -108,6 +112,8 @@ func connectRoute(addr string, config *ssh.ClientConfig, route *Route, timeout, 
 	if err != nil {
 		return nil, err
 	}
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	defer stop()
 	deadline, _ := ctx.Deadline()
 	// 底层 TCP 的截止时间覆盖代理、每一跳及目标的 SSH 握手。
 	if err := raw.SetDeadline(deadline); err != nil {
@@ -143,6 +149,11 @@ func connectRoute(addr string, config *ssh.ClientConfig, route *Route, timeout, 
 	if err != nil {
 		return nil, err
 	}
+	if !stop() || ctx.Err() != nil {
+		_ = client.Close()
+		return nil, ctx.Err()
+	}
+	// The peer can close immediately after successful authentication.
 	_ = raw.SetDeadline(time.Time{})
 	connected = true
 
@@ -160,13 +171,32 @@ func connectRoute(addr string, config *ssh.ClientConfig, route *Route, timeout, 
 
 func targetAddress(t Target) string { return net.JoinHostPort(t.Host, strconv.Itoa(t.Port)) }
 
+var errEarlyHandshakeClosed = errors.New("SSH transport closed before host key verification")
+
 func handshake(transport net.Conn, addr string, config *ssh.ClientConfig) (*ssh.Client, error) {
-	conn, channels, requests, err := ssh.NewClientConn(transport, addr, config)
+	var hostKeySeen atomic.Bool
+	attempt := *config
+	if config.HostKeyCallback != nil {
+		attempt.HostKeyCallback = func(host string, remote net.Addr, key ssh.PublicKey) error {
+			hostKeySeen.Store(true)
+			return config.HostKeyCallback(host, remote, key)
+		}
+	}
+	conn, channels, requests, err := ssh.NewClientConn(transport, addr, &attempt)
 	if err != nil {
+		if !hostKeySeen.Load() && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+			errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)) {
+			return nil, earlyHandshakeError{err}
+		}
 		return nil, err
 	}
 	return ssh.NewClient(conn, channels, requests), nil
 }
+
+type earlyHandshakeError struct{ error }
+
+func (e earlyHandshakeError) Unwrap() error        { return e.error }
+func (e earlyHandshakeError) Is(target error) bool { return target == errEarlyHandshakeClosed }
 
 func keepAlive(client *ssh.Client, done <-chan struct{}, interval, timeout time.Duration) {
 	ticker := time.NewTicker(interval)

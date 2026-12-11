@@ -1,12 +1,13 @@
 import { diagnostic, t } from '../i18n';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { pickLocalFile, pickLocalFolder, pickSavePath, Workspace } from '../api';
 import { EnqueueWorkspaceTransfer } from '../../wailsjs/go/main/App';
 import type { main } from '../../wailsjs/go/models';
 import { ClipboardSetText, EventsOn } from '../../wailsjs/runtime/runtime';
 import { fileTreeMenuItems } from './FileTreeMenu';
-import { useContextMenu } from '../components/ContextMenu';
+import { matchesMenuShortcut, useContextMenu } from '../components/ContextMenu';
 import ActionMenu from '../components/ActionMenu';
+import { FileIcon, FolderIcon } from '../components/FileIcons';
 import type { MenuAction } from './FileTreeMenu';
 import type { RemoteEntry } from '../types';
 
@@ -20,6 +21,7 @@ interface Props {
   hasTerminal: boolean;
   onTerminalDirectory(dir: string, create: boolean): void;
   onPathChange(path: string, newPath?: string): void;
+  onTransferQueued(): void;
 }
 
 interface TreeNode {
@@ -95,35 +97,6 @@ function Caret({ open }: { open: boolean }) {
   );
 }
 
-/** 文件夹图标（暖黄色实心）。 */
-function FolderIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 15 15" aria-hidden="true">
-      <path
-        d="M1 4.2a1.2 1.2 0 0 1 1.2-1.2h3.1c.35 0 .68.15.9.42l.7.83h6.9A1.2 1.2 0 0 1 14 5.45v6.1a1.2 1.2 0 0 1-1.2 1.2H2.2A1.2 1.2 0 0 1 1 11.55Z"
-        fill="var(--folder-dark)"
-      />
-      <path
-        d="M1 6.35h13v5.2a1.2 1.2 0 0 1-1.2 1.2H2.2A1.2 1.2 0 0 1 1 11.55Z"
-        fill="var(--folder)"
-      />
-    </svg>
-  );
-}
-
-/** 文件图标（灰色）。 */
-function FileIcon() {
-  return (
-    <svg width="13" height="15" viewBox="0 0 13 15" aria-hidden="true">
-      <path
-        d="M1.5 1.2a1 1 0 0 1 1-1h5.1c.27 0 .53.11.72.3l2.98 2.98c.19.19.3.45.3.72v9.5a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1Z"
-        fill="var(--file)"
-      />
-      <path d="M7.4 .4 L11.4 4.4 H7.4Z" fill="#ffffff" opacity="0.55" />
-    </svg>
-  );
-}
-
 /**
  * 远程文件树。
  *
@@ -141,6 +114,7 @@ export default function FileTree({
   hasTerminal,
   onTerminalDirectory,
   onPathChange,
+  onTransferQueued,
 }: Props) {
   const favoritesKey = 'termferry.file-tree-favorites.' + serverId;
   const home = homeDir || '/';
@@ -163,6 +137,9 @@ export default function FileTree({
   const [copied, setCopied] = useState<TreeNode>();
   const [prompt, setPrompt] = useState<FilePrompt>();
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
+  const selectionAnchor = useRef<string>();
+  const [focusedPath, setFocusedPath] = useState<string>();
+  const treeRef = useRef<HTMLDivElement>(null);
   const [deletion, setDeletion] = useState<{ paths: string[]; checked: string[]; force: boolean }>();
   const [promptError, setPromptError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -252,6 +229,8 @@ export default function FileTree({
       setPathInput(path);
       setExpanded(new Set());
       setSelectedPaths([]);
+      selectionAnchor.current = undefined;
+      setFocusedPath(undefined);
       setSelectedDirectory(undefined);
     } catch (error) {
       notifyRef.current('error', diagnostic(error));
@@ -263,8 +242,6 @@ export default function FileTree({
   // 展开 / 收起目录
   const toggle = async (node: TreeNode) => {
     if (!node.isDir) return;
-    setSelectedDirectory(node.path);
-
     if (expanded.has(node.path)) {
       setExpanded((cur) => {
         const next = new Set(cur);
@@ -293,7 +270,6 @@ export default function FileTree({
     if (node.isDir) {
       void toggle(node);
     } else {
-      setSelectedDirectory(undefined);
       onOpenFile(node.path, node.name);
     }
   };
@@ -328,6 +304,7 @@ export default function FileTree({
     const localPath = await (folder ? pickLocalFolder() : pickLocalFile());
     if (!localPath) return;
     await EnqueueWorkspaceTransfer(workspaceId, 'upload', localPath, directory, folder);
+    onTransferQueued();
     onNotify('success', t("已加入传输队列"));
   });
 
@@ -424,7 +401,7 @@ export default function FileTree({
       case 'delete':
         if (entry) {
           const paths = selectedPaths.includes(entry.path) ? selectedPaths : [entry.path];
-          setDeletion({ paths, checked: [], force: false });
+          setDeletion({ paths, checked: paths, force: true });
         }
         break;
       case 'copy':
@@ -460,6 +437,7 @@ export default function FileTree({
           if (!localPath) return;
           if (entry.isDir && entry.isLink) throw new Error(t("请打开链接指向的目录后下载"));
           await EnqueueWorkspaceTransfer(workspaceId, 'download', localPath, entry.path, entry.isDir);
+          onTransferQueued();
           onNotify('success', t("已加入传输队列"));
         });
         break;
@@ -474,42 +452,135 @@ export default function FileTree({
   };
 
   const keyword = filter.trim().toLowerCase();
+  const visibleRows = useMemo(() => {
+    const rows: { node: TreeNode; depth: number; showLoading: boolean }[] = [];
+    const append = (directory: string, depth: number) => {
+      const entries = (children[directory] ?? []).filter((node) => node.name.toLowerCase().includes(keyword));
+      for (const node of entries) {
+        const row = { node, depth, showLoading: false };
+        rows.push(row);
+        if (node.isDir && expanded.has(node.path)) {
+          const previousCount = rows.length;
+          append(node.path, depth + 1);
+          row.showLoading = rows.length === previousCount && loading.has(node.path);
+        }
+      }
+    };
+    append(rootPath, 0);
+    return rows;
+  }, [children, expanded, keyword, loading, rootPath]);
+  const visiblePaths = useMemo(() => new Set(visibleRows.map(({ node }) => node.path)), [visibleRows]);
+  const selectedPathSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
+  const tabStop = focusedPath && visiblePaths.has(focusedPath) ? focusedPath : visibleRows[0]?.node.path;
 
-  const showFileMenu = (event: React.MouseEvent, node?: TreeNode) => {
+  useLayoutEffect(() => {
+    setSelectedPaths((current) => current.every((path) => visiblePaths.has(path))
+      ? current : current.filter((path) => visiblePaths.has(path)));
+    setSelectedDirectory((current) => current && visiblePaths.has(current) ? current : undefined);
+    if (selectionAnchor.current && !visiblePaths.has(selectionAnchor.current)) selectionAnchor.current = undefined;
+  }, [visiblePaths]);
+
+  const selectNode = (node: TreeNode, mode: 'single' | 'toggle' | 'range', fallbackAnchor = node.path) => {
+    if (mode === 'range') {
+      const anchor = selectionAnchor.current && visiblePaths.has(selectionAnchor.current)
+        ? selectionAnchor.current : fallbackAnchor;
+      selectionAnchor.current = anchor;
+      const start = visibleRows.findIndex(({ node }) => node.path === anchor);
+      const end = visibleRows.findIndex(({ node: row }) => row.path === node.path);
+      setSelectedPaths(visibleRows.slice(Math.min(start, end), Math.max(start, end) + 1).map(({ node: row }) => row.path));
+      setSelectedDirectory(node.isDir ? node.path : undefined);
+      return;
+    }
+    selectionAnchor.current = node.path;
+    const removing = mode === 'toggle' && selectedPaths.includes(node.path);
+    setSelectedDirectory(node.isDir && !removing ? node.path : undefined);
+    setSelectedPaths(mode === 'single' ? [node.path]
+      : removing ? selectedPaths.filter((path) => path !== node.path) : [...selectedPaths, node.path]);
+  };
+
+  const menuItems = (node?: TreeNode) => fileTreeMenuItems({
+    entry: Boolean(node),
+    directory: node?.isDir ?? true,
+    canPaste: Boolean(copied),
+    hasTerminal,
+  }, (action) => handleMenu(action, node));
+
+  const showFileMenu = (event: React.MouseEvent<HTMLElement>, node?: TreeNode) => {
     event.preventDefault();
     event.stopPropagation();
     if (busy) return;
-    openContextMenu(event, t("远程文件操作"), fileTreeMenuItems({
-      entry: Boolean(node),
-      directory: node?.isDir ?? true,
-      canPaste: Boolean(copied),
-      hasTerminal,
-    }, (action) => handleMenu(action, node)));
+    event.currentTarget.focus({ preventScroll: true });
+    openContextMenu(event, t("远程文件操作"), menuItems(node));
   };
 
-  const renderNode = (node: TreeNode, depth: number): React.ReactNode => {
+  const handleShortcut = (event: React.KeyboardEvent<HTMLElement>, node?: TreeNode) => {
+    if (event.target !== event.currentTarget || busyRef.current || prompt || deletion || event.nativeEvent.isComposing) return;
+    const modifier = event.metaKey || event.ctrlKey;
+    const consume = () => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    if (!event.altKey && modifier && !event.shiftKey && event.key.toLowerCase() === 'a' && visibleRows.length) {
+      consume();
+      selectionAnchor.current = node?.path ?? visibleRows[0].node.path;
+      setSelectedPaths(visibleRows.map(({ node }) => node.path));
+      return;
+    }
+    if (!event.altKey && node) {
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        consume();
+        const index = visibleRows.findIndex(({ node: row }) => row.path === node.path);
+        const nextIndex = index + (event.key === 'ArrowDown' ? 1 : -1);
+        const next = visibleRows[nextIndex]?.node;
+        if (next) {
+          if (!modifier) selectNode(next, event.shiftKey ? 'range' : 'single', node.path);
+          treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]')[nextIndex]?.focus();
+        }
+        return;
+      }
+      if (!event.shiftKey && event.key === ' ') {
+        consume();
+        selectNode(node, 'toggle');
+        return;
+      }
+      if (!modifier && !event.shiftKey && event.key === 'Enter' && !event.repeat) {
+        consume();
+        selectNode(node, 'single');
+        activate(node);
+        return;
+      }
+    }
+    const item = menuItems(node).flat().find(({ disabled, shortcut }) =>
+      !disabled && shortcut && matchesMenuShortcut(event, shortcut));
+    if (!item) return;
+    consume();
+    void item.run();
+  };
+
+  const renderNode = ({ node, depth, showLoading }: typeof visibleRows[number]): React.ReactNode => {
     const isOpen = expanded.has(node.path);
     const isLoading = loading.has(node.path);
-    const kids = children[node.path] ?? [];
-    const visibleKids = keyword ? kids.filter((k) => k.name.toLowerCase().includes(keyword)) : kids;
+    const selected = selectedPathSet.has(node.path);
 
     return (
       <React.Fragment key={node.path}>
         <div
-          className="tree-row" data-selected={selectedPaths.includes(node.path) || selectedDirectory === node.path || undefined}
+          className="tree-row" data-selected={selected || undefined}
+          role="treeitem" aria-selected={selected} aria-level={depth + 1}
+          aria-expanded={node.isDir ? isOpen : undefined}
+          tabIndex={tabStop === node.path ? 0 : -1}
+          onFocus={() => setFocusedPath(node.path)}
+          onKeyDown={(event) => handleShortcut(event, node)}
           style={{ paddingLeft: 8 + depth * 14 }}
           onClick={(event) => {
-            if (event.metaKey || event.ctrlKey) {
-              setSelectedDirectory(node.isDir ? node.path : undefined);
-              setSelectedPaths((current) => current.includes(node.path)
-                ? current.filter((target) => target !== node.path) : [...current, node.path]);
-              return;
-            }
-            setSelectedPaths([]);
-            activate(node);
+            event.currentTarget.focus({ preventScroll: true });
+            const modified = event.metaKey || event.ctrlKey;
+            selectNode(node, event.shiftKey ? 'range' : modified ? 'toggle' : 'single');
+            if (!event.shiftKey && !modified) activate(node);
           }}
           onContextMenu={(event) => {
-            setSelectedDirectory(node.isDir ? node.path : undefined);
+            if (!selected) selectNode(node, 'single');
+            else setSelectedDirectory(node.isDir ? node.path : undefined);
             showFileMenu(event, node);
           }}
           title={`${node.path}${node.isDir ? '' : `　${fmtSize(node.size)}　${node.modTime}`}`}
@@ -518,7 +589,10 @@ export default function FileTree({
             className={`tree-caret ${node.isDir ? '' : 'hidden'}`}
             onClick={(e) => {
               e.stopPropagation();
-              void toggle(node);
+              e.currentTarget.parentElement?.focus({ preventScroll: true });
+              const modified = e.metaKey || e.ctrlKey;
+              selectNode(node, e.shiftKey ? 'range' : modified ? 'toggle' : 'single');
+              if (!e.shiftKey && !modified) void toggle(node);
             }}
           >
             {isLoading ? <span className="tree-spinner" /> : <Caret open={isOpen} />}
@@ -530,21 +604,14 @@ export default function FileTree({
           {!node.isDir && <span className="tree-size">{fmtSize(node.size)}</span>}
         </div>
 
-        {isOpen && visibleKids.length > 0 && (
-          <div className="tree-children">{visibleKids.map((k) => renderNode(k, depth + 1))}</div>
-        )}
-        {isOpen && isLoading && visibleKids.length === 0 && (
-          <div className="tree-row tree-row-hint" style={{ paddingLeft: 34 + depth * 14 }}>
+        {showLoading && (
+          <div className="tree-row tree-row-hint" role="presentation" style={{ paddingLeft: 34 + depth * 14 }}>
             {t("加载中…")}
           </div>
         )}
       </React.Fragment>
     );
   };
-
-  const visibleRoot = keyword
-    ? rootNodes.filter((n) => n.name.toLowerCase().includes(keyword))
-    : rootNodes;
 
   return (
     <div className="file-tree">
@@ -623,12 +690,14 @@ export default function FileTree({
         />
       </div>
 
-      <div className="tree-scroll" onContextMenu={(event) => showFileMenu(event)}>
+      <div className="tree-scroll" ref={treeRef} tabIndex={visibleRows.length ? -1 : 0}
+        role="tree" aria-label={t("远程文件")} aria-multiselectable="true" onKeyDown={(event) => handleShortcut(event)}
+        onContextMenu={(event) => showFileMenu(event)}>
         {loadingInitialPath && rootNodes.length === 0 && <div className="tree-hint">{t("加载中…")}</div>}
-        {!loadingInitialPath && visibleRoot.length === 0 && (
+        {!loadingInitialPath && visibleRows.length === 0 && (
           <div className="tree-hint">{keyword ? t("没有匹配的文件") : t("（空目录）")}</div>
         )}
-        {visibleRoot.map((n) => renderNode(n, 0))}
+        {visibleRows.map(renderNode)}
       </div>
 
       {deletion && (

@@ -1,6 +1,6 @@
 import { t } from '../i18n';
-import React, { useEffect, useRef } from 'react';
-import { Compartment, EditorState } from '@codemirror/state';
+import React, { useLayoutEffect, useRef } from 'react';
+import { Annotation, Compartment, EditorState, Transaction } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, selectAll } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
@@ -130,6 +130,8 @@ function languageOf(path: string) {
  *
  * 组件只负责展示与编辑，保存动作交给上层（走 SFTP 写回）。
  */
+const externalChange = Annotation.define<boolean>();
+
 export default function RemoteEditor({ path, content, theme, onChange, onSave, canSave }: Props) {
   const openContextMenu = useContextMenu();
   const host = useRef<HTMLDivElement>(null);
@@ -139,7 +141,7 @@ export default function RemoteEditor({ path, content, theme, onChange, onSave, c
   saveRef.current = onSave;
 
   // 打开新文件时重建编辑器
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!host.current) return;
 
     const state = EditorState.create({
@@ -167,7 +169,9 @@ export default function RemoteEditor({ path, content, theme, onChange, onSave, c
         languageOf(path),
         themeExtension.of([]),
         EditorView.updateListener.of((u) => {
-          if (u.docChanged) onChange(u.state.doc.toString());
+          if (u.docChanged && u.transactions.some((transaction) => transaction.docChanged && !transaction.annotation(externalChange))) {
+            onChange(u.state.doc.toString());
+          }
         }),
       ],
     });
@@ -182,20 +186,21 @@ export default function RemoteEditor({ path, content, theme, onChange, onSave, c
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     viewRef.current?.dispatch({
       effects: themeExtension.reconfigure(theme === 'dark' ? oneDark : syntaxHighlighting(defaultHighlightStyle)),
     });
   }, [path, theme, themeExtension]);
 
   // 外部内容变化时同步（例如重新从服务器读取）
-  useEffect(() => {
+  useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     const current = view.state.doc.toString();
     if (current === content) return;
     view.dispatch({
       changes: { from: 0, to: current.length, insert: content },
+      annotations: [externalChange.of(true), Transaction.addToHistory.of(false)],
     });
   }, [content]);
 

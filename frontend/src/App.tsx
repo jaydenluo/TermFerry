@@ -33,9 +33,10 @@ import ServerGroupDialog from './components/ServerGroupDialog';
 import ImportDialog from './components/ImportDialog';
 import AuditPanel from './components/AuditPanel';
 import SettingsPanel from './components/SettingsPanel';
+import SponsorCard from './components/SponsorCard';
 import { useAppUpdate } from './components/useAppUpdate';
 import { ToastProvider, useToast } from './components/Toast';
-import DockerDashboard from './workspace/DockerDashboard';
+import DockerDashboard, { useCollectorOperations } from './workspace/DockerDashboard';
 import RemoteWorkspace, { readWorkspaceLayout, saveWorkspaceLayout } from './workspace/RemoteWorkspace';
 import type { WorkspaceLayout } from './workspace/RemoteWorkspace';
 import { applyTheme, readTheme, saveTheme } from './theme';
@@ -70,6 +71,7 @@ function readRecentServers(): string[] {
 
 function Inner() {
   const toast = useToast();
+  const collector = useCollectorOperations();
   const [languagePreference, setLanguagePreference] = useState(readLanguagePreference);
   const [, setLanguage] = useState(currentLanguage);
 
@@ -147,7 +149,6 @@ function Inner() {
   };
 
   const [view, setView] = useState<ViewMode>('workspace');
-  const [containerServerId, setContainerServerId] = useState('');
   const [logTab, setLogTab] = useState<'audit' | 'execution'>('audit');
   const [servers, setServers] = useState<ServerWithKeys[]>([]);
   const [savedGroups, setSavedGroups] = useState<string[]>([]);
@@ -288,16 +289,28 @@ function Inner() {
     return off;
   }, []);
 
+  const hasRunningTasks = tasks.some((task) => task.state === 'running');
   useEffect(() => {
-    const timer = window.setInterval(async () => {
-      const list = (await AppAPI.ListTasks()) ?? [];
-      setTasks(list);
-      if (list.some((t) => t.state === 'running')) {
+    if (!hasRunningTasks) return;
+    let disposed = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      let keepPolling = true;
+      try {
+        const list = (await AppAPI.ListTasks()) ?? [];
+        if (disposed) return;
+        keepPolling = list.some((task) => task.state === 'running');
+        setTasks(list);
         await refreshServers();
+      } catch {
+        // 正在运行的任务下次查询时继续恢复进度。
+      } finally {
+        if (!disposed && keepPolling) timer = window.setTimeout(poll, 1200);
       }
-    }, 1200);
-    return () => window.clearInterval(timer);
-  }, [refreshServers]);
+    };
+    timer = window.setTimeout(poll, 1200);
+    return () => { disposed = true; window.clearTimeout(timer); };
+  }, [hasRunningTasks, refreshServers]);
 
   const selected = useMemo(
     () => servers.find((s) => s.id === selectedId) ?? null,
@@ -317,6 +330,7 @@ function Inner() {
   });
   const currentWorkspace = workspaceTabs.find(({ id }) => id === workspaceSession.activeId)
     ?? workspaceTabs[workspaceTabs.length - 1];
+  const [containerConnectRequest, setContainerConnectRequest] = useState<{ tabId: number; sequence: number }>();
 
   // 同一台服务器可以打开多个工作台标签。
   const openWorkspace = useCallback((serverId: string, login?: WorkspaceTab['login'], password = '') => {
@@ -338,8 +352,17 @@ function Inner() {
       tabs: tab.started ? current.tabs : current.tabs.map((item) => item.id === tab.id ? { ...item, started: true } : item),
       activeId: tab.id,
     }));
-    setView('workspace');
+    setView((current) => current === 'containers' ? current : 'workspace');
   };
+
+  function connectContainerWorkspace(tab: WorkspaceTab) {
+    activateWorkspace(tab);
+    setContainerConnectRequest((previous) => ({ tabId: tab.id, sequence: (previous?.sequence ?? 0) + 1 }));
+  }
+
+  useEffect(() => {
+    if (view === 'containers' && !currentWorkspace) setView('workspace');
+  }, [view, currentWorkspace]);
 
   const closeWorkspace = useCallback((id: number) => {
     setWorkspaceSession((current) => {
@@ -379,6 +402,7 @@ function Inner() {
     void refreshTasks();
   };
 
+  const showActiveTab = view === 'workspace' || view === 'containers';
   const macTitleBar = /Mac/.test(navigator.platform);
   const windowsTitleBar = /^Win/.test(navigator.platform);
   return (
@@ -398,11 +422,11 @@ function Inner() {
             {workspaceTabs.map((tab) => (
               <div
                 key={tab.id}
-                className={`ws-server-tab ${view === 'workspace' && tab.id === currentWorkspace?.id ? 'active' : ''}`}
+                className={`ws-server-tab ${showActiveTab && tab.id === currentWorkspace?.id ? 'active' : ''}`}
               >
                 <button
                   className="ws-server-tab-name"
-                  aria-pressed={view === 'workspace' && tab.id === currentWorkspace?.id}
+                  aria-pressed={showActiveTab && tab.id === currentWorkspace?.id}
                   onClick={() => activateWorkspace(tab)}
                   title={`${tab.login?.username ?? tab.server.user}@${tab.server.host}:${tab.server.port}${tab.started ? '' : ` · ${t("待连接")}`}`}
                 >
@@ -442,7 +466,8 @@ function Inner() {
       </header>
       <div className="app-layout">
         <Sidebar
-          view={view}
+          view={view === 'containers' ? 'workspace' : view}
+          version={info?.version}
           workspaceCount={workspaceTabs.length}
           runningTaskCount={tasks.filter((task) => task.state === 'running').length}
           onViewChange={setView}
@@ -505,9 +530,16 @@ function Inner() {
                     server={server}
                     login={login}
                     takePassword={takePassword}
+                    connectRequest={containerConnectRequest?.tabId === id ? containerConnectRequest.sequence : undefined}
+                    onConnectionNeedsAttention={() => {
+                      if (currentWorkspace?.id === id && containerConnectRequest?.tabId === id) {
+                        setView((current) => current === 'containers' ? 'workspace' : current);
+                        setContainerConnectRequest(undefined);
+                      }
+                    }}
                     onConnected={rememberServer}
                     onDefaultPathChange={async () => { await refreshServers(); }}
-                    onOpenContainers={(serverId) => { setContainerServerId(serverId); setView('containers'); }}
+                    onOpenContainers={() => setView('containers')}
                     onNotify={(kind, msg) => (kind === 'success' ? toast.success(msg) : toast.error(msg))}
                   />
                 </div>
@@ -568,6 +600,10 @@ function Inner() {
               onSelect={selectServer}
               onDetails={(id) => { selectServer(id); setServerDialog('details'); }}
               onEdit={editServer}
+              onRename={async (id, alias) => {
+                await AppAPI.RenameServer(id, alias);
+                await refreshServers();
+              }}
               onDelete={async (id) => {
                 await AppAPI.DeleteServer(id);
                 setServers((current) => current.filter((server) => server.id !== id));
@@ -579,9 +615,12 @@ function Inner() {
             />
           </section>
 
-          {view === 'containers' && (
-            <DockerDashboard servers={servers} serverId={containerServerId || currentWorkspace?.server.id || selectedId}
-              onServerChange={setContainerServerId} onConnect={openWorkspace} />
+          {view === 'containers' && currentWorkspace && (
+            <DockerDashboard serverId={currentWorkspace.server.id} onBack={() => setView('workspace')}
+              onConnect={() => connectContainerWorkspace(currentWorkspace)}
+              operation={collector.operations[currentWorkspace.server.id]}
+              onConfigure={(workspaceId, interval, days, diskIO) =>
+                collector.configure(currentWorkspace.server.id, workspaceId, interval, days, diskIO)} />
           )}
 
           {view === 'keys' && (
@@ -655,6 +694,8 @@ function Inner() {
               </div>
             </section>
           )}
+          <SponsorCard page={view === 'servers' || view === 'sync' || (view === 'workspace' &&
+            !currentWorkspace?.started) ? view : undefined} />
         </main>
       </div>
 

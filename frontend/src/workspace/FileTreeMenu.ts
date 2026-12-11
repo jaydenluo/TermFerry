@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import type { ContextMenuItem } from '../components/ContextMenu';
+import type { ContextMenuItem, MenuShortcut } from '../components/ContextMenu';
 
 const actions = [
   [
@@ -30,6 +30,19 @@ const actions = [
 
 export type MenuAction = (typeof actions)[number][number]['id'];
 
+const isMac = /Mac/.test(navigator.platform);
+const modifier = isMac ? 'Meta' : 'Control';
+const shortcuts: Partial<Record<MenuAction, MenuShortcut>> = {
+  cd: { key: 'Enter', modifier },
+  newTerminal: { key: 'Enter', modifier, shift: true },
+  createFolder: { key: 'N', modifier, shift: true },
+  rename: { key: 'F2' },
+  refresh: { key: 'F5' },
+  copy: { key: 'C', modifier },
+  paste: { key: 'V', modifier },
+  delete: isMac ? { key: 'Backspace', modifier } : { key: 'Delete' },
+};
+
 export function fileTreeMenuItems(
   { canPaste, hasTerminal, directory, entry }: {
     canPaste: boolean;
@@ -44,6 +57,7 @@ export function fileTreeMenuItems(
     if (id === 'enterDirectory' && (!entry || !directory)) return [];
     return [{
       label: t(label),
+      shortcut: shortcuts[id],
       danger: id === 'delete',
       disabled: (id === 'paste' && !canPaste) || (id === 'cd' && !hasTerminal),
       run: () => onAction(id),

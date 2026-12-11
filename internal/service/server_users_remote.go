@@ -9,6 +9,7 @@ account=$2
 role=$3
 line=$4
 manager=$5
+blob=$6
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 root() {
   if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n -- "$@"; fi
@@ -69,6 +70,7 @@ umask 077
 action=$1
 line=$2
 home=$3
+blob=$4
 file=$home/.ssh/authorized_keys
 if [ "$action" = inspect ]; then
   if [ -e "$file" ]; then
@@ -91,7 +93,6 @@ if [ "$action" = revoke ]; then
   if grep -Fxq -- "$line" "$tmp"; then
     TF_KEY_LINE=$line awk '"'"'$0 != ENVIRON["TF_KEY_LINE"]'"'"' "$file" >"$tmp"
   else
-    blob=$(printf "%s\n" "$line" | awk '"'"'{print $(NF-1)}'"'"')
     if TF_KEY_BLOB=$blob awk '"'"'$1 !~ /^#/ { for (i=1; i<=NF; i++) if ($i==ENVIRON["TF_KEY_BLOB"]) found=1 } END {exit !found}'"'"' "$tmp"; then
       printf "%s\n" "远端授权行已修改，请先核对该密钥" >&2
       exit 1
@@ -111,13 +112,13 @@ mv -fT -- "$tmp" "$file"
 '
 run_as_account() {
   if [ "$account" = "$manager" ]; then
-    sh -c "$script" termferry "$action" "$line" "$home"
+    sh -c "$script" termferry "$action" "$line" "$home" "$blob"
   elif command -v runuser >/dev/null; then
-    root runuser -u "$account" -- sh -c "$script" termferry "$action" "$line" "$home"
+    root runuser -u "$account" -- sh -c "$script" termferry "$action" "$line" "$home" "$blob"
   elif busybox_has su; then
-    root busybox su -s /bin/sh "$account" -c "$script" termferry "$action" "$line" "$home"
+    root busybox su -s /bin/sh "$account" -c "$script" termferry "$action" "$line" "$home" "$blob"
   elif command -v sudo >/dev/null; then
-    sudo -n -u "$account" -- sh -c "$script" termferry "$action" "$line" "$home"
+    sudo -n -u "$account" -- sh -c "$script" termferry "$action" "$line" "$home" "$blob"
   else
     fail '服务器缺少 runuser、BusyBox su 或 sudo，无法切换到目标账号'
   fi

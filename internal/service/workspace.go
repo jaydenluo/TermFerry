@@ -296,6 +296,27 @@ func (s *Service) WriteRemoteFile(workspaceID, path, content string) error {
 	return ws.sftp.WriteFile(path, []byte(content), true)
 }
 
+type RemoteFileSaveResult struct {
+	Changed bool   `json:"changed"`
+	Content string `json:"content"`
+}
+
+// WriteRemoteFileIfUnchanged checks the baseline before backing up and saving.
+func (s *Service) WriteRemoteFileIfUnchanged(workspaceID, path, content, expected string) (RemoteFileSaveResult, error) {
+	ws, err := s.getWorkspace(workspaceID)
+	if err != nil {
+		return RemoteFileSaveResult{}, err
+	}
+	current, err := ws.sftp.ReadFile(path)
+	if err != nil {
+		return RemoteFileSaveResult{}, err
+	}
+	if string(current) != expected {
+		return RemoteFileSaveResult{Changed: true, Content: string(current)}, nil
+	}
+	return RemoteFileSaveResult{}, ws.sftp.WriteFile(path, []byte(content), true)
+}
+
 // UploadFile 把本机文件上传到远程目录，返回上传后的远端路径。
 func (s *Service) UploadFile(workspaceID, localPath, remoteDir string) (string, error) {
 	ws, err := s.getWorkspace(workspaceID)

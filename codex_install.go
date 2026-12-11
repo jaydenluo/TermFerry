@@ -51,6 +51,20 @@ func (a *App) CanDownloadCodexInstaller(workspaceID string) (bool, error) {
 	return a.svc.CanDownloadCodexInstaller(ctx, workspaceID)
 }
 
+func (a *App) SetCodexCopyPatch(workspaceID string, enabled bool) error {
+	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+	defer cancel()
+	return a.svc.SetCodexCopyPatch(ctx, workspaceID, enabled)
+}
+
+func (a *App) RepairCodexCommand(workspaceID string) (string, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+	defer cancel()
+	return a.svc.RepairCodexCommand(ctx, workspaceID, func(stage string) {
+		wailsruntime.EventsEmit(a.ctx, "codex:install:"+workspaceID, stage)
+	})
+}
+
 func (a *App) InstallCodex(workspaceID, method, baseURL, apiKey, model string) (string, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, 8*time.Minute)
 	defer cancel()

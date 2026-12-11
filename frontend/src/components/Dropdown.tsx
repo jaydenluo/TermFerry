@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 
 type Option = { value: string; label: React.ReactNode; disabled?: boolean };
 type Props = Pick<React.InputHTMLAttributes<HTMLInputElement>,
-  'id' | 'className' | 'disabled' | 'required' | 'placeholder' | 'aria-label' | 'aria-labelledby' | 'aria-describedby'> & {
+  'id' | 'className' | 'disabled' | 'required' | 'placeholder' | 'inputMode' | 'aria-label' | 'aria-labelledby' | 'aria-describedby'> & {
   value: string;
   onValueChange(value: string): void;
 } & ({ children: React.ReactNode; suggestions?: never } | { suggestions: string[]; children?: never });

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -169,5 +170,169 @@ func TestRetryFileSyncRefreshesOnlyUnfinishedSelections(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(target, "new.txt")); !os.IsNotExist(err) {
 		t.Fatalf("unselected file transferred: %v", err)
+	}
+}
+
+func TestFileSyncExecutesDeletionOnlySelection(t *testing.T) {
+	svc, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	source, target := t.TempDir(), t.TempDir()
+	for _, name := range []string{"remove.sh", "keep.sh"} {
+		if err := os.WriteFile(filepath.Join(target, name), []byte("test"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task, err := svc.SaveFileSyncTask(filesync.Task{Name: "delete only", Left: filesync.Endpoint{Path: source}, Right: filesync.Endpoint{Path: target}, Direction: "right", Policy: "mirror", Transport: "rsync"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := svc.PreviewFileSync(task, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.StartFileSync(plan.ID, []string{"remove.sh"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		result := svc.FileSyncProgress()
+		if result.State != "running" {
+			if result.State != "success" || result.Completed != 1 || result.Total != 1 {
+				t.Fatalf("delete result = %+v", result)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("deletion did not finish")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(target, "remove.sh")); !os.IsNotExist(err) {
+		t.Fatalf("selected file still exists: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "keep.sh")); err != nil {
+		t.Fatalf("unselected file removed: %v", err)
+	}
+}
+
+func TestFileSyncComparisonCanPauseResumeAndStop(t *testing.T) {
+	left, right := t.TempDir(), t.TempDir()
+	svc, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	task := filesync.Task{
+		Left: filesync.Endpoint{Path: left}, Right: filesync.Endpoint{Path: right},
+		Direction: "right", Policy: "update",
+	}
+
+	for _, stop := range []bool{false, true} {
+		reached := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			_, err := svc.PreviewFileSync(task, nil, func(update filesync.ScanProgress) {
+				if update.Phase == "scanning" && update.Side == "left" && update.Current == "." {
+					select {
+					case <-reached:
+					default:
+						close(reached)
+						<-release
+					}
+				}
+			})
+			done <- err
+		}()
+		select {
+		case <-reached:
+		case <-time.After(time.Second):
+			close(release)
+			t.Fatal("comparison did not start")
+		}
+		paused := svc.SetFileSyncPaused(true, true)
+		close(release)
+		if !paused {
+			t.Fatal("failed to pause comparison")
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("comparison returned while paused: %v", err)
+		case <-time.After(25 * time.Millisecond):
+		}
+		if stop {
+			if !svc.StopFileSyncComparison() {
+				t.Fatal("failed to stop paused comparison")
+			}
+		} else if !svc.SetFileSyncPaused(true, false) {
+			t.Fatal("failed to resume comparison")
+		}
+		select {
+		case err := <-done:
+			if stop && err != context.Canceled || !stop && err != nil {
+				t.Fatalf("unexpected comparison result (stop=%v): %v", stop, err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("comparison did not exit")
+		}
+	}
+}
+
+func TestPausedFileSyncStopsBeforeDispatchingFiles(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		left, right := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(left, "report.txt"), []byte("report"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		svc, err := New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = svc.Close() })
+		task := filesync.Task{
+			Left: filesync.Endpoint{Path: left}, Right: filesync.Endpoint{Path: right},
+			Direction: "right", Policy: "update",
+		}
+		preview, err := svc.PreviewFileSync(task, nil)
+		if err != nil || len(preview.Changes) != 1 {
+			t.Fatalf("unexpected preview: %+v, %v", preview, err)
+		}
+		ctx, operation := filesync.NewOperation(0)
+		defer operation.Stop()
+		state := &svc.fileSync
+		state.transfer, state.cancel = operation, operation.Stop
+		state.retry = &syncRetry{task: task, remaining: map[string]string{"report.txt": "copy"}}
+		state.progress = filesync.Progress{State: "running", Total: 1}
+		if !svc.SetFileSyncPaused(false, true) || !svc.FileSyncProgress().Paused {
+			t.Fatal("failed to pause transfer")
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			svc.runFileSync(ctx, operation.Stop, state.preview, preview.Changes, nil)
+		}()
+		select {
+		case <-done:
+			t.Fatal("transfer finished while paused")
+		case <-time.After(25 * time.Millisecond):
+		}
+		if stop {
+			svc.CancelFileSync()
+		} else if !svc.SetFileSyncPaused(false, false) {
+			t.Fatal("failed to resume transfer")
+		}
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("transfer did not exit")
+		}
+		result := svc.FileSyncProgress()
+		if stop && (result.State != "cancelled" || result.Completed != 0) ||
+			!stop && (result.State != "success" || result.Completed != 1) || result.Paused {
+			t.Fatalf("unexpected transfer result (stop=%v): %+v", stop, result)
+		}
 	}
 }

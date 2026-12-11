@@ -91,10 +91,15 @@ func TestRemoteWorkspace(t *testing.T) {
 	}
 	t.Logf("读到文件内容: %q", content)
 
-	// 6) 写文件（应自动生成 .bak 备份）
+	// 6) 拒绝旧版本的保存，再用当前版本保存并检查 .bak 备份。
 	newContent := "edited-by-workspace\n"
-	if err := svc.WriteRemoteFile(srv.ID, target, newContent); err != nil {
-		t.Fatalf("写文件失败: %v", err)
+	conflict, err := svc.WriteRemoteFileIfUnchanged(srv.ID, target, newContent, "stale-version\n")
+	if err != nil || !conflict.Changed || conflict.Content != content {
+		t.Fatalf("旧版本保存没有返回远端内容: %+v, %v", conflict, err)
+	}
+	saved, err := svc.WriteRemoteFileIfUnchanged(srv.ID, target, newContent, content)
+	if err != nil || saved.Changed {
+		t.Fatalf("写文件失败: %+v, %v", saved, err)
 	}
 	again, err := svc.ReadRemoteFile(srv.ID, target)
 	if err != nil {

@@ -56,6 +56,7 @@
 .workspace-failure-detail { margin-top: 22px; padding: 12px 14px; border-radius: 7px; background: var(--panel-2); text-align: start; }
 .workspace-failure-detail > span { color: var(--text-3); font-size: 10.5px; }
 .workspace-failure-detail p { margin: 6px 0 0; max-height: 160px; overflow: auto; color: var(--danger); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.workspace-failure-hint { margin: 10px 0 0; text-align: start; }
 .workspace-failure-actions { display: grid; gap: 14px; margin-top: 20px; text-align: start; }
 .workspace-failure-actions .btn { justify-self: center; min-width: 112px; }
 .workspace-reconnecting-status { display: flex; align-items: center; gap: 8px; }

@@ -2,10 +2,12 @@ package service
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 
@@ -100,7 +102,7 @@ func (s *Service) GetDockerContainerLogs(ctx context.Context, workspaceID, conta
 	return output, nil
 }
 
-func readDockerOutput(ctx context.Context, conn *ssh.Client, command string, limit int) (DockerLogSnapshot, error) {
+func readDockerOutput(ctx context.Context, conn *ssh.Client, command string, limit int, onLine ...func(string)) (DockerLogSnapshot, error) {
 	session, err := conn.NewSession()
 	if err != nil {
 		return DockerLogSnapshot{}, err
@@ -111,6 +113,9 @@ func readDockerOutput(ctx context.Context, conn *ssh.Client, command string, lim
 	output := dockerOutputBuffer{limit: limit}
 	stderr := dockerOutputBuffer{limit: 2048}
 	session.Stdout = &output
+	if len(onLine) > 0 && onLine[0] != nil {
+		session.Stdout = io.MultiWriter(&output, &dockerOutputLines{onLine: onLine[0]})
+	}
 	session.Stderr = &stderr
 	if err := session.Run(command); err != nil {
 		if ctx.Err() != nil {
@@ -152,5 +157,30 @@ func (b *dockerOutputBuffer) Write(value []byte) (int, error) {
 		}
 	}
 	b.data = append(b.data, value...)
+	return size, nil
+}
+
+// dockerOutputLines forwards complete stdout lines and bounds the pending line.
+type dockerOutputLines struct {
+	pending dockerOutputBuffer
+	onLine  func(string)
+}
+
+func (w *dockerOutputLines) Write(data []byte) (int, error) {
+	size := len(data)
+	w.pending.limit = 1024
+	for len(data) > 0 {
+		line, rest, complete := bytes.Cut(data, []byte{'\n'})
+		_, _ = w.pending.Write(line)
+		if !complete {
+			break
+		}
+		if !w.pending.truncated {
+			w.onLine(string(w.pending.data))
+		}
+		w.pending.data = w.pending.data[:0]
+		w.pending.truncated = false
+		data = rest
+	}
 	return size, nil
 }

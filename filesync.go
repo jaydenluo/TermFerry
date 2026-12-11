@@ -41,9 +41,14 @@ func (a *App) PreviewFileSync(task filesync.Task, flow string) (filesync.Preview
 	})
 }
 
+// ReplanFileSync switches direction using the existing preview's directory listing.
+func (a *App) ReplanFileSync(task filesync.Task, previewID, flow string) (filesync.Preview, error) {
+	return a.svc.ReplanFileSync(task, previewID, a.authPrompt(flow, 60*time.Second))
+}
+
 // StartFileSync 执行选中的文件变更。
-func (a *App) StartFileSync(id string, paths []string, flow string) (filesync.Progress, error) {
-	return a.svc.StartFileSync(id, paths, a.authPrompt(flow, 60*time.Second))
+func (a *App) StartFileSync(id string, paths []string, decisions map[string]string, flow string) (filesync.Progress, error) {
+	return a.svc.StartFileSync(id, paths, a.authPrompt(flow, 60*time.Second), decisions)
 }
 
 // FileSyncProgress 查询同步进度。
@@ -51,6 +56,14 @@ func (a *App) FileSyncProgress() filesync.Progress { return a.svc.FileSyncProgre
 
 // CancelFileSync 取消正在执行的同步。
 func (a *App) CancelFileSync() { a.svc.CancelFileSync() }
+
+func (a *App) SetFileSyncPaused(comparison, paused bool) bool {
+	return a.svc.SetFileSyncPaused(comparison, paused)
+}
+
+func (a *App) StopFileSyncComparison() bool {
+	return a.svc.StopFileSyncComparison()
+}
 
 func (a *App) CheckFileSyncRsync(task filesync.Task, flow string) ([]service.RsyncDependency, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

@@ -45,28 +45,42 @@ type Task struct {
 
 // Change 是预览清单中的一项文件变更。
 type Change struct {
-	Path   string `json:"path"`
-	Action string `json:"action"`
-	Bytes  int64  `json:"bytes"`
-	source stamp
-	target stamp
+	Path       string       `json:"path"`
+	Action     string       `json:"action"`
+	Bytes      int64        `json:"bytes"`
+	Left       *FileVersion `json:"left,omitempty"`
+	Right      *FileVersion `json:"right,omitempty"`
+	Direction  string       `json:"direction,omitempty"`
+	Review     bool         `json:"review,omitempty"`
+	source     stamp
+	target     stamp
+	sourceHash string
+	targetHash string
+}
+
+// DirectorySize reports the bytes in scope on each side. Nil means the directory is absent.
+type DirectorySize struct {
+	Left  *int64 `json:"left,omitempty"`
+	Right *int64 `json:"right,omitempty"`
 }
 
 // Preview 将可执行的变更与当前目录绑定。
 type Preview struct {
-	ID        string   `json:"id"`
-	Changes   []Change `json:"changes"`
-	LeftRoot  string   `json:"leftRoot"`
-	RightRoot string   `json:"rightRoot"`
+	ID          string                   `json:"id"`
+	Changes     []Change                 `json:"changes"`
+	Directories map[string]DirectorySize `json:"directories,omitempty"`
+	LeftRoot    string                   `json:"leftRoot"`
+	RightRoot   string                   `json:"rightRoot"`
 }
 
 // Comparison 保存最近一次比较的只读结果。
 type Comparison struct {
-	ComparedAt string   `json:"comparedAt"`
-	Direction  string   `json:"direction"`
-	Changes    []Change `json:"changes"`
-	LeftRoot   string   `json:"leftRoot"`
-	RightRoot  string   `json:"rightRoot"`
+	ComparedAt  string                   `json:"comparedAt"`
+	Direction   string                   `json:"direction"`
+	Changes     []Change                 `json:"changes"`
+	Directories map[string]DirectorySize `json:"directories,omitempty"`
+	LeftRoot    string                   `json:"leftRoot"`
+	RightRoot   string                   `json:"rightRoot"`
 }
 
 // Progress 汇总文件级进度和失败项。
@@ -81,6 +95,7 @@ type Progress struct {
 	TotalBytes int64    `json:"totalBytes"`
 	Current    string   `json:"current"`
 	Errors     []string `json:"errors"`
+	Paused     bool     `json:"paused"`
 }
 
 // Tree 在同步根目录内操作，以斜杠表示相对路径。
@@ -122,7 +137,7 @@ func ValidateImportedTask(task Task) error {
 	if task.Direction != "right" && task.Direction != "left" {
 		return errors.New("请选择同步方向")
 	}
-	if task.Policy != "update" && task.Policy != "mirror" {
+	if task.Policy != "update" && task.Policy != "mirror" && task.Policy != "two-way" {
 		return errors.New("请选择同步策略")
 	}
 	switch task.Transport {
@@ -266,7 +281,7 @@ func (r *scanReporter) send() {
 
 // scanDirectory 只进入实际目录，符号链接和其他特殊文件在清单中用于检测冲突。
 func scanDirectory(ctx context.Context, tree Tree, dir string, rules filter, entries map[string]stamp, emptyDirs map[string]bool, report *scanReporter) error {
-	if err := ctx.Err(); err != nil {
+	if err := Checkpoint(ctx); err != nil {
 		return err
 	}
 	report.progress.Current = dir
@@ -281,6 +296,9 @@ func scanDirectory(ctx context.Context, tree Tree, dir string, rules filter, ent
 	report.progress.Directories++
 	var subdirs []string
 	for _, child := range children {
+		if err := Checkpoint(ctx); err != nil {
+			return err
+		}
 		name := child.Name()
 		if name == "." || name == ".." || !fs.ValidPath(name) || strings.ContainsAny(name, "/\\") {
 			return fmt.Errorf("无法同步文件名 %q", name)
@@ -315,24 +333,21 @@ func scanDirectory(ctx context.Context, tree Tree, dir string, rules filter, ent
 	return nil
 }
 
-// Compare 计算文件级增量与镜像操作，目标侧独有的普通文件在镜像模式下才会删除。
-func Compare(ctx context.Context, task Task, source, target Tree, updates ...func(ScanProgress)) ([]Change, error) {
-	rules, err := makeFilter(task)
-	if err != nil {
-		return nil, err
-	}
+type scanResult struct {
+	from, to           map[string]stamp
+	fromEmpty, toEmpty map[string]bool
+}
+
+func scanTrees(ctx context.Context, rules filter, source, target Tree, sourceSide, targetSide string, empty bool, updates ...func(ScanProgress)) (scanResult, error) {
 	from, to := map[string]stamp{}, map[string]stamp{}
-	var emptyDirs map[string]bool
-	if task.SyncEmptyDirectories {
-		emptyDirs = make(map[string]bool)
+	var leftEmpty, rightEmpty map[string]bool
+	if empty {
+		leftEmpty = make(map[string]bool)
+		rightEmpty = make(map[string]bool)
 	}
 	var notify func(ScanProgress)
 	if len(updates) > 0 {
 		notify = updates[0]
-	}
-	sourceSide, targetSide := "left", "right"
-	if task.Direction == "left" {
-		sourceSide, targetSide = targetSide, sourceSide
 	}
 	for _, side := range []struct {
 		name, label string
@@ -340,14 +355,14 @@ func Compare(ctx context.Context, task Task, source, target Tree, updates ...fun
 		entries     map[string]stamp
 		emptyDirs   map[string]bool
 	}{
-		{sourceSide, "源", source, from, emptyDirs},
-		{targetSide, "目标", target, to, nil},
+		{sourceSide, "源", source, from, leftEmpty},
+		{targetSide, "目标", target, to, rightEmpty},
 	} {
 		report := scanReporter{progress: ScanProgress{Side: side.name, Phase: "scanning"}, notify: notify}
 		if err := scanDirectory(ctx, side.tree, ".", rules, side.entries, side.emptyDirs, &report); err != nil {
 			report.progress.Phase = "failed"
 			report.emit(true)
-			return nil, fmt.Errorf("读取%s目录: %w", side.label, err)
+			return scanResult{}, fmt.Errorf("读取%s目录: %w", side.label, err)
 		}
 		report.progress.Phase = "complete"
 		report.progress.Current = ""
@@ -362,14 +377,121 @@ func Compare(ctx context.Context, task Task, source, target Tree, updates ...fun
 		for name := range entries {
 			key := strings.ToLower(name)
 			if other, ok := names[key]; ok && other != name {
-				return nil, fmt.Errorf("路径大小写冲突: %s 与 %s", other, name)
+				return scanResult{}, fmt.Errorf("路径大小写冲突: %s 与 %s", other, name)
 			}
 			names[key] = name
 		}
 	}
+	return scanResult{from, to, leftEmpty, rightEmpty}, nil
+}
+
+// summarizeDirectories uses all scanned files in scope, including files without changes.
+func summarizeDirectories(ctx context.Context, changes []Change, rules filter, left, right map[string]stamp) (map[string]DirectorySize, error) {
+	directories := make(map[string]DirectorySize)
+	for _, change := range changes {
+		if change.Action == "mkdir" {
+			directories[change.Path] = DirectorySize{}
+		}
+		for parent := path.Dir(change.Path); parent != "."; parent = path.Dir(parent) {
+			directories[parent] = DirectorySize{}
+		}
+	}
+	if len(directories) == 0 {
+		return directories, nil
+	}
+
+	for name := range directories {
+		size := DirectorySize{}
+		if left[name].Mode.IsDir() {
+			size.Left = new(int64)
+		}
+		if right[name].Mode.IsDir() {
+			size.Right = new(int64)
+		}
+		directories[name] = size
+	}
+	for index, entries := range []map[string]stamp{left, right} {
+		for name, item := range entries {
+			if err := Checkpoint(ctx); err != nil {
+				return nil, err
+			}
+			if !item.Mode.IsRegular() || !rules.allowed(name) {
+				continue
+			}
+			for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+				size := directories[parent]
+				total := size.Left
+				if index == 1 {
+					total = size.Right
+				}
+				if total != nil {
+					*total += item.Size
+				}
+			}
+		}
+	}
+	return directories, nil
+}
+
+// DirectorySnapshot holds the scanned entries in left/right order.
+type DirectorySnapshot struct {
+	entries scanResult
+	rules   filter
+	digests map[string][2]string
+}
+
+// ScanForPreview reads both directories once for planning in either direction.
+func ScanForPreview(ctx context.Context, task Task, left, right Tree, updates ...func(ScanProgress)) (DirectorySnapshot, error) {
+	rules, err := makeFilter(task)
+	if err != nil {
+		return DirectorySnapshot{}, err
+	}
+	if task.Policy != "two-way" && task.Direction == "left" {
+		entries, err := scanTrees(ctx, rules, right, left, "right", "left", task.SyncEmptyDirectories, updates...)
+		return DirectorySnapshot{entries: entries.reversed(), rules: rules}, err
+	}
+	entries, err := scanTrees(ctx, rules, left, right, "left", "right", task.SyncEmptyDirectories, updates...)
+	return DirectorySnapshot{entries: entries, rules: rules}, err
+}
+
+func (result scanResult) reversed() scanResult {
+	return scanResult{from: result.to, to: result.from, fromEmpty: result.toEmpty, toEmpty: result.fromEmpty}
+}
+
+// Compare computes a one-way plan with the original incremental defaults.
+func Compare(ctx context.Context, task Task, source, target Tree, updates ...func(ScanProgress)) ([]Change, error) {
+	left, right := source, target
+	if task.Direction == "left" {
+		left, right = target, source
+	}
+	snapshot, err := ScanForPreview(ctx, task, left, right, updates...)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot.compareOneWay(ctx, task, false)
+}
+
+// CompareOneWay generates changes and directory totals without accessing either filesystem.
+func (s DirectorySnapshot) CompareOneWay(ctx context.Context, task Task) ([]Change, map[string]DirectorySize, error) {
+	changes, err := s.compareOneWay(ctx, task, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	directories, err := summarizeDirectories(ctx, changes, s.rules, s.entries.from, s.entries.to)
+	return changes, directories, err
+}
+
+func (s DirectorySnapshot) compareOneWay(ctx context.Context, task Task, review bool) ([]Change, error) {
+	result, rules := s.entries, s.rules
+	sourceSide := "left"
+	if task.Direction == "left" {
+		sourceSide = "right"
+		result = result.reversed()
+	}
+	from, to, emptyDirs := result.from, result.to, result.fromEmpty
 	changes := []Change{}
 	for name, item := range from {
-		if err := ctx.Err(); err != nil {
+		if err := Checkpoint(ctx); err != nil {
 			return nil, err
 		}
 		emptyDir := emptyDirs[name]
@@ -392,26 +514,34 @@ func Compare(ctx context.Context, task Task, source, target Tree, updates ...fun
 				return nil, fmt.Errorf("目标目录路径冲突: %s", name)
 			}
 			if !existing.Exists {
-				changes = append(changes, Change{Path: name, Action: "mkdir", source: item})
+				change := Change{Path: name, Action: "mkdir", source: item}
+				if review {
+					change.Left, change.Right = previewVersions(sourceSide, item, existing)
+				}
+				changes = append(changes, change)
 			}
 			continue
 		}
 		action := "copy"
+		protected := false
 		if existing.Exists {
 			if !existing.Mode.IsRegular() {
 				return nil, fmt.Errorf("目标文件类型冲突: %s", name)
 			}
 			srcTime := item.Time.Truncate(time.Second)
 			dstTime := existing.Time.Truncate(time.Second)
-			if task.Policy == "update" && !srcTime.After(dstTime) && (srcTime.Before(dstTime) || item.Size == existing.Size) {
+			if srcTime.Equal(dstTime) && item.Size == existing.Size || !review && task.Policy == "update" && srcTime.Before(dstTime) {
 				continue
 			}
-			if task.Policy == "mirror" && srcTime.Equal(dstTime) && item.Size == existing.Size {
-				continue
-			}
+			protected = !srcTime.After(dstTime)
 			action = "replace"
 		}
-		changes = append(changes, Change{Path: name, Action: action, Bytes: item.Size, source: item, target: existing})
+		change := Change{Path: name, Action: action, Bytes: item.Size, source: item, target: existing, Review: review && protected}
+		if review {
+			change.Direction = sourceSide
+			change.Left, change.Right = previewVersions(sourceSide, item, existing)
+		}
+		changes = append(changes, change)
 	}
 	if task.Policy == "mirror" {
 		for name, item := range to {
@@ -426,7 +556,11 @@ func Compare(ctx context.Context, task Task, source, target Tree, updates ...fun
 				}
 			}
 			if !blocked {
-				changes = append(changes, Change{Path: name, Action: "delete", target: item})
+				change := Change{Path: name, Action: "delete", target: item}
+				if review {
+					change.Left, change.Right = previewVersions(sourceSide, from[name], item)
+				}
+				changes = append(changes, change)
 			}
 		}
 	}
@@ -440,6 +574,13 @@ func Compare(ctx context.Context, task Task, source, target Tree, updates ...fun
 		return strings.Compare(a.Path, b.Path)
 	})
 	return changes, nil
+}
+
+func previewVersions(sourceSide string, source, target stamp) (*FileVersion, *FileVersion) {
+	if sourceSide == "right" {
+		return fileVersion(target), fileVersion(source)
+	}
+	return fileVersion(source), fileVersion(target)
 }
 
 // checkedPath 确认相对路径的父级仍是实际目录，并可按需创建缺失父级。
@@ -484,21 +625,27 @@ func Apply(ctx context.Context, source, target Tree, change Change, onBytes func
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	destination := change.Path
 	src, err := checkedPath(source, change.Path, false)
 	if err != nil {
 		return err
 	}
-	dst, err := checkedPath(target, change.Path, false)
+	dst, err := checkedPath(target, destination, false)
 	if err != nil {
 		return err
 	}
 	if src != change.source || dst != change.target {
 		return errors.New("预览后文件已变更，请重新比较")
 	}
-	if change.Action == "delete" {
-		return target.Remove(change.Path)
+	if change.sourceHash != "" || change.targetHash != "" {
+		if err := verifyPair(ctx, source, target, change); err != nil {
+			return err
+		}
 	}
-	if current, err := checkedPath(target, change.Path, true); err != nil {
+	if change.Action == "delete" {
+		return target.Remove(destination)
+	}
+	if current, err := checkedPath(target, destination, true); err != nil {
 		return err
 	} else if current != dst {
 		return errors.New("预览后目标文件已变更，请重新比较")
@@ -514,9 +661,9 @@ func Apply(ctx context.Context, source, target Tree, change Change, onBytes func
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return target.Mkdir(change.Path)
+		return target.Mkdir(destination)
 	}
-	temporary := path.Join(path.Dir(change.Path), ".termferry-sync-"+uuid.NewString())
+	temporary := path.Join(path.Dir(destination), ".termferry-sync-"+uuid.NewString())
 	temp := temporary
 	if len(transfer) != 0 {
 		// 保留原文件名，让 rsync 能在 --copy-dest 中查找同名基准。
@@ -542,6 +689,18 @@ func Apply(ctx context.Context, source, target Tree, change Change, onBytes func
 		}
 		defer target.Remove(temp)
 	}
+	if change.sourceHash != "" {
+		digest, err := digestFile(ctx, target, temp)
+		if err != nil {
+			return err
+		}
+		if digest != change.sourceHash {
+			return errors.New("传输后的文件内容与预览不一致")
+		}
+		if err := verifyPair(ctx, source, target, change); err != nil {
+			return err
+		}
+	}
 	if err := target.SetTime(temp, src.Time); err != nil {
 		return err
 	}
@@ -549,7 +708,7 @@ func Apply(ctx context.Context, source, target Tree, change Change, onBytes func
 	if err != nil {
 		return err
 	}
-	stillDst, err := checkedPath(target, change.Path, false)
+	stillDst, err := checkedPath(target, destination, false)
 	if err != nil {
 		return err
 	}
@@ -559,7 +718,7 @@ func Apply(ctx context.Context, source, target Tree, change Change, onBytes func
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := target.Replace(temp, change.Path, dst.Exists); err != nil {
+	if err := target.Replace(temp, destination, dst.Exists); err != nil {
 		return err
 	}
 	if len(transfer) != 0 {
@@ -617,7 +776,7 @@ type progressWriter struct {
 }
 
 func (w progressWriter) Write(data []byte) (int, error) {
-	if err := w.ctx.Err(); err != nil {
+	if err := Checkpoint(w.ctx); err != nil {
 		return 0, err
 	}
 	n, err := w.writer.Write(data)

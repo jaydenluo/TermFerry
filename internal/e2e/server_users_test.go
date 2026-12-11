@@ -81,6 +81,41 @@ func TestLinuxServerUsers(t *testing.T) {
 	if got := run("inspect"); len(got) != 0 {
 		t.Fatalf("key was not revoked: %v", got)
 	}
+	manager, err := sshx.Connect(sshx.Target{Host: host, Port: port, User: "root", Password: "TestPass123!", Timeout: 5 * time.Second},
+		sshx.Options{AuthMethod: sshx.AuthPassword})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	// Simulate a key installed outside TermFerry with its own options and comment.
+	authorization := "no-port-forwarding " + strings.Join(strings.Fields(key.PublicKey)[:2], " ") + " installed by admin"
+	writeExisting := func() {
+		t.Helper()
+		command := fmt.Sprintf("printf '%%s\\n' '%s' >> /home/%s/.ssh/authorized_keys", authorization, in.Username)
+		if out, code, err := manager.RunExit(command); err != nil || code != 0 {
+			t.Fatalf("write existing authorization: %s, %v", out, err)
+		}
+	}
+	writeExisting()
+	run("revoke-existing")
+	if got := run("inspect"); len(got) != 0 {
+		t.Fatalf("external key was not revoked: %v", got)
+	}
+	writeExisting()
+	run("verify-existing")
+	run("default-existing")
+	registered, err := svc.ListServerUsers(server.ID)
+	if err != nil || len(registered) != 1 || registered[0].DefaultKeyID != key.ID ||
+		len(registered[0].Keys) != 1 || !registered[0].Keys[0].Verified || registered[0].Keys[0].Options != "no-port-forwarding" {
+		t.Fatalf("unexpected external key registration: %+v, %v", registered, err)
+	}
+	if err := svc.ClearDefaultServerUser(server.ID); err != nil {
+		t.Fatal(err)
+	}
+	run("revoke")
+	if got := run("inspect"); len(got) != 0 {
+		t.Fatalf("registered external key was not revoked: %v", got)
+	}
 	in.Username = fmt.Sprintf("tf_admin_%x", time.Now().UnixNano())
 	in.Role = "admin"
 	run("create")

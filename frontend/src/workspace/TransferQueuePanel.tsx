@@ -3,6 +3,7 @@ import { CancelWorkspaceTransfer, ClearWorkspaceTransfers, ListWorkspaceTransfer
 import type { main } from '../../wailsjs/go/models';
 import { diagnostic, t } from '../i18n';
 import { bytes } from './WorkspaceMonitor';
+import { EventsOn } from '../../wailsjs/runtime/runtime';
 import './TransferQueuePanel.css';
 
 const statusLabels: Record<string, string> = {
@@ -17,20 +18,40 @@ export default function TransferQueuePanel({ active = true }: { active?: boolean
   useEffect(() => {
     if (!active) return;
     let disposed = false;
-    let pending: number | undefined;
-    const poll = async () => {
+    let revision = 0;
+    let eventRevision = 0;
+    const updates = new Map<string, { revision: number; job: main.WorkspaceTransfer }>();
+    const refresh = async () => {
+      const current = ++revision;
+      const beforeEvents = eventRevision;
       try {
         const result = await ListWorkspaceTransfers();
-        if (disposed) return;
-        setJobs(result ?? []);
+        if (disposed || current !== revision) return;
+        const snapshot = new Map((result ?? []).map((job) => [job.id, job]));
+        for (const [id, update] of updates) {
+          if (update.revision > beforeEvents) snapshot.set(id, update.job);
+        }
+        setJobs([...snapshot.values()]);
       } catch (failure) {
         if (!disposed) setError(diagnostic(failure));
-      } finally {
-        if (!disposed) pending = window.setTimeout(poll, 400);
       }
     };
-    void poll();
-    return () => { disposed = true; window.clearTimeout(pending); };
+    const stop = EventsOn('workspace:transfer', (job: main.WorkspaceTransfer) => {
+      if (disposed) return;
+      updates.set(job.id, { revision: ++eventRevision, job });
+      setJobs((current) => current.some(({ id }) => id === job.id)
+        ? current.map((item) => item.id === job.id ? job : item) : [job, ...current]);
+      if (['completed', 'failed', 'cancelled'].includes(job.status)) void refresh();
+    });
+    void refresh();
+    window.addEventListener('focus', refresh);
+    window.addEventListener('online', refresh);
+    return () => {
+      disposed = true;
+      stop();
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('online', refresh);
+    };
   }, [active]);
 
   async function action(update: () => Promise<void>) {
@@ -44,9 +65,9 @@ export default function TransferQueuePanel({ active = true }: { active?: boolean
   }
 
   return (
-    <section className="transfer-queue" aria-label={t("传输队列")}>
+    <section className="transfer-queue" aria-label={t("文件传输队列")}>
       <div className="transfer-queue-toolbar">
-        <strong>{t("传输队列")}</strong>
+        <strong>{t("文件传输队列")}</strong>
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => void action(ClearWorkspaceTransfers)}
           disabled={!jobs.some(({ status }) => ['completed', 'cancelled', 'failed'].includes(status))}>{t("清除已结束")}</button>
       </div>

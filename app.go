@@ -26,6 +26,7 @@ type App struct {
 	svc           *service.Service
 	authReplies   sync.Map
 	rsyncInstalls sync.Map
+	dockerQueries sync.Map
 	updateMu      sync.Mutex
 	transfers     workspaceTransferQueue
 	// termServer 终端 WebSocket 服务，供前端 xterm.js 连接
@@ -163,6 +164,8 @@ func (a *App) AddServer(in service.ServerInput) (*model.Server, error) {
 
 // UpdateServer 修改服务器。
 func (a *App) UpdateServer(in service.ServerInput) error { return a.svc.UpdateServer(in) }
+
+func (a *App) RenameServer(id, alias string) error { return a.svc.RenameServer(id, alias) }
 
 func (a *App) SetServerDefaultPath(serverID, directory string) error {
 	return a.svc.SetServerDefaultPath(serverID, directory)
@@ -320,6 +323,11 @@ func (a *App) WriteRemoteFile(workspaceID string, path string, content string) e
 	return a.svc.WriteRemoteFile(workspaceID, path, content)
 }
 
+// WriteRemoteFileIfUnchanged saves an editor draft only if its remote baseline still matches.
+func (a *App) WriteRemoteFileIfUnchanged(workspaceID, path, content, expected string) (service.RemoteFileSaveResult, error) {
+	return a.svc.WriteRemoteFileIfUnchanged(workspaceID, path, content, expected)
+}
+
 // RunRemoteCommand 在远程执行一条命令。
 func (a *App) RunRemoteCommand(workspaceID string, cmd string) (string, error) {
 	return a.svc.RunRemoteCommand(workspaceID, cmd)
@@ -335,7 +343,7 @@ func (a *App) GetServerMonitors(ids []string) ([]service.ServerMonitorResult, er
 	return a.svc.GetServerMonitors(ids)
 }
 
-// ProbeServerLatency 探测服务器 SSH 端口的 TCP 连接耗时。
+// ProbeServerLatency 探测连接并等待服务器 SSH 协议响应的耗时。
 func (a *App) ProbeServerLatency(ids []string) ([]service.ServerLatency, error) {
 	return a.svc.ProbeServerLatency(ids)
 }

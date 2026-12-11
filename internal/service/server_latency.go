@@ -1,9 +1,12 @@
 package service
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -14,7 +17,7 @@ type ServerLatency struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// ProbeServerLatency measures a direct TCP connection to each saved SSH endpoint.
+// ProbeServerLatency measures connection and SSH identification response time.
 func (s *Service) ProbeServerLatency(ids []string) ([]ServerLatency, error) {
 	if len(ids) > 8 {
 		return nil, fmt.Errorf("每批最多探测八台服务器")
@@ -37,8 +40,28 @@ func (s *Service) ProbeServerLatency(ids []string) ([]ServerLatency, error) {
 				result.Error = err.Error()
 				return
 			}
-			result.Millis = time.Since(start).Milliseconds()
-			_ = conn.Close()
+			defer conn.Close()
+			if err := conn.SetDeadline(start.Add(3 * time.Second)); err != nil {
+				result.Error = err.Error()
+				return
+			}
+			if _, err := io.WriteString(conn, "SSH-2.0-TermFerryProbe\r\n"); err != nil {
+				result.Error = err.Error()
+				return
+			}
+			reader := bufio.NewReader(io.LimitReader(conn, 8192))
+			for line := 0; line < 50; line++ {
+				banner, err := reader.ReadString('\n')
+				if err != nil {
+					result.Error = fmt.Sprintf("未收到 SSH 协议响应: %v", err)
+					return
+				}
+				if strings.HasPrefix(banner, "SSH-2.0-") || strings.HasPrefix(banner, "SSH-1.99-") {
+					result.Millis = time.Since(start).Milliseconds()
+					return
+				}
+			}
+			result.Error = "未收到有效的 SSH 协议响应"
 		})
 	}
 	probes.Wait()

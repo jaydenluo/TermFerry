@@ -116,11 +116,12 @@ export default function ServerUsers({ server, keys, onRefresh }: {
       }
       if (username) setSelectedUsername(username);
       await refresh();
+      await onRefresh();
       if (changes) setForm(undefined);
-      if (action === 'verify') toast.success(t("SSH 公钥认证成功"));
-      else if (action === 'default') toast.success(t("已设为默认登录密钥"));
+      if (action === 'verify' || action === 'verify-existing') toast.success(t("SSH 公钥认证成功"));
+      else if (action === 'default' || action === 'default-existing') toast.success(t("已设为默认登录密钥"));
       else if (action === 'adopt') toast.success(t("已纳管用户 {0}", username));
-      else if (action === 'revoke') toast.success(t("已移除密钥授权"));
+      else if (action === 'revoke' || action === 'revoke-existing') toast.success(t("已移除密钥授权"));
       else toast.success(t("已保存"));
     } catch (failure) {
       toast.error(diagnostic(failure));
@@ -166,6 +167,14 @@ export default function ServerUsers({ server, keys, onRefresh }: {
     setSelectedUsername(name);
     setForm(undefined);
     setReadVersion((version) => version + 1);
+  };
+  const removeKey = async (username: string, keyId: string, name: string, existing = false) => {
+    if (await requestConfirmation({
+      title: t("移除"), message: t("移除 {0} 的密钥「{1}」的服务器登录授权？", username, name),
+      actionLabel: t("移除"), danger: true,
+    })) {
+      void run(existing ? 'revoke-existing' : 'revoke', username, keyId);
+    }
   };
   return (
     <section className="server-users" aria-label={t("服务器账号")}>
@@ -321,14 +330,7 @@ export default function ServerUsers({ server, keys, onRefresh }: {
                     <RevealButton path={privateKeyPath} label={t("定位密钥")} />
                     <button type="button" className="btn btn-danger-ghost btn-sm" title={removalHint}
                       disabled={pending || isDefault || username === server.user}
-                      onClick={async () => {
-                        if (await requestConfirmation({
-                          title: t("移除"), message: t("移除 {0} 的密钥「{1}」的服务器登录授权？", username, key?.name ?? binding.keyId),
-                          actionLabel: t("移除"), danger: true,
-                        })) {
-                          void run('revoke', username, binding.keyId);
-                        }
-                      }}>{t("移除")}</button>
+                      onClick={() => void removeKey(username, binding.keyId, key?.name ?? binding.keyId)}>{t("移除")}</button>
                   </div>
                 </div>
               );
@@ -343,10 +345,18 @@ export default function ServerUsers({ server, keys, onRefresh }: {
                     <span className="tag">{t("服务器已授权")}</span>
                     {!key && <span className="tag">{t("本地无对应密钥")}</span>}
                   </div>
-                  {key?.privateKeyPath && <div className="page-actions">
-                    <PrivateKeyCopyButton keyId={key.id} disabled={pending}
+                  {key && <div className="page-actions">
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={pending || !key.privateKeyPath}
+                      onClick={() => run('verify-existing', username, key.id)}>{t("验证")}</button>
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={pending || !key.privateKeyPath}
+                      onClick={() => run('default-existing', username, key.id)}>{t("设为默认")}</button>
+                    <PrivateKeyCopyButton keyId={key.id} disabled={pending || !key.privateKeyPath}
                       onError={(message) => { if (message) toast.error(message); }} />
                     <RevealButton path={key.privateKeyPath} label={t("定位密钥")} />
+                    <button type="button" className="btn btn-danger-ghost btn-sm"
+                      title={username === server.user ? t("当前管理账号的密钥受保护") : t("移除此用户在服务器上的公钥授权")}
+                      disabled={pending || username === server.user}
+                      onClick={() => void removeKey(username, key.id, key.name, true)}>{t("移除")}</button>
                   </div>}
                 </div>
               );

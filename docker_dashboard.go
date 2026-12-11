@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"time"
+
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"termferry/internal/service"
 )
@@ -13,20 +16,65 @@ func (a *App) ListDockerContainers(workspaceID string) ([]service.DockerContaine
 	return a.svc.ListDockerContainers(ctx, workspaceID)
 }
 
+func (a *App) GetLiveContainerSamples(workspaceID string) ([]service.ContainerSample, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	return a.svc.GetLiveContainerSamples(ctx, workspaceID)
+}
+
 func (a *App) GetDockerContainerLogs(workspaceID, containerID string) (service.DockerLogSnapshot, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
 	defer cancel()
 	return a.svc.GetDockerContainerLogs(ctx, workspaceID, containerID)
 }
 
-func (a *App) GetContainerHost(serverID string) (service.ContainerHost, error) {
-	return a.svc.GetContainerHost(serverID)
+func (a *App) GetContainerWorkspaceID(serverID string) string {
+	return a.svc.GetContainerWorkspaceID(serverID)
 }
 
-func (a *App) SetContainerMonitoring(serverID string, enabled bool) error {
-	return a.svc.SetContainerMonitoring(serverID, enabled)
+func (a *App) ConfigureRemoteCollector(workspaceID string, interval, days int, diskIO bool, requestID string) error {
+	// Allow all three 60-second pull attempts plus setup and verification.
+	ctx, cancel := context.WithTimeout(a.ctx, 4*time.Minute)
+	defer cancel()
+	return a.svc.ConfigureRemoteCollector(ctx, workspaceID, interval, days, diskIO, func(stage, image string) {
+		wailsruntime.EventsEmit(a.ctx, "collector:progress:"+requestID, stage, image)
+	})
 }
 
-func (a *App) GetContainerHistory(serverID, containerID string, minutes int) ([]service.ContainerSample, error) {
-	return a.svc.GetContainerHistory(serverID, containerID, minutes)
+func (a *App) QueryRemoteCollector(workspaceID, containerID string, minutes int) (service.RemoteCollectorState, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	return a.svc.QueryRemoteCollector(ctx, workspaceID, containerID, minutes)
+}
+
+// Each request owns its SSH command session, never the workspace connection.
+type containerQuery struct{ cancel context.CancelFunc }
+
+func (a *App) QueryRemoteCollectorRequest(workspaceID, containerID string, minutes int, requestID string) (service.RemoteCollectorState, error) {
+	if len(requestID) < 1 || len(requestID) > 100 {
+		return service.RemoteCollectorState{}, fmt.Errorf("invalid request ID")
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	query := &containerQuery{cancel: cancel}
+	if _, loaded := a.dockerQueries.LoadOrStore(requestID, query); loaded {
+		a.dockerQueries.Delete(requestID)
+		return service.RemoteCollectorState{}, context.Canceled
+	}
+	defer a.dockerQueries.Delete(requestID)
+	return a.svc.QueryRemoteCollector(ctx, workspaceID, containerID, minutes)
+}
+
+func (a *App) CancelContainerQuery(requestID string) {
+	if len(requestID) < 1 || len(requestID) > 100 {
+		return
+	}
+	tombstone := &containerQuery{}
+	if value, loaded := a.dockerQueries.LoadOrStore(requestID, tombstone); loaded {
+		if cancel := value.(*containerQuery).cancel; cancel != nil {
+			cancel()
+		}
+	} else {
+		time.AfterFunc(15*time.Second, func() { a.dockerQueries.CompareAndDelete(requestID, tombstone) })
+	}
 }

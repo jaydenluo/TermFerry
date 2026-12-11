@@ -1,8 +1,11 @@
 import { diagnostic, t, t as translate } from '../i18n';
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Workspace } from '../api';
+import type { main } from '../../wailsjs/go/models';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { ConnectionChallenge, useConnectionChallenge } from '../components/ConnectionChallenge';
+import { useConfirmation } from '../components/ConfirmationDialog';
+import SponsorCard from '../components/SponsorCard';
 import type { ServerWithKeys, WorkspaceInfo } from '../types';
 import FileTree from './FileTree';
 import WorkspaceMonitor from './WorkspaceMonitor';
@@ -42,22 +45,44 @@ interface Props {
   server: ServerWithKeys;
   login?: { username: string; keyId: string };
   takePassword?(): string;
+  connectRequest?: number;
+  onConnectionNeedsAttention(): void;
   onConnected(serverId: string): void;
   onDefaultPathChange(): Promise<void>;
-  onOpenContainers(serverId: string): void;
+  onOpenContainers(): void;
   onNotify(kind: 'success' | 'error', msg: string): void;
 }
 
+type FileTab = {
+  kind: 'file'; id: string; path: string; name: string; instance: symbol;
+  content: string; baseline: string; dirty: boolean; remoteChange?: string; imageSrc?: string;
+};
+
 type Tab =
-  | { kind: 'file'; id: string; path: string; name: string; content: string; dirty: boolean; imageSrc?: string }
+  | FileTab
   | { kind: 'terminal'; id: string; number: number };
 
 type SavedTab = Extract<Tab, { kind: 'terminal' }> | Pick<Extract<Tab, { kind: 'file' }>, 'kind' | 'id' | 'path' | 'name'>;
 
 async function readFileTab(workspaceId: string, tab: Extract<SavedTab, { kind: 'file' }>): Promise<Tab> {
   const imageSrc = await readImagePreview(workspaceId, tab.path);
-  const content = imageSrc ? '' : await Workspace.ReadFile(workspaceId, tab.path);
-  return { ...tab, content, imageSrc, dirty: false };
+  const baseline = imageSrc ? '' : await Workspace.ReadFile(workspaceId, tab.path);
+  return { ...tab, instance: Symbol(), content: editorText(baseline), baseline, imageSrc, dirty: false };
+}
+
+function editorText(content: string) {
+  return content.replace(/\r\n?/g, '\n');
+}
+
+function applyRemoteContent(tab: FileTab, baseline: string): FileTab {
+  if (baseline === tab.baseline) {
+    return tab.remoteChange === undefined ? tab : { ...tab, remoteChange: undefined };
+  }
+  const content = editorText(baseline);
+  if (tab.dirty && tab.content !== content) {
+    return tab.remoteChange === baseline ? tab : { ...tab, remoteChange: baseline };
+  }
+  return { ...tab, baseline, content, dirty: false, remoteChange: undefined };
 }
 
 interface SavedWorkspace {
@@ -133,7 +158,8 @@ function selectedTabOfKind(tabs: Tab[], kind: Tab['kind'], id: string) {
  * 并允许改用密码连接（服务器可能还没开通密钥登录）。
  */
 export default function RemoteWorkspace({
-  active: workspaceActive, server, login, takePassword, theme, layout, onLayoutChange, onConnected, onDefaultPathChange, onOpenContainers, onNotify,
+  active: workspaceActive, server, login, takePassword, connectRequest, onConnectionNeedsAttention,
+  theme, layout, onLayoutChange, onConnected, onDefaultPathChange, onOpenContainers, onNotify,
   commandLibrary, onCommandLibraryChange, workspaceSidebarOpen, onWorkspaceSidebarVisibilityChange,
 }: Props) {
   const [filePaneWidth, setFilePaneWidth] = useState(268);
@@ -189,7 +215,7 @@ export default function RemoteWorkspace({
     { id: 'shortcuts', label: '快捷命令' },
     { id: 'history', label: '命令历史' },
     { id: 'monitor', label: '服务器监控' },
-    { id: 'transfers', label: '传输队列' },
+    { id: 'transfers', label: '文件传输队列' },
   ] as const;
   type SidebarTab = typeof sidebarTabs[number]['id'];
   const sidebarTabKey = `termferry.workspace-sidebar-tab.${server.id}`;
@@ -226,10 +252,14 @@ export default function RemoteWorkspace({
   const connectionPending = useRef(true);
   const reconnectFailures = useRef(0);
   const [tabs, setTabs] = useState<Tab[]>([]);
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const fileChecks = useRef(new Map<symbol, symbol>());
+  const confirm = useConfirmation();
   const [closingFileId, setClosingFileId] = useState<string>();
   const [savingFileId, setSavingFileId] = useState<string>();
   const [closeSaveError, setCloseSaveError] = useState('');
-  const saveInProgress = useRef(false);
+  const saveInProgress = useRef<symbol>();
   const closeDialog = useRef<HTMLDialogElement>(null);
   const closingFile = tabs.find((tab): tab is Extract<Tab, { kind: 'file' }> =>
     tab.kind === 'file' && tab.id === closingFileId);
@@ -244,6 +274,9 @@ export default function RemoteWorkspace({
   const openingFiles = useRef(new Set<string>());
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
+  const needsAttention = useRef(onConnectionNeedsAttention);
+  needsAttention.current = onConnectionNeedsAttention;
+  const requestedConnection = useRef(connectRequest !== undefined);
   // 命令绑定到目标终端，切换标签时不会发给其他终端。
   const [terminalCommand, setTerminalCommand] = useState<(TerminalInjection & { id: string })>();
 
@@ -300,6 +333,7 @@ export default function RemoteWorkspace({
         if (!disconnected) reconnectFailures.current = 0;
         setConnecting(false);
         connectionPending.current = false;
+        requestedConnection.current = false;
         onConnected(server.id);
       } catch (err) {
         if (!alive) return;
@@ -307,6 +341,10 @@ export default function RemoteWorkspace({
         reconnectFailures.current++;
         setConnecting(false);
         connectionPending.current = false;
+        if (requestedConnection.current) {
+          requestedConnection.current = false;
+          needsAttention.current();
+        }
       } finally {
         if (flow) auth.stop(flow);
       }
@@ -331,6 +369,53 @@ export default function RemoteWorkspace({
   };
 
   const connected = !connecting && disconnectReason === undefined && !error;
+  const lastConnectRequest = useRef(connectRequest);
+  useEffect(() => {
+    if (connectRequest === lastConnectRequest.current) return;
+    lastConnectRequest.current = connectRequest;
+    if (connectRequest !== undefined) {
+      requestedConnection.current = true;
+      connectWithPassword();
+    }
+  }, [connectRequest]);
+
+  useEffect(() => {
+    if (requestedConnection.current && auth.challenge) {
+      requestedConnection.current = false;
+      needsAttention.current();
+    }
+  }, [connectRequest, auth.challenge]);
+  const connectedWorkspaceId = connected ? info?.workspaceId : undefined;
+  const workspaceIdRef = useRef(connectedWorkspaceId);
+  workspaceIdRef.current = connectedWorkspaceId;
+
+  const updateFileTab = useCallback((file: FileTab, update: (current: FileTab) => FileTab) => {
+    setTabs((current) => {
+      const index = current.findIndex((tab) => tab.kind === 'file' && tab.id === file.id && tab.instance === file.instance);
+      if (index < 0) return current;
+      const existing = current[index] as FileTab;
+      const next = update(existing);
+      if (next === existing) return current;
+      return current.map((tab, i) => i === index ? next : tab);
+    });
+  }, []);
+
+  const checkFile = useCallback(async (workspaceId: string, tab: FileTab, afterUpload = false) => {
+    if (saveInProgress.current === tab.instance || workspaceIdRef.current !== workspaceId) return;
+    const checks = fileChecks.current;
+    if (checks.has(tab.instance) && !afterUpload) return;
+    const request = Symbol();
+    checks.set(tab.instance, request);
+    try {
+      const latest = await Workspace.ReadFile(workspaceId, tab.path);
+      if (workspaceIdRef.current !== workspaceId || checks.get(tab.instance) !== request) return;
+      updateFileTab(tab, (current) => current.baseline === tab.baseline ? applyRemoteContent(current, latest) : current);
+    } catch {
+      // Keep the editor intact during transient read failures. Saving still validates the remote file.
+    } finally {
+      if (checks.get(tab.instance) === request) checks.delete(tab.instance);
+    }
+  }, [updateFileTab]);
 
   const selectTab = useCallback((tab: Tab) => {
     setActiveId(tab.id);
@@ -369,23 +454,77 @@ export default function RemoteWorkspace({
     [tabs, info, connected, onNotify, selectTab],
   );
 
-  const saveFile = async (tab: Tab, reportError = (message: string) => onNotify('error', message)) => {
-    if (!info || !connected || tab.kind !== 'file' || !tab.dirty || saveInProgress.current) return false;
-    saveInProgress.current = true;
-    setSavingFileId(tab.id);
+  const saveFile = async (
+    tab: FileTab,
+    reportError = (message: string) => onNotify('error', message),
+    confirmedVersion?: string,
+  ) => {
+    if (!connectedWorkspaceId || workspaceIdRef.current !== connectedWorkspaceId || saveInProgress.current) return false;
+    const current = tabsRef.current.find((item): item is FileTab =>
+      item.kind === 'file' && item.id === tab.id && item.instance === tab.instance);
+    if (!current?.dirty) return false;
+    if (current.remoteChange !== confirmedVersion) {
+      reportError(t("服务器上的文件已更新，请先处理版本冲突。"));
+      return false;
+    }
+    const content = current.baseline.includes('\r\n') ? current.content.replace(/\n/g, '\r\n') : current.content;
+    saveInProgress.current = current.instance;
+    fileChecks.current.delete(current.instance);
+    setSavingFileId(current.id);
     try {
-      await Workspace.WriteFile(info.workspaceId, tab.path, tab.content);
-      setTabs((cur) => cur.map((t) => (t.id === tab.id && t.kind === 'file' && t.content === tab.content
-        ? { ...t, dirty: false } : t)));
-      onNotify('success', t("已保存 {0}（原文件已备份为 .bak）", tab.name));
+      const result = await Workspace.WriteFileIfUnchanged(connectedWorkspaceId, current.path, content, confirmedVersion ?? current.baseline);
+      if (workspaceIdRef.current !== connectedWorkspaceId) return false;
+      if (result.changed) {
+        updateFileTab(current, (file) => applyRemoteContent(file, result.content));
+        if (result.content === content) return true;
+        reportError(t("服务器上的文件已更新，请先处理版本冲突。"));
+        return false;
+      }
+      updateFileTab(current, (file) => ({ ...file, baseline: content, dirty: file.content !== current.content, remoteChange: undefined }));
+      onNotify('success', t("已保存 {0}（原文件已备份为 .bak）", current.name));
       return true;
     } catch (err) {
       reportError(diagnostic(err));
       return false;
     } finally {
-      saveInProgress.current = false;
+      saveInProgress.current = undefined;
       setSavingFileId(undefined);
     }
+  };
+
+  const reloadChangedFile = async (tab: FileTab) => {
+    if (!connectedWorkspaceId || !await confirm({
+      title: t("重新载入远端文件"),
+      message: t("重新载入「{0}」会丢弃当前未保存的草稿。", tab.name),
+      actionLabel: t("重新载入"),
+      danger: true,
+    })) return;
+    if (workspaceIdRef.current !== connectedWorkspaceId || saveInProgress.current) return;
+    saveInProgress.current = tab.instance;
+    fileChecks.current.delete(tab.instance);
+    setSavingFileId(tab.id);
+    try {
+      const baseline = await Workspace.ReadFile(connectedWorkspaceId, tab.path);
+      if (workspaceIdRef.current !== connectedWorkspaceId) return;
+      updateFileTab(tab, (file) => file.content === tab.content
+        ? { ...file, baseline, content: editorText(baseline), dirty: false, remoteChange: undefined }
+        : applyRemoteContent(file, baseline));
+    } catch (err) {
+      onNotify('error', diagnostic(err));
+    } finally {
+      saveInProgress.current = undefined;
+      setSavingFileId(undefined);
+    }
+  };
+
+  const overwriteChangedFile = async (tab: FileTab) => {
+    if (tab.remoteChange === undefined || !await confirm({
+      title: t("用草稿覆盖远端文件"),
+      message: t("将用当前草稿覆盖服务器上的「{0}」，覆盖前会备份原文件。", tab.name),
+      actionLabel: t("确认覆盖"),
+      danger: true,
+    })) return;
+    await saveFile(tab, undefined, tab.remoteChange);
   };
 
   const closeTab = (id: string) => {
@@ -410,9 +549,11 @@ export default function RemoteWorkspace({
   };
 
   const updateFileContent = (id: string, content: string) => {
-    setTabs((cur) =>
-      cur.map((t) => (t.id === id && t.kind === 'file' ? { ...t, content, dirty: true } : t)),
-    );
+    setTabs((current) => current.map((tab) => {
+      if (tab.id !== id || tab.kind !== 'file') return tab;
+      const edited = { ...tab, content, dirty: content !== editorText(tab.baseline) };
+      return tab.remoteChange === undefined ? edited : applyRemoteContent(edited, tab.remoteChange);
+    }));
   };
 
   const addTerminal = () => {
@@ -480,6 +621,36 @@ export default function RemoteWorkspace({
     }
   }, [tabsKey, tabsSnapshot, workspaceActive]);
   const fileVisible = activeFile != null && (split || active?.kind === 'file');
+  const watchedFileId = workspaceActive && fileVisible && activeFile?.kind === 'file' && !activeFile.imageSrc
+    ? activeFile.id : undefined;
+  useEffect(() => {
+    if (!connectedWorkspaceId || !watchedFileId || watchedFileId === savingFileId) return;
+    const check = () => {
+      if (document.visibilityState === 'hidden') return;
+      const file = tabsRef.current.find((tab) => tab.id === watchedFileId);
+      if (file?.kind === 'file') void checkFile(connectedWorkspaceId, file);
+    };
+    check();
+    const timer = window.setInterval(check, 5000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [connectedWorkspaceId, watchedFileId, savingFileId, checkFile]);
+
+  useEffect(() => {
+    if (!connectedWorkspaceId) return;
+    return EventsOn('workspace:transfer', (job: main.WorkspaceTransfer) => {
+      if (job.workspaceId !== connectedWorkspaceId || job.status !== 'completed' || job.direction !== 'upload') return;
+      const directory = job.remotePath.replace(/\/+$/, '') + '/';
+      for (const tab of tabsRef.current) {
+        if (tab.kind === 'file' && !tab.imageSrc && tab.path.startsWith(directory)) {
+          void checkFile(connectedWorkspaceId, tab, true);
+        }
+      }
+    });
+  }, [connectedWorkspaceId, checkFile]);
   const visibleTerminalId = split || active?.kind === 'terminal' ? activeTerminal?.id : undefined;
   const commandTargetReady = !!activeTerminal && terminalStatuses[activeTerminal.id]?.status === 'ready';
   const canSendCommand = connected && commandTargetReady && !terminalCommand;
@@ -566,6 +737,7 @@ export default function RemoteWorkspace({
             <span>{t("错误详情")}</span>
             <p>{error || t("连接失败")}</p>
           </div>
+          <p className="hint workspace-failure-hint">{t("请检查服务器地址、端口和登录配置，确认网络可达。如需使用 VPN，请确认 VPN 已连接。")}</p>
           <form className="workspace-failure-actions" onSubmit={(event) => {
             event.preventDefault();
             connectWithPassword();
@@ -625,6 +797,7 @@ export default function RemoteWorkspace({
               className="ws-tab-close"
               onClick={(e) => {
                 e.stopPropagation();
+                if (t.kind === 'file' && saveInProgress.current === t.instance) return;
                 if (t.kind === 'file' && t.dirty) {
                   setCloseSaveError('');
                   setClosingFileId(t.id);
@@ -676,6 +849,10 @@ export default function RemoteWorkspace({
           hasTerminal={Boolean(activeTerminal)}
           onTerminalDirectory={openTerminalDirectory}
           onPathChange={updateOpenPaths}
+          onTransferQueued={() => {
+            selectSidebarTab('transfers');
+            onWorkspaceSidebarVisibilityChange(true);
+          }}
         />}
       </aside>
       {!filePaneCollapsed && (
@@ -732,7 +909,7 @@ export default function RemoteWorkspace({
           <div className="ws-command-tools">
             <button type="button" className="btn btn-ghost btn-sm" disabled={!connected} onClick={() => setCodexInstallOpen(true)}>{t("安装 Codex")}</button>
             <button type="button" className="btn btn-ghost btn-sm" disabled={!connected} onClick={() => setDockerInstallOpen(true)}>{t("安装 Docker")}</button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onOpenContainers(server.id)}>{t("查看容器")}</button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenContainers}>{t("查看容器")}</button>
           </div>
           <div className="ws-layout-picker" role="group" aria-label={t("工作台布局")}>
             {layouts.map(({ id, label }) => (
@@ -773,6 +950,7 @@ export default function RemoteWorkspace({
                       {(error || disconnectReason || terminalConnection?.message) && (
                         <small>{error || disconnectReason || terminalConnection?.message}</small>
                       )}
+                      {error && <small>{t("请检查服务器地址、端口和登录配置，确认网络可达。如需使用 VPN，请确认 VPN 已连接。")}</small>}
                     </>
                   )}
                 </span>
@@ -804,11 +982,20 @@ export default function RemoteWorkspace({
                     type="button"
                     className="btn btn-primary btn-sm"
                     onClick={() => void saveFile(activeFile)}
-                    disabled={!activeFile.dirty || !connected || !!savingFileId}
+                    disabled={!activeFile.dirty || activeFile.remoteChange !== undefined || !connected || !!savingFileId}
                   >
                     {t("保存")}
                   </button>}
                 </div>
+                {activeFile.remoteChange !== undefined && (
+                  <div className="ws-editor-conflict">
+                    <span role="alert">{t("服务器上的文件已更新，未保存的草稿已保留。")}</span>
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={!connected || !!savingFileId}
+                      onClick={() => void reloadChangedFile(activeFile)}>{t("重新载入")}</button>
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={!connected || !!savingFileId}
+                      onClick={() => void overwriteChangedFile(activeFile)}>{t("用草稿覆盖")}</button>
+                  </div>
+                )}
                 {activeFile.imageSrc ? (
                   <RemoteImagePreview key={activeFile.id} src={activeFile.imageSrc} name={activeFile.name}
                     path={activeFile.path} workspaceId={info.workspaceId} connected={connected}
@@ -821,7 +1008,7 @@ export default function RemoteWorkspace({
                     content={activeFile.content}
                     onChange={(c) => updateFileContent(activeFile.id, c)}
                     onSave={() => void saveFile(activeFile)}
-                    canSave={activeFile.dirty && connected && !savingFileId}
+                    canSave={activeFile.dirty && activeFile.remoteChange === undefined && connected && !savingFileId}
                   />
                 </Suspense>}
               </div>
@@ -979,6 +1166,7 @@ export default function RemoteWorkspace({
           <WorkspaceMonitor workspaceId={info.workspaceId} host={info.host}
             active={connected && workspaceActive && sidebarTab === 'monitor'} hidden={sidebarTab !== 'monitor'} />
           {sidebarTab === 'transfers' && <TransferQueuePanel active={workspaceActive} />}
+          <SponsorCard page={workspaceActive ? 'workspace' : undefined} />
         </aside>
       )}
       {codexInstallOpen && <CodexInstallDialog info={info} onClose={() => setCodexInstallOpen(false)} />}
