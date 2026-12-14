@@ -10,42 +10,90 @@ import (
 
 // CheckForUpdate returns a newer stable version, or an empty version if up to date.
 func (a *App) CheckForUpdate() (update.Release, error) {
-	return update.Check(a.ctx, appVersion(), update.AssetSuffix())
+	if !a.updateMu.TryLock() {
+		return update.Release{}, errors.New("another update is in progress")
+	}
+	defer a.updateMu.Unlock()
+	if a.updateRestarting {
+		return update.Release{}, errors.New("another update is in progress")
+	}
+	release, err := update.Check(a.updateCtx, appVersion(), update.AssetSuffix())
+	a.checkedUpdate = release
+	return release, err
 }
 
-// InstallUpdate only installs the verified GitHub release the user selected.
-func (a *App) InstallUpdate(version string) error {
+// PrepareUpdate stages the verified release while the app stays open.
+func (a *App) PrepareUpdate(version string) error {
 	if !a.updateMu.TryLock() {
 		return errors.New("another update is in progress")
 	}
-	started := false
-	defer func() {
-		if !started {
-			a.updateMu.Unlock()
-		}
-	}()
-	ready := func() error {
-		if a.svc.FileSyncProgress().State == "running" {
-			return errors.New("wait for the current file sync to finish before installing the update")
-		}
+	defer a.updateMu.Unlock()
+	if a.updateRestarting {
+		return errors.New("another update is in progress")
+	}
+	if err := a.updateCtx.Err(); err != nil {
+		return err
+	}
+	if a.preparedUpdate != nil && a.preparedUpdate.Version == version {
 		return nil
 	}
-	if err := ready(); err != nil {
-		return err
-	}
-	release, err := a.CheckForUpdate()
-	if err != nil {
-		return err
-	}
+	release := a.checkedUpdate
 	if release.Version == "" || release.Version != version {
 		return errors.New("the available update changed, please check again")
 	}
-	if err := release.Install(a.ctx, ready); err != nil {
+	report := func(progress update.InstallProgress) {
+		wailsruntime.EventsEmit(a.ctx, "update:progress", progress)
+	}
+	prepared, err := release.Prepare(a.updateCtx, report)
+	if err != nil {
 		return err
 	}
-	started = true
+	if a.preparedUpdate != nil {
+		a.preparedUpdate.Discard()
+	}
+	a.preparedUpdate = prepared
+	return nil
+}
+
+// RestartForUpdate applies a prepared update and closes the current process.
+func (a *App) RestartForUpdate(version string) error {
+	if err := a.startUpdateRestart(version); err != nil {
+		return err
+	}
 	wailsruntime.Quit(a.ctx)
 	return nil
+}
+
+func (a *App) startUpdateRestart(version string) error {
+	if !a.updateMu.TryLock() {
+		return errors.New("another update is in progress")
+	}
+	defer a.updateMu.Unlock()
+	if err := a.updateCtx.Err(); err != nil {
+		return err
+	}
+	if a.preparedUpdate == nil || a.preparedUpdate.Version != version {
+		return errors.New("prepare the update before restarting")
+	}
+	if a.svc.FileSyncProgress().State == "running" {
+		return errors.New("wait for the current file sync to finish before installing the update")
+	}
+	if err := a.preparedUpdate.Restart(); err != nil {
+		return err
+	}
+	a.preparedUpdate = nil
+	a.updateRestarting = true
+	return nil
+}
+
+func (a *App) closeUpdate() {
+	a.cancelUpdate()
+	a.updateMu.Lock()
+	defer a.updateMu.Unlock()
+	if a.preparedUpdate != nil {
+		a.preparedUpdate.Discard()
+		a.preparedUpdate = nil
+	}
 }
 
 // OpenUpdateDownloads opens TermFerry's release page for manual installation.

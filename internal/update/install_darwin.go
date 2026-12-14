@@ -14,7 +14,7 @@ import (
 
 func AssetSuffix() string { return "macOS-universal.dmg" }
 
-func installPackage(ctx context.Context, pkg string, beforeRestart func() error) error {
+func (p *Prepared) stage(ctx context.Context, pkg string) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -33,19 +33,18 @@ func installPackage(ctx context.Context, pkg string, beforeRestart func() error)
 	if err != nil {
 		return fmt.Errorf("prepare update next to installed application: %w", err)
 	}
-	started := false
-	defer func() {
-		if !started {
-			_ = os.RemoveAll(work)
-		}
-	}()
+	p.work = work
 	staged := filepath.Join(work, "TermFerry.app")
 	if err := stageBundle(ctx, pkg, staged); err != nil {
 		return err
 	}
-	if err := beforeRestart(); err != nil {
-		return err
+	p.restart = func() error {
+		return p.restartBundle(bundle, staged)
 	}
+	return nil
+}
+
+func (p *Prepared) restartBundle(bundle, staged string) error {
 	if err := unix.RenamexNp(bundle, staged, unix.RENAME_SWAP); err != nil {
 		return fmt.Errorf("replace application: %w", err)
 	}
@@ -59,15 +58,16 @@ func installPackage(ctx context.Context, pkg string, beforeRestart func() error)
 			fi
 			/bin/sleep 1
 		done
-	`, "termferry-restart", fmt.Sprint(os.Getpid()), bundle, filepath.Dir(pkg), work)
+	`, "termferry-restart", fmt.Sprint(os.Getpid()), bundle, p.dir, p.work)
 	if err := restart.Start(); err != nil {
 		if rollback := unix.RenamexNp(bundle, staged, unix.RENAME_SWAP); rollback != nil {
-			started = true
+			work := p.work
+			p.work = ""
+			p.restart = func() error { return fmt.Errorf("original application saved in %s", work) }
 			return errors.Join(err, fmt.Errorf("original application saved in %s: %w", work, rollback))
 		}
 		return err
 	}
-	started = true
 	_ = restart.Process.Release()
 	return nil
 }

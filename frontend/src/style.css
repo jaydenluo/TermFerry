@@ -137,6 +137,42 @@
   gap: 10px 18px;
 }
 
+.settings-update-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.settings-update-title p {
+  margin: 0;
+}
+
+.settings-update-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-top: 12px;
+}
+
+.settings-update-progress p {
+  margin: 0;
+}
+
+.settings-update-progress-size {
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-update-progress progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--accent);
+}
+
 .settings-toggle {
   display: inline-flex;
   align-items: center;
@@ -542,7 +578,7 @@ textarea {
   inset: 4px 5px auto auto;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 5px;
   padding-inline-start: 6px;
   border-radius: 4px;
   background: #0d1a25;
@@ -550,17 +586,21 @@ textarea {
   font-size: 10px;
 }
 
+.sponsor-card-countdown {
+  font-variant-numeric: tabular-nums;
+}
+
 .sponsor-card-close {
   display: grid;
   place-items: center;
-  width: 26px;
   height: 24px;
-  padding: 0;
+  padding: 0 6px;
   border: 0;
   border-radius: 4px;
   background: transparent;
   color: inherit;
-  font: 14px/1 var(--mono);
+  font: inherit;
+  text-decoration: underline;
   cursor: pointer;
 }
 
@@ -2443,11 +2483,30 @@ button.dropdown-control > span {
 }
 
 .workspace-sub {
-  display: block;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, max-content);
+  align-items: center;
+  gap: 4px;
   margin-top: 2px;
   font-size: 11px;
   color: var(--text-3);
+}
+
+.workspace-sub > .tip-anchor {
+  position: relative;
+  inset-inline-start: -7px;
+}
+
+.workspace-host {
   font-family: var(--mono);
+}
+
+.workspace-auth {
+  text-align: end;
+}
+
+.workspace-host,
+.workspace-auth {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2681,15 +2740,69 @@ button.dropdown-control > span {
   display: none;
 }
 
+.ws-terminal-sessions,
 .ws-terminal-slot {
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
+}
+
+.ws-terminal-sessions.side-by-side {
+  flex-direction: row;
+}
+
+.ws-terminal-slot[data-second] {
+  order: 1;
+}
+
+.ws-terminal-sessions.side-by-side > [data-second] {
+  border-inline-start: 1px solid var(--border-strong);
+}
+
+.ws-terminal-sessions.stacked > [data-second] {
+  border-block-start: 1px solid var(--border-strong);
 }
 
 .ws-terminal-slot[hidden] {
   display: none;
+}
+
+.ws-terminal-pane-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding-inline: 4px;
+}
+
+.ws-terminal-pane-controls button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.ws-terminal-pane-controls button:hover {
+  color: var(--text);
+}
+
+.ws-terminal-pane-controls button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.ws-terminal-pane-controls svg {
+  width: 14px;
+  height: 14px;
 }
 
 .ws-editor {
@@ -3441,7 +3554,7 @@ button.dropdown-control > span {
 .ctx-menu {
   position: fixed;
   z-index: 300;
-  width: 204px;
+  width: max-content;
   max-width: calc(100vw - 12px);
   max-height: calc(100vh - 12px);
   overflow-y: auto;
@@ -3453,16 +3566,16 @@ button.dropdown-control > span {
 }
 
 .ctx-menu-compact {
-  width: 126px;
+  min-width: min(126px, calc(100vw - 12px));
 }
 
-.ctx-menu-files { width: 250px; }
+.ctx-menu-files { min-width: min(250px, calc(100vw - 12px)); }
 .ctx-item.ctx-item-with-shortcut { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ctx-item kbd { flex: none; color: var(--text-3); font: 11px var(--mono); }
 .tree-scroll:focus-visible,
 .tree-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 
-.ctx-menu-command { width: min(200px, calc(100vw - 12px)); }
+.ctx-menu-command { min-width: min(200px, calc(100vw - 12px)); }
 .ctx-menu-command .ctx-item { display: flex; align-items: center; gap: 9px; min-height: 32px; }
 .ctx-item-icon { display: inline-flex; flex: 0 0 auto; }
 
@@ -3484,6 +3597,14 @@ button.dropdown-control > span {
   font-size: 12.5px;
   text-align: left;
   cursor: pointer;
+}
+
+.ctx-item-label {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ctx-item:not(:disabled):hover,

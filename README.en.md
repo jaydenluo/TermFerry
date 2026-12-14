@@ -15,7 +15,7 @@
 
 Use recent connections and session tabs to move between servers while checking logs, editing configuration, or deploying files. For one-off transfers, use the SFTP file tree in the workspace. For recurring deployments or backups, save a folder sync task and review what has changed before each run.
 
-[Download TermFerry](https://github.com/jaydenluo/TermFerry/releases/latest) · [Changelog](CHANGELOG.md)
+[Download the latest stable version](https://termferry.szxinjin.cn/#download) · [GitHub Releases and older versions](https://github.com/jaydenluo/TermFerry/releases) · [Changelog](CHANGELOG.md)
 
 ## Main features
 
@@ -103,7 +103,7 @@ Filter servers by group and review latency, authentication status, and recent ch
 
 ## Install and get started
 
-1. Download the package for your platform. [GitHub Releases](https://github.com/jaydenluo/TermFerry/releases/latest)
+1. Download the latest stable package for your operating system and processor architecture from the official site. Older versions are available on GitHub Releases. [Official download](https://termferry.szxinjin.cn/#download) · [GitHub Releases](https://github.com/jaydenluo/TermFerry/releases)
    - **macOS** Open the universal DMG, drag TermFerry into Applications, and launch it from there. If macOS blocks the first launch, follow the steps below.
    - **Windows x64** Run `setup.exe` or launch `portable.exe` directly. TermFerry uses Microsoft Edge WebView2, and the installer can guide you through installing the runtime.
    - **Linux x86-64 / ARM64** On Ubuntu 22.04 or later and Debian 12 or later, download the `.deb` and run `sudo apt install ./TermFerry-*.deb`. On Fedora, download the `.rpm` and run `sudo dnf install ./TermFerry-*.rpm`. Launch TermFerry from the applications menu. To upgrade, download and install the new package through your package manager.
@@ -139,7 +139,7 @@ To move to another computer, open **Settings → Configuration backup and migrat
 TermFerry uses Go 1.26, Wails v2, React, TypeScript, and SQLite. Building on macOS requires Xcode Command Line Tools.
 
 ```bash
-go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
+go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
 export PATH="$(go env GOPATH)/bin:$PATH"
 mkdir -p frontend/dist
 touch frontend/dist/.gitkeep
@@ -157,7 +157,7 @@ The frontend builds with Node.js 22. Run `go test ./internal/...` for the regula
 
 To release a version, update `info.productVersion` in `wails.json`. Move the relevant changelog entries into a section titled `## [vX.Y.Z] - YYYY-MM-DD` and keep an empty `Unreleased` section. Commit the release changes to `main`, then run `./scripts/release.sh` with `jq` installed. The script validates the version and changelog and pushes the commit and matching tag to `origin` together. Pass `--dry-run` to preview the push. GitHub Actions builds the macOS, Windows, and Linux packages and attaches the version's changelog to the release. [Changelog](CHANGELOG.md) · [Release workflow](.github/workflows/release.yml)
 
-The updater reads `latest.json` from GitHub Pages and verifies the SHA-256 of the package downloaded from GitHub Releases. For the initial rollout, choose GitHub Actions under Settings → Pages → Build and deployment. Once the manifest workflow is on the default branch, run Publish update manifest to generate the manifest for the current stable release. Subsequent successful releases refresh the manifest automatically. [Update manifest workflow](.github/workflows/update-manifest.yml)
+The updater reads `latest.json` from GitHub Pages to verify the version, file size, and SHA-256 of a release. The desktop updater downloads from the official website and GitHub and uses the first package that completes and passes these checks. For the initial rollout, choose GitHub Actions under Settings → Pages → Build and deployment. Once the manifest workflow is on the default branch, run Publish update manifest to generate the manifest for the current stable release. Subsequent successful releases refresh the manifest automatically. [Update manifest workflow](.github/workflows/update-manifest.yml)
 
 ### Server-side container metrics
 

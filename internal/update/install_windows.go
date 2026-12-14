@@ -28,7 +28,7 @@ func AssetSuffix() string {
 	return "Windows-x64-portable.exe"
 }
 
-func installPackage(ctx context.Context, pkg string, beforeRestart func() error) error {
+func (p *Prepared) stage(ctx context.Context, pkg string) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -40,17 +40,18 @@ func installPackage(ctx context.Context, pkg string, beforeRestart func() error)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := beforeRestart(); err != nil {
-		return err
-	}
+	p.restart = func() error { return restartWithPackage(pkg, executable, dir) }
+	return nil
+}
 
+func restartWithPackage(pkg, executable, systemDir string) error {
 	// PowerShell expects UTF-16LE for EncodedCommand. The program is static and
 	// paths are passed separately as environment variables.
 	script := make([]byte, 0, 2*len(restartWindows))
 	for _, unit := range utf16.Encode([]rune(restartWindows)) {
 		script = binary.LittleEndian.AppendUint16(script, unit)
 	}
-	command := exec.Command(filepath.Join(dir, "WindowsPowerShell", "v1.0", "powershell.exe"),
+	command := exec.Command(filepath.Join(systemDir, "WindowsPowerShell", "v1.0", "powershell.exe"),
 		"-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(script))
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	command.Env = append(os.Environ(),

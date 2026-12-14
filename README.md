@@ -15,7 +15,7 @@
 
 在多台服务器之间检查日志、修改配置或发布文件时，可以从最近连接恢复常用工作位置，用标签切换已打开的 SSH 会话。临时传文件可以直接使用工作台里的 SFTP 文件树。反复发布构建文件或备份目录时，保存一份同步任务，下次比较变化后再执行。
 
-[下载安装包](https://github.com/jaydenluo/TermFerry/releases/latest) · [升级日志](CHANGELOG.md)
+[官网下载最新稳定版](https://termferry.szxinjin.cn/#download) · [GitHub Releases 与历史版本](https://github.com/jaydenluo/TermFerry/releases) · [升级日志](CHANGELOG.md)
 
 ## 主要功能
 
@@ -134,7 +134,7 @@
 
 ## 安装与快速开始
 
-1. 从 GitHub 下载对应平台的安装包。 [GitHub Releases](https://github.com/jaydenluo/TermFerry/releases/latest)
+1. 从官网下载最新稳定版，选择对应系统和处理器架构的安装包。历史版本可在 GitHub Releases 下载。 [官网下载](https://termferry.szxinjin.cn/#download) · [GitHub Releases](https://github.com/jaydenluo/TermFerry/releases)
    - **macOS** 打开通用 DMG，将 TermFerry 拖入「应用程序」，然后从「应用程序」打开。首次启动如被拦截，请按下方的放行步骤操作。
    - **Windows x64** 运行 `setup.exe` 安装，或直接运行 `portable.exe`。应用使用 Microsoft Edge WebView2，缺少运行时时可通过安装包引导安装。
    - **Linux x86-64 / ARM64** Ubuntu 22.04 及更新版、Debian 12 及更新版使用 `.deb`，下载后运行 `sudo apt install ./TermFerry-*.deb`。Fedora 使用 `.rpm`，运行 `sudo dnf install ./TermFerry-*.rpm`。安装后从应用菜单启动 TermFerry。Linux 升级时下载新版本的同类安装包，再通过系统包管理器安装。
@@ -170,7 +170,7 @@ GitHub 发布的 macOS 安装包使用 ad-hoc 签名。首次打开时，如果 
 使用 Go 1.26、Wails v2、React、TypeScript 和 SQLite。macOS 构建需安装 Xcode Command Line Tools。
 
 ```bash
-go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
+go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
 export PATH="$(go env GOPATH)/bin:$PATH"
 mkdir -p frontend/dist
 touch frontend/dist/.gitkeep
@@ -188,7 +188,13 @@ wails dev
 
 发布时更新 `wails.json` 的 `info.productVersion`，将升级日志中 `Unreleased` 的条目移入新版本小节，标题格式为 `## [vX.Y.Z] - YYYY-MM-DD`，并保留空的 `Unreleased` 小节。把发布改动提交到 `main` 后运行 `./scripts/release.sh`（需安装 `jq`）。脚本校验版本和升级日志，然后将提交和版本标签一起推送到 `origin`。加上 `--dry-run` 可预演推送。GitHub Actions 会构建 macOS、Windows 和 Linux 安装包，并将该版本的升级日志附在 Release 中。 [升级日志](CHANGELOG.md) · [发布工作流](.github/workflows/release.yml)
 
-更新器从 GitHub Pages 读取 `latest.json`，安装包从 GitHub Releases 下载并校验 SHA-256。首次上线时，在仓库的「Settings → Pages → Build and deployment」中选择「GitHub Actions」。更新清单工作流合入默认分支后，可手动运行一次「Publish update manifest」，为现有正式版生成清单。后续发布成功时会自动刷新。 [更新清单工作流](.github/workflows/update-manifest.yml)
+更新器默认从 GitHub Pages 读取 `latest.json`，从 GitHub Releases 下载安装包并校验 SHA-256。首次上线时，在仓库的「Settings → Pages → Build and deployment」中选择「GitHub Actions」。更新清单工作流合入默认分支后，可手动运行一次「Publish update manifest」，为现有正式版生成清单。后续发布成功时会自动刷新。 [更新清单工作流](.github/workflows/update-manifest.yml)
+
+### 官网与下载
+
+TermFerry 官网提供功能介绍和各平台安装包。官网同步容器定时从 GitHub 获取最新稳定版的 7 个安装包，校验大小和 SHA-256 后发布清单。 [TermFerry 官网](https://termferry.szxinjin.cn/)
+
+新构建的 macOS 和 Windows 客户端从 GitHub Pages 确认版本、安装包大小和 SHA-256，再从官网和 GitHub 并行下载，使用先下载完成且通过同一份校验的安装包。检查更新时需要访问 GitHub Pages。已经发布的旧客户端需先升级到支持双线路的版本。Linux 用户可以在官网下载 .deb 或 .rpm 包。发行工作流支持使用仓库 Actions Variable TERMFERRY_UPDATE_MIRROR_URL 覆盖默认官网地址。
 
 ### 服务器端容器指标
 

@@ -39,10 +39,12 @@ const terminalThemes: Record<Theme, ITheme> = {
 };
 
 export type TerminalStatus = 'connecting' | 'ready' | 'closed' | 'error';
+export type TerminalSplitDirection = 'side-by-side' | 'stacked';
 export type TerminalInjection = { text: string; kind: 'directory' | 'command' };
 
 interface Props {
   tabId: string;
+  onSplit?(direction: TerminalSplitDirection): void;
   onStatusChange(id: string, status: TerminalStatus, message: string): void;
   theme: Theme;
   workspaceId: string;
@@ -99,7 +101,7 @@ const terminalToolIcons = {
  * 之所以不用 Wails 事件传字节流：事件是单向且不适合高频数据，
  * WebSocket 双向、低延迟，是终端这类场景的标准做法。
  */
-export default function TerminalPanel({ workspaceId, theme, injection, onInjected, onCommandSubmitted, commandLibrary, tabId, onStatusChange }: Props) {
+export default function TerminalPanel({ workspaceId, theme, injection, onInjected, onCommandSubmitted, commandLibrary, tabId, onStatusChange, onSplit }: Props) {
   const openContextMenu = useContextMenu();
   const toast = useToast();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -320,10 +322,17 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
           }
         };
         ws.onerror = () => {
-          if (!disposed) setStatus('error');
+          if (disposed) return;
+          setMessage(t("本地终端通道连接失败"));
+          setStatus('error');
         };
-        ws.onclose = () => {
-          if (!disposed) setStatus((current) => current === 'error' ? current : 'closed');
+        ws.onclose = (event) => {
+          if (disposed) return;
+          if (event.reason) setMessage(event.reason);
+          else if (event.code === 1006) {
+            setMessage((current) => current || t("本地终端通道意外断开"));
+          }
+          setStatus((current) => current === 'error' ? current : 'closed');
         };
       } catch (err) {
         if (!disposed) {
@@ -478,7 +487,10 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
       }, {
         label: t(toolbarVisible ? "隐藏终端工具条" : "显示终端工具条"),
         run: toolbarVisible ? hideToolbar : () => setToolbarVisible(true),
-      }]]);
+      }], [
+        { label: t("左右分屏"), disabled: !onSplit, run: () => onSplit?.('side-by-side') },
+        { label: t("上下分屏"), disabled: !onSplit, run: () => onSplit?.('stacked') },
+      ]]);
     }}>
       {toolbarVisible && (
         <div className="terminal-tools" role="group" aria-label={t("终端工具条")}>

@@ -1,15 +1,16 @@
 // 用 Node 原生 http 模块做 WebSocket 握手，观察原始响应
-// 用法: node scripts/ws-raw-handshake.mjs <addr> <termId>
+// 用法: node scripts/ws-raw-handshake.mjs <wsURL> <termId>
 import http from 'http';
 import crypto from 'crypto';
 
-const [addr, termId] = process.argv.slice(2);
+const [wsURL, termId] = process.argv.slice(2);
+const endpoint = new URL(wsURL);
 const key = crypto.randomBytes(16).toString('base64');
 
 const req = http.request({
-  hostname: '127.0.0.1',
-  port: Number(addr.split(':')[1]),
-  path: `/terminal/${termId}`,
+  hostname: endpoint.hostname,
+  port: endpoint.port,
+  path: `${endpoint.pathname}/terminal/${termId}`,
   headers: {
     Connection: 'Upgrade',
     Upgrade: 'websocket',

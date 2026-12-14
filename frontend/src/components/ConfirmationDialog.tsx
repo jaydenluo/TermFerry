@@ -6,21 +6,30 @@ interface DialogOptions {
   title: string;
   message: string;
   actionLabel?: string;
+  cancelLabel?: string;
+  waitForTurn?: boolean;
   danger?: boolean;
 }
 
+type PendingDialog = { options: DialogOptions; resolve: (accepted: boolean) => void };
 type RequestDialog = (options: DialogOptions) => Promise<boolean>;
 const ConfirmationContext = createContext<RequestDialog | null>(null);
 
 export function ConfirmationProvider({ children }: { children: ReactNode }) {
   const [options, setOptions] = useState<DialogOptions>();
   const pending = useRef<(accepted: boolean) => void>();
+  const queued = useRef<PendingDialog>();
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const messageId = useId();
 
   const request = useCallback<RequestDialog>((next) => {
-    if (pending.current) return Promise.resolve(false);
+    if (pending.current) {
+      if (!next.waitForTurn || queued.current) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        queued.current = { options: next, resolve };
+      });
+    }
     return new Promise((resolve) => {
       pending.current = resolve;
       setOptions(next);
@@ -29,21 +38,24 @@ export function ConfirmationProvider({ children }: { children: ReactNode }) {
 
   function finish(accepted: boolean) {
     const resolve = pending.current;
-    pending.current = undefined;
+    const next = queued.current;
+    queued.current = undefined;
+    pending.current = next?.resolve;
     dialog.current?.close();
-    setOptions(undefined);
+    setOptions(next?.options);
     resolve?.(accepted);
   }
 
-  const visible = !!options;
   useEffect(() => {
     const element = dialog.current;
     if (element && !element.open) element.showModal();
-  }, [visible]);
+  }, [options]);
 
   useEffect(() => () => {
     pending.current?.(false);
     pending.current = undefined;
+    queued.current?.resolve(false);
+    queued.current = undefined;
   }, []);
 
   return (
@@ -60,7 +72,7 @@ export function ConfirmationProvider({ children }: { children: ReactNode }) {
             <p id={messageId}>{options.message}</p>
             <footer className="modal-footer">
               {options.actionLabel && <button type="button" autoFocus className="btn btn-ghost"
-                onClick={() => finish(false)}>{t("取消")}</button>}
+                onClick={() => finish(false)}>{options.cancelLabel ?? t("取消")}</button>}
               <button type="button" autoFocus={!options.actionLabel}
                 className={options.danger ? 'btn btn-danger-ghost' : 'btn btn-primary'}
                 onClick={() => finish(true)}>{options.actionLabel ?? t("确定")}</button>

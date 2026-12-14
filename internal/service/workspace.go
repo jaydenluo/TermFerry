@@ -400,8 +400,7 @@ func (s *Service) StartTerminal(workspaceID string, cols, rows int) (string, err
 		_ = stream.Close()
 		return "", fmt.Errorf("工作台已关闭")
 	}
-	s.terminalCounter++
-	id := fmt.Sprintf("term-%d-%d", time.Now().UnixNano()%100000, s.terminalCounter)
+	id := "term-" + uuid.NewString()
 	s.terminalIndex[id] = ws
 	ws.mu.Lock()
 	ws.terminals[id] = stream

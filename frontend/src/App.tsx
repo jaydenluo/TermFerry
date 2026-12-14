@@ -176,7 +176,7 @@ function Inner() {
   const [audit, setAudit] = useState<AuditLog[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [info, setInfo] = useState<AppInfo | null>(null);
-  const update = useAppUpdate(info?.platform, toast.info);
+  const update = useAppUpdate(info?.platform, toast.error);
   const [schedule, setSchedule] = useState<ScheduleConfig>({ enabled: false, cron: '0 3 * * *' });
 
   const [serverDialog, setServerDialog] = useState<'add' | 'edit' | 'details'>();

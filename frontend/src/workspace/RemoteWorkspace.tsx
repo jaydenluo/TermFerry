@@ -5,6 +5,7 @@ import type { main } from '../../wailsjs/go/models';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { ConnectionChallenge, useConnectionChallenge } from '../components/ConnectionChallenge';
 import { useConfirmation } from '../components/ConfirmationDialog';
+import CopyButton from '../components/CopyButton';
 import SponsorCard from '../components/SponsorCard';
 import type { ServerWithKeys, WorkspaceInfo } from '../types';
 import FileTree from './FileTree';
@@ -16,7 +17,7 @@ import TransferQueuePanel from './TransferQueuePanel';
 import { addShortcut, commandRunsOnSend, commandText, defaultGroup, recordCommand } from './commandLibrary';
 import type { CommandLibrary } from './commandLibrary';
 import type { Theme } from '../theme';
-import type { TerminalInjection, TerminalStatus } from './TerminalPanel';
+import type { TerminalInjection, TerminalSplitDirection, TerminalStatus } from './TerminalPanel';
 import { readImagePreview, RemoteImagePreview } from './RemoteImagePreview';
 import './workspaceReconnect.css';
 
@@ -90,7 +91,15 @@ interface SavedWorkspace {
   activeId: string;
   activeFileId: string;
   activeTerminalId: string;
+  terminalSplit?: TerminalSplit;
 }
+
+type TerminalPane = 0 | 1;
+type TerminalSplit = {
+  direction: TerminalSplitDirection;
+  secondIds: string[];
+  selected: [string, string];
+};
 
 function workspaceTabsKey(serverId: string, info: WorkspaceInfo) {
   return 'termferry.workspace-tabs.' + JSON.stringify([serverId, info.host, info.port, info.user]);
@@ -101,7 +110,7 @@ function readWorkspaceTabs(key: string): SavedWorkspace | undefined {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
     if (!Array.isArray(saved?.tabs)) return;
     const ids = new Set<string>();
-    const tabs = saved.tabs.filter((tab: SavedTab): tab is SavedTab => {
+    const tabs: SavedTab[] = saved.tabs.filter((tab: SavedTab): tab is SavedTab => {
       if (!tab || typeof tab.id !== 'string' || ids.has(tab.id)) return false;
       const valid = tab.kind === 'file'
         ? typeof tab.path === 'string' && tab.path.startsWith('/') && tab.id === 'f-' + tab.path && typeof tab.name === 'string'
@@ -109,7 +118,25 @@ function readWorkspaceTabs(key: string): SavedWorkspace | undefined {
       if (valid) ids.add(tab.id);
       return valid;
     });
-    return { tabs, activeId: saved.activeId, activeFileId: saved.activeFileId, activeTerminalId: saved.activeTerminalId };
+    const terminalIds = new Set(tabs.filter(({ kind }) => kind === 'terminal').map(({ id }) => id));
+    const legacyPairs = Array.isArray(saved.terminalSplits)
+      ? saved.terminalSplits.filter((pair: { first: string; second: string }) =>
+        pair && pair.first !== pair.second && terminalIds.has(pair.first) && terminalIds.has(pair.second))
+      : [];
+    const legacy = legacyPairs.find((pair: { first: string; second: string }) =>
+      pair.first === saved.activeTerminalId || pair.second === saved.activeTerminalId) ?? legacyPairs[0];
+    const stored = saved.terminalSplit ?? (legacy && {
+      direction: legacy.direction, secondIds: [legacy.second], selected: [legacy.first, legacy.second],
+    });
+    let terminalSplit: TerminalSplit | undefined;
+    if ((stored?.direction === 'side-by-side' || stored?.direction === 'stacked') && Array.isArray(stored.secondIds)) {
+      const secondIds = [...new Set<string>(stored.secondIds.filter((id: string) => terminalIds.has(id)))];
+      if (secondIds.length > 0 && secondIds.length < terminalIds.size) {
+        terminalSplit = { direction: stored.direction, secondIds,
+          selected: [stored.selected?.[0] ?? '', stored.selected?.[1] ?? ''] };
+      }
+    }
+    return { tabs, activeId: saved.activeId, activeFileId: saved.activeFileId, activeTerminalId: saved.activeTerminalId, terminalSplit };
   } catch {
     return undefined;
   }
@@ -271,6 +298,8 @@ export default function RemoteWorkspace({
   const [activeId, setActiveId] = useState('');
   const [activeFileId, setActiveFileId] = useState('');
   const [activeTerminalId, setActiveTerminalId] = useState('');
+  const [terminalSplit, setTerminalSplit] = useState<TerminalSplit>();
+  const [maximizedPane, setMaximizedPane] = useState<TerminalPane>();
   const openingFiles = useRef(new Set<string>());
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
@@ -326,6 +355,7 @@ export default function RemoteWorkspace({
           setActiveId(saved?.activeId ?? '');
           setActiveFileId(saved?.activeFileId ?? '');
           setActiveTerminalId(saved?.activeTerminalId ?? '');
+          setTerminalSplit(saved?.terminalSplit);
           hasOpened.current = true;
         }
         setInfo(wi);
@@ -419,8 +449,19 @@ export default function RemoteWorkspace({
 
   const selectTab = useCallback((tab: Tab) => {
     setActiveId(tab.id);
-    if (tab.kind === 'file') setActiveFileId(tab.id);
-    else setActiveTerminalId(tab.id);
+    if (tab.kind === 'file') {
+      setActiveFileId(tab.id);
+      setMaximizedPane(undefined);
+    } else {
+      setActiveTerminalId(tab.id);
+      setTerminalSplit((current) => {
+        if (!current) return current;
+        const pane = current.secondIds.includes(tab.id) ? 1 : 0;
+        const selected: TerminalSplit['selected'] = [...current.selected];
+        selected[pane] = tab.id;
+        return { ...current, selected };
+      });
+    }
   }, []);
 
   const openFile = useCallback(
@@ -527,26 +568,37 @@ export default function RemoteWorkspace({
     await saveFile(tab, undefined, tab.remoteChange);
   };
 
-  const closeTab = (id: string) => {
-    setTerminalCommand((current) => current?.id === id ? undefined : current);
-    setTerminalStatuses((current) => {
-      if (!(id in current)) return current;
-      const next = { ...current };
-      delete next[id];
-      return next;
-    });
-    setTabs((cur) => cur.filter((tab) => tab.id !== id));
-    if (id === activeFileId) setActiveFileId('');
-    if (id === activeTerminalId) setActiveTerminalId('');
-    if (id === active?.id) {
-      const fallback = active.kind === 'file' ? activeTerminal : activeFile;
-      const remaining = tabs.filter((tab) => tab.id !== id);
-      const next = split
-        ? selectedTabOfKind(remaining, active.kind, '') ?? fallback
-        : remaining[remaining.length - 1];
-      setActiveId(next?.id ?? '');
+  const closeTabs = (ids: string[]) => {
+    const closing = new Set(ids);
+    const remaining = tabs.filter(({ id }) => !closing.has(id));
+    const samePane = terminalSplit ? terminalPanes[focusedPane].filter(({ id }) => !closing.has(id)) : undefined;
+    const otherPane = focusedPane === 0 ? 1 : 0;
+    const nextTerminal = samePane?.at(-1) ?? selectedTabOfKind(remaining, 'terminal',
+      (terminalSplit ? paneSelections[otherPane] : activeTerminal?.id) ?? '');
+    if (terminalSplit) {
+      const secondIds = terminalSplit.secondIds.filter((id) => !closing.has(id));
+      if (!secondIds.length || !remaining.some((tab) => tab.kind === 'terminal' && !secondIds.includes(tab.id))) {
+        setTerminalSplit(undefined);
+        setMaximizedPane(undefined);
+      } else {
+        setTerminalSplit({ ...terminalSplit, secondIds });
+      }
+    }
+    setTerminalCommand((current) => current && closing.has(current.id) ? undefined : current);
+    setTerminalStatuses((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !closing.has(id))));
+    setTerminalRestarts((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !closing.has(id))));
+    setTabs((current) => current.filter(({ id }) => !closing.has(id)));
+    if (closing.has(activeFileId)) setActiveFileId('');
+    if (activeTerminal && closing.has(activeTerminal.id)) setActiveTerminalId(nextTerminal?.id ?? '');
+    if (active && closing.has(active.id)) {
+      const next = active.kind === 'terminal' ? nextTerminal ?? activeFile
+        : split ? selectedTabOfKind(remaining, 'file', '') ?? nextTerminal : remaining.at(-1);
+      if (next) selectTab(next);
+      else setActiveId('');
     }
   };
+
+  const closeTab = (id: string) => closeTabs([id]);
 
   const updateFileContent = (id: string, content: string) => {
     setTabs((current) => current.map((tab) => {
@@ -556,15 +608,34 @@ export default function RemoteWorkspace({
     }));
   };
 
-  const addTerminal = () => {
+  const addTerminal = (activate = true, pane = focusedPane) => {
     const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setTabs((cur) => [
       ...cur,
       { kind: 'terminal', id, number: cur.reduce((max, tab) => tab.kind === 'terminal' ? Math.max(max, tab.number) : max, 0) + 1 },
     ]);
-    setActiveId(id);
-    setActiveTerminalId(id);
+    if (activate) {
+      setActiveId(id);
+      setActiveTerminalId(id);
+      setTerminalSplit((current) => {
+        if (!current) return current;
+        const selected: TerminalSplit['selected'] = [...current.selected];
+        selected[pane] = id;
+        return { ...current, selected, secondIds: pane === 1 ? [...current.secondIds, id] : current.secondIds };
+      });
+    }
     return id;
+  };
+
+  const splitTerminal = (id: string, direction: TerminalSplitDirection) => {
+    if (!connected || !tabs.some((tab) => tab.kind === 'terminal' && tab.id === id)) return;
+    setMaximizedPane(undefined);
+    if (terminalSplit) {
+      setTerminalSplit({ ...terminalSplit, direction });
+      return;
+    }
+    const second = addTerminal(false);
+    setTerminalSplit({ direction, secondIds: [second], selected: [id, second] });
   };
 
   const openTerminalDirectory = (directory: string, create: boolean) => {
@@ -605,12 +676,23 @@ export default function RemoteWorkspace({
     : selectedTabOfKind(tabs, 'file', activeFileId);
   const activeTerminal = active?.kind === 'terminal' ? active
     : selectedTabOfKind(tabs, 'terminal', activeTerminalId);
+  const terminalTabs = tabs.filter((tab) => tab.kind === 'terminal');
+  const terminalPanes = terminalSplit ? [
+    terminalTabs.filter(({ id }) => !terminalSplit.secondIds.includes(id)),
+    terminalTabs.filter(({ id }) => terminalSplit.secondIds.includes(id)),
+  ] : [terminalTabs, []];
+  const focusedPane: TerminalPane = activeTerminal && terminalSplit?.secondIds.includes(activeTerminal.id) ? 1 : 0;
+  const paneSelections = terminalPanes.map((items, pane) => selectedTabOfKind(items, 'terminal',
+    pane === focusedPane ? activeTerminal?.id ?? '' : terminalSplit?.selected[pane] ?? '')?.id);
+  const visibleTerminalId = split || active?.kind === 'terminal' ? activeTerminal?.id : undefined;
+  const terminalMaximized = Boolean(visibleTerminalId && terminalSplit && maximizedPane === focusedPane);
   const tabsKey = info && workspaceTabsKey(server.id, info);
   const tabsSnapshot = JSON.stringify({
     tabs: tabs.map((tab): SavedTab => tab.kind === 'terminal' ? tab : { kind: tab.kind, id: tab.id, path: tab.path, name: tab.name }),
     activeId: active?.id ?? '',
     activeFileId: activeFile?.id ?? '',
     activeTerminalId: activeTerminal?.id ?? '',
+    terminalSplit,
   });
   useEffect(() => {
     if (!tabsKey || !workspaceActive) return;
@@ -620,7 +702,7 @@ export default function RemoteWorkspace({
       // 存储不可用时，工作台仍可正常使用。
     }
   }, [tabsKey, tabsSnapshot, workspaceActive]);
-  const fileVisible = activeFile != null && (split || active?.kind === 'file');
+  const fileVisible = !terminalMaximized && activeFile != null && (split || active?.kind === 'file');
   const watchedFileId = workspaceActive && fileVisible && activeFile?.kind === 'file' && !activeFile.imageSrc
     ? activeFile.id : undefined;
   useEffect(() => {
@@ -651,7 +733,6 @@ export default function RemoteWorkspace({
       }
     });
   }, [connectedWorkspaceId, checkFile]);
-  const visibleTerminalId = split || active?.kind === 'terminal' ? activeTerminal?.id : undefined;
   const commandTargetReady = !!activeTerminal && terminalStatuses[activeTerminal.id]?.status === 'ready';
   const canSendCommand = connected && commandTargetReady && !terminalCommand;
   const sendCommand = (command: string) => {
@@ -756,6 +837,7 @@ export default function RemoteWorkspace({
   }
 
   const terminalTabsBelow = bodyLayout === 'stacked';
+  const fileTabs = tabs.filter(({ kind }) => kind === 'file');
   const terminalConnection = activeTerminal && terminalStatuses[activeTerminal.id];
   const terminalStopped = terminalConnection?.status === 'closed' || terminalConnection?.status === 'error';
   const reconnect = () => {
@@ -768,7 +850,7 @@ export default function RemoteWorkspace({
       setTerminalRestarts((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }));
     }
   };
-  const renderTabs = (items: Tab[], showAddTerminal: boolean, label = t("工作台标签")) => (
+  const renderTabs = (items: Tab[], showAddTerminal: boolean, label = t("工作台标签"), pane?: TerminalPane) => (
     <div className="ws-tabs" role="group" aria-label={label}>
       {items.map((t) => {
         const connection = terminalStatuses[t.id];
@@ -777,7 +859,7 @@ export default function RemoteWorkspace({
         return (
           <div
             key={t.id}
-            className={`ws-tab ${t.id === visibleTerminalId || (fileVisible && t.id === activeFile?.id) ? 'active' : ''}`}
+            className={`ws-tab ${t.id === (pane === undefined ? visibleTerminalId : paneSelections[pane]) || (fileVisible && t.id === activeFile?.id) ? 'active' : ''}`}
             onClick={() => selectTab(t)}
           >
             <span className="ws-tab-title">
@@ -811,7 +893,7 @@ export default function RemoteWorkspace({
         );
       })}
       {showAddTerminal && (
-        <button type="button" className="ws-tab-add" onClick={() => addTerminal()} title={t("新建终端标签")}>
+        <button type="button" className="ws-tab-add" onClick={() => addTerminal(true, pane)} title={t("新建终端标签")}>
           ＋
         </button>
       )}
@@ -831,9 +913,13 @@ export default function RemoteWorkspace({
       >
         <div className="workspace-side-head">
           <span className="workspace-alias">{info.alias}</span>
-          <span className="workspace-sub">
-            {info.user}@{info.host}:{info.port} · {info.authMethod}{t("登录")}
-          </span>
+          <div className="workspace-sub">
+            <CopyButton text={info.host} hint={t("复制 IP")} iconOnly />
+            <span className="workspace-host" title={info.host}>{info.host}</span>
+            <span className="workspace-auth" title={t(info.authMethod + "登录")}>
+              {t(info.authMethod + "登录")}
+            </span>
+          </div>
         </div>
         {connected && <FileTree
           key={info.workspaceId}
@@ -903,8 +989,10 @@ export default function RemoteWorkspace({
           >
             <span aria-hidden="true" />
           </button>
-          {terminalTabsBelow
-            ? renderTabs(tabs.filter((tab) => tab.kind === 'file'), false, t("文件标签"))
+          {terminalSplit && !visibleTerminalId && activeTerminal
+            ? renderTabs([...fileTabs, activeTerminal], false)
+            : terminalTabsBelow || terminalSplit
+            ? renderTabs(fileTabs, false, t("文件标签"))
             : renderTabs(tabs, true)}
           <div className="ws-command-tools">
             <button type="button" className="btn btn-ghost btn-sm" disabled={!connected} onClick={() => setCodexInstallOpen(true)}>{t("安装 Codex")}</button>
@@ -960,6 +1048,8 @@ export default function RemoteWorkspace({
                       aria-label={t("登录密码")} placeholder={t("登录密码")} autoComplete="off"
                       value={password} onChange={(event) => setPassword(event.target.value)} />}
                     <button type="submit" className="btn btn-ghost btn-sm">{connected ? t("重开终端") : t("重新连接")}</button>
+                    {connected && <button type="button" className="btn btn-ghost btn-sm"
+                      onClick={connectWithPassword}>{t("重新连接 SSH")}</button>}
                   </>
                 )}
               </form>
@@ -1059,37 +1149,71 @@ export default function RemoteWorkspace({
             />
           )}
           <div className="ws-terminal-pane" hidden={!visibleTerminalId}>
-            {terminalTabsBelow && (
+            {terminalTabsBelow && !terminalSplit && (
               <div className="ws-toolbar">
-                {renderTabs(tabs.filter((tab) => tab.kind === 'terminal'), true, t("终端标签"))}
+                {renderTabs(terminalTabs, true, t("终端标签"))}
               </div>
             )}
-            {tabs.map((tab) => tab.kind === 'terminal' && (
-              <div key={tab.id} className="ws-terminal-slot" hidden={tab.id !== visibleTerminalId}>
-                <Suspense fallback={<Loading />}>
-                  <TerminalPanel
-                    key={`${info.workspaceId}:${terminalRestarts[tab.id] ?? 0}`}
-                    theme={theme}
-                    workspaceId={info.workspaceId}
-                    commandLibrary={commandLibrary}
-                    injection={terminalCommand?.id === tab.id ? terminalCommand : undefined}
-                    onInjected={(injection, failure) => {
-                      setTerminalCommand((current) => current === injection ? undefined : current);
-                      if (failure) {
-                        onNotify('error', failure);
-                      } else if (injection.kind === 'directory') {
-                        onCommandLibraryChange((current) => recordCommand(current, injection.text.slice(1)));
-                      } else if (commandRunsOnSend(injection.text)) {
-                        onCommandLibraryChange((current) => recordCommand(current, injection.text));
-                      }
-                    }}
-                    onCommandSubmitted={(command) => onCommandLibraryChange((current) => recordCommand(current, command))}
-                    tabId={tab.id}
-                    onStatusChange={reportTerminalStatus}
-                  />
-                </Suspense>
-              </div>
-            ))}
+            <div className={`ws-terminal-sessions ${terminalMaximized ? '' : terminalSplit?.direction ?? ''}`}>
+              {terminalTabs.map((tab) => {
+                const pane: TerminalPane = terminalSplit?.secondIds.includes(tab.id) ? 1 : 0;
+                const visible = terminalSplit && !terminalMaximized ? paneSelections[pane] === tab.id : tab.id === visibleTerminalId;
+                return (
+                  <div key={tab.id} className="ws-terminal-slot" data-second={pane === 1 || undefined} hidden={!visible}
+                    onFocusCapture={(event) => {
+                      if (tab.id !== visibleTerminalId && !event.target.closest('.ws-toolbar')) selectTab(tab);
+                    }}>
+                    {terminalSplit && visible && (
+                      <div className="ws-toolbar">
+                        {renderTabs(terminalPanes[pane], true, t("终端标签"), pane)}
+                        <div className="ws-terminal-pane-controls">
+                          <button type="button" aria-pressed={terminalMaximized}
+                            aria-label={t(terminalMaximized ? "恢复终端分屏" : "最大化终端")}
+                            title={t(terminalMaximized ? "恢复终端分屏" : "最大化终端")}
+                            onClick={() => {
+                              selectTab(tab);
+                              setMaximizedPane(terminalMaximized ? undefined : pane);
+                            }}>
+                            <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4">
+                              <path d={terminalMaximized ? 'M2 5h3V2m9 3h-3V2m3 9h-3v3m-9-3h3v3' : 'M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4'} />
+                            </svg>
+                          </button>
+                          <button type="button" aria-label={t("关闭终端分屏")}
+                            title={t("关闭终端分屏")} onClick={() => closeTabs(terminalPanes[pane].map(({ id }) => id))}>
+                            <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4">
+                              <path d="m4 4 8 8m0-8-8 8" />
+                            </svg>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <Suspense fallback={<Loading />}>
+                      <TerminalPanel
+                        key={`${info.workspaceId}:${terminalRestarts[tab.id] ?? 0}`}
+                        theme={theme}
+                        workspaceId={info.workspaceId}
+                        commandLibrary={commandLibrary}
+                        injection={terminalCommand?.id === tab.id ? terminalCommand : undefined}
+                        onInjected={(injection, failure) => {
+                          setTerminalCommand((current) => current === injection ? undefined : current);
+                          if (failure) {
+                            onNotify('error', failure);
+                          } else if (injection.kind === 'directory') {
+                            onCommandLibraryChange((current) => recordCommand(current, injection.text.slice(1)));
+                          } else if (commandRunsOnSend(injection.text)) {
+                            onCommandLibraryChange((current) => recordCommand(current, injection.text));
+                          }
+                        }}
+                        onCommandSubmitted={(command) => onCommandLibraryChange((current) => recordCommand(current, command))}
+                        tabId={tab.id}
+                        onStatusChange={reportTerminalStatus}
+                        onSplit={connected ? (direction) => splitTerminal(tab.id, direction) : undefined}
+                      />
+                    </Suspense>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {!fileVisible && !visibleTerminalId && (

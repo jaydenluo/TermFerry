@@ -1,22 +1,22 @@
 // 终端 WebSocket 桥接验证（原始 RFC6455 帧实现，避开 undici 的兼容问题）
 //
-// 用法: node scripts/ws-terminal-test.mjs <addr> <termId>
+// 用法: node scripts/ws-terminal-test.mjs <wsURL> <termId>
 import http from 'http';
 import crypto from 'crypto';
 
-const [addr, termId] = process.argv.slice(2);
-if (!addr || !termId) {
-  console.error('用法: node scripts/ws-terminal-test.mjs <addr> <termId>');
+const [wsURL, termId] = process.argv.slice(2);
+if (!wsURL || !termId) {
+  console.error('用法: node scripts/ws-terminal-test.mjs <wsURL> <termId>');
   process.exit(1);
 }
 
-const port = Number(addr.split(':')[1]);
+const endpoint = new URL(wsURL);
 const key = crypto.randomBytes(16).toString('base64');
 
 const req = http.request({
-  hostname: '127.0.0.1',
-  port,
-  path: `/terminal/${termId}`,
+  hostname: endpoint.hostname,
+  port: endpoint.port,
+  path: `${endpoint.pathname}/terminal/${termId}`,
   headers: {
     Connection: 'Upgrade',
     Upgrade: 'websocket',

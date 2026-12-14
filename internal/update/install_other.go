@@ -9,6 +9,6 @@ import (
 
 func AssetSuffix() string { return "" }
 
-func installPackage(context.Context, string, func() error) error {
+func (*Prepared) stage(context.Context, string) error {
 	return errors.New("automatic updates are unavailable on this platform")
 }

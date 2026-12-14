@@ -245,7 +245,7 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
                     onClick={() => void runItem(item)}
                   >
                     {icon && <span className="ctx-item-icon" aria-hidden="true">{icon}</span>}
-                    {label}
+                    <span className="ctx-item-label">{label}</span>
                     {shortcut && <kbd aria-hidden="true">{shortcutLabel(shortcut)}</kbd>}
                   </button>
                 );

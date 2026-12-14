@@ -27,15 +27,16 @@ import (
 
 // Service 是应用服务总管。
 type Service struct {
-	fileSync  fileSyncState
-	db        *store.DB
-	keys      *store.KeyRepo
-	servers   *store.ServerRepo
-	bindings  *store.BindingRepo
-	auditRepo *store.AuditRepo
-	logs      *store.LogRepo
-	settings  *store.SettingRepo
-	userMu    sync.Mutex
+	fileSync    fileSyncState
+	db          *store.DB
+	keys        *store.KeyRepo
+	servers     *store.ServerRepo
+	bindings    *store.BindingRepo
+	auditRepo   *store.AuditRepo
+	logs        *store.LogRepo
+	settings    *store.SettingRepo
+	userMu      sync.Mutex
+	hostTrustMu sync.Mutex
 
 	keygen  *keygen.Manager
 	vault   vault.Vault
@@ -65,8 +66,6 @@ type Service struct {
 	workspaces map[string]*workspace
 	// terminalIndex 终端 ID → 所属工作台
 	terminalIndex map[string]*workspace
-	// terminalCounter 终端自增编号
-	terminalCounter int64
 
 	// logListeners 日志订阅者（前端通过 Wails 事件订阅）
 	logMu       sync.RWMutex

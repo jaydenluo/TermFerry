@@ -2,10 +2,12 @@ package terminal
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"fmt"
 	"net"
 	"net/http"
-	"strings"
+	"strconv"
 	"sync"
 	"time"
 
@@ -39,6 +41,7 @@ type Server struct {
 	listener net.Listener
 	server   *http.Server
 	addr     string
+	token    string
 	upgrader websocket.Upgrader
 }
 
@@ -60,17 +63,35 @@ func (s *Session) Close() {
 }
 
 // New 创建终端 WebSocket 服务。
-func New(provider StreamProvider) *Server {
+func New(provider StreamProvider, assetPort string) *Server {
 	return &Server{
 		provider: provider,
 		sessions: map[string]*Session{},
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
-			// 本地应用自用：允许任意来源的本地连接
-			CheckOrigin: func(r *http.Request) bool { return true },
+			CheckOrigin: func(r *http.Request) bool {
+				return allowedOrigin(r.Header.Get("Origin"), assetPort)
+			},
 		},
 	}
+}
+
+func allowedOrigin(origin, assetPort string) bool {
+	switch origin {
+	case "", "null", "wails://wails", "http://wails.localhost",
+		"http://localhost:34115", "http://127.0.0.1:34115",
+		"http://localhost:5173", "http://127.0.0.1:5173":
+		// Native clients and WebKit opaque origins still require the bridge token.
+		return true
+	}
+	port, err := strconv.ParseUint(assetPort, 10, 16)
+	if err != nil || port == 0 {
+		return false
+	}
+	// Wails appends the asset server port to its WebView origin in development builds.
+	host := net.JoinHostPort("wails.localhost", strconv.FormatUint(port, 10))
+	return origin == "wails://"+host || origin == "http://"+host
 }
 
 // Start 在本地随机端口启动服务，返回实际监听的地址。
@@ -80,7 +101,8 @@ func (s *Server) Start() (string, error) {
 		return "", fmt.Errorf("启动终端通道失败: %w", err)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/terminal/", s.handleTerminal)
+	s.token = rand.Text()
+	mux.HandleFunc("GET /{token}/terminal/{id}", s.handleTerminal)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	})
@@ -103,7 +125,7 @@ func (s *Server) WSURL() string {
 	if s.addr == "" {
 		return ""
 	}
-	return "ws://" + s.addr
+	return "ws://" + s.addr + "/" + s.token
 }
 
 // Stop 关闭服务与所有会话。
@@ -126,13 +148,13 @@ func (s *Server) Stop() {
 	}
 }
 
-// handleTerminal 处理 /terminal/{id} 的 WebSocket 升级。
+// handleTerminal upgrades requests for /{token}/terminal/{id}.
 func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/terminal/")
-	if id == "" {
-		http.Error(w, "缺少终端 ID", http.StatusBadRequest)
+	if subtle.ConstantTimeCompare([]byte(r.PathValue("token")), []byte(s.token)) != 1 || !s.upgrader.CheckOrigin(r) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
+	id := r.PathValue("id")
 
 	stream, ok := s.provider(id)
 	if !ok {
@@ -144,6 +166,7 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	conn.SetReadLimit(1 << 20)
 
 	session := &Session{ID: id, Stream: stream, done: make(chan struct{})}
 	s.mu.Lock()

@@ -23,6 +23,7 @@ type SponsorPage = 'workspace' | 'servers' | 'sync';
 
 export default function SponsorCard({ page }: { page?: SponsorPage }) {
   const [shownOn, setShownOn] = useState<SponsorPage>();
+  const [secondsLeft, setSecondsLeft] = useState(displayTime / 1000);
 
   useEffect(() => {
     setShownOn(undefined);
@@ -45,6 +46,7 @@ export default function SponsorCard({ page }: { page?: SponsorPage }) {
         } catch {
           // Keep the cooldown in memory if storage is unavailable.
         }
+        setSecondsLeft(displayTime / 1000);
         setShownOn(page);
         hideTimer = window.setTimeout(() => setShownOn(undefined), displayTime);
       }, showDelay);
@@ -63,6 +65,15 @@ export default function SponsorCard({ page }: { page?: SponsorPage }) {
     };
   }, [page]);
 
+  useEffect(() => {
+    if (!shownOn || shownOn !== page) return;
+    const expiresAt = lastShown + displayTime;
+    const timer = window.setInterval(() => {
+      setSecondsLeft(Math.max(1, Math.ceil((expiresAt - Date.now()) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [page, shownOn]);
+
   if (!page || shownOn !== page) return null;
 
   const close = () => setShownOn(undefined);
@@ -75,8 +86,9 @@ export default function SponsorCard({ page }: { page?: SponsorPage }) {
       </button>
       <div className="sponsor-card-controls">
         <span className="sponsor-card-label">{t("广告")}</span>
+        <span className="sponsor-card-countdown">{secondsLeft}s</span>
         <button type="button" className="sponsor-card-close"
-          aria-label={t("关闭广告")} title={t("关闭广告")} onClick={close}>×</button>
+          aria-label={t("关闭广告")} onClick={close}>{t("关闭")}</button>
       </div>
     </aside>
   );

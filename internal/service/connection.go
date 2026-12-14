@@ -19,6 +19,27 @@ import (
 // AuthPrompt 展示指定主机发来的认证提示。
 type AuthPrompt func(host, instruction string, questions []string, echo []bool) ([]string, error)
 
+// VerifyHostKey accepts a previously approved fingerprint or records explicit approval.
+func (s *Service) VerifyHostKey(address, fingerprint string, confirm func() (bool, error)) error {
+	s.hostTrustMu.Lock()
+	defer s.hostTrustMu.Unlock()
+	key := "ssh-host-key:" + address
+	if saved := s.settings.Get(key, ""); saved != "" {
+		if saved != fingerprint {
+			return fmt.Errorf("%w: %s", sshx.ErrHostKeyMismatch, address)
+		}
+		return nil
+	}
+	accepted, err := confirm()
+	if err != nil {
+		return err
+	}
+	if !accepted {
+		return errors.New("SSH host key was not trusted")
+	}
+	return s.settings.Set(key, fingerprint)
+}
+
 func (s *Service) applyConnection(srv *model.Server, input *model.ConnectionSettings) error {
 	if input == nil {
 		return nil

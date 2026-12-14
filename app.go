@@ -17,6 +17,7 @@ import (
 	"termferry/internal/service"
 	"termferry/internal/sshx"
 	"termferry/internal/terminal"
+	"termferry/internal/update"
 	"termferry/internal/vault"
 )
 
@@ -28,8 +29,14 @@ type App struct {
 	connectionTests sync.Map
 	rsyncInstalls   sync.Map
 	dockerQueries   sync.Map
-	updateMu        sync.Mutex
 	transfers       workspaceTransferQueue
+
+	updateMu         sync.Mutex
+	updateCtx        context.Context
+	cancelUpdate     context.CancelFunc
+	checkedUpdate    update.Release
+	preparedUpdate   *update.Prepared
+	updateRestarting bool
 	// termServer 终端 WebSocket 服务，供前端 xterm.js 连接
 	termServer *terminal.Server
 }
@@ -46,13 +53,18 @@ func (a *App) SetWindowAppearance(theme string) {
 
 // StartTerminalServer 启动终端 WebSocket 服务（本地随机端口）。
 func (a *App) StartTerminalServer() error {
+	// Wails sets this only when the desktop WebView uses its development asset server.
+	var assetPort string
+	if a.ctx != nil {
+		assetPort, _ = a.ctx.Value("assetserverport").(string)
+	}
 	srv := terminal.New(func(id string) (terminal.Stream, bool) {
 		stream, ok := a.svc.GetTerminalStream(id)
 		if !ok {
 			return nil, false
 		}
 		return stream, true
-	})
+	}, assetPort)
 	addr, err := srv.Start()
 	if err != nil {
 		return err
@@ -73,6 +85,20 @@ func (a *App) StopTerminalServer() {
 // startup 应用启动时初始化。
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	a.updateCtx, a.cancelUpdate = context.WithCancel(ctx)
+	sshx.SetHostKeyVerifier(func(address, fingerprint string) error {
+		return a.svc.VerifyHostKey(address, fingerprint, func() (bool, error) {
+			answer, err := wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+				Type:          wailsruntime.QuestionDialog,
+				Title:         "SSH host key · SSH 主机密钥",
+				Message:       fmt.Sprintf("%s\n%s\n\n请通过可信渠道核对指纹，确认后继续连接。\nVerify the fingerprint through a trusted channel before connecting.", address, fingerprint),
+				Buttons:       []string{"No", "Yes"},
+				DefaultButton: "No",
+				CancelButton:  "No",
+			})
+			return answer == "Yes", err
+		})
+	})
 	// 订阅日志流：后端每产生一条日志就推给前端
 	a.svc.SetLogListener(func(entry model.LogEntry) {
 		if a.ctx != nil {
@@ -88,6 +114,7 @@ func (a *App) startup(ctx context.Context) {
 
 // shutdown 应用退出时清理。
 func (a *App) shutdown(ctx context.Context) {
+	a.closeUpdate()
 	a.StopTerminalServer()
 	_ = a.svc.Close()
 }

@@ -30,7 +30,7 @@ printf '\n@@network\n'
 cat /proc/net/dev
 printf '\n@@disk\n'
 if command -v timeout >/dev/null 2>&1; then
-  timeout -k 1s 3s df -P -k -l -x tmpfs -x devtmpfs -x squashfs -x ramfs 2>/dev/null || true
+  timeout -k 1s 3s df -P -T -k -l -x tmpfs -x devtmpfs -x squashfs -x ramfs -x efivarfs 2>/dev/null || true
 fi
 `
 
@@ -203,22 +203,28 @@ func parseMonitor(output string) *MonitorSample {
 				sample.Network = append(sample.Network, MonitorNetwork{Name: name, Received: number(values[0]), Sent: number(values[8])})
 			}
 		case "disk":
-			// -P 固定列数。保留挂载路径中的空格。
-			if len(fields) < 6 || !strings.HasSuffix(fields[4], "%") {
+			// -P 固定列数，-T 提供文件系统类型。
+			if len(fields) < 7 || !strings.HasSuffix(fields[5], "%") {
 				continue
 			}
-			percent, err := strconv.Atoi(strings.TrimSuffix(fields[4], "%"))
+			percent, err := strconv.Atoi(strings.TrimSuffix(fields[5], "%"))
 			if err != nil {
 				continue
 			}
-			// 百分比也可能出现在设备名中，按列定位真实挂载点。
-			rest := strings.TrimSpace(line)
-			for range 5 {
-				index := strings.IndexAny(rest, " \t")
-				rest = strings.TrimSpace(rest[index:])
+			// 按列取剩余内容，保留挂载路径中的空格。
+			mount := strings.TrimSpace(line)
+			for range 6 {
+				index := strings.IndexAny(mount, " \t")
+				mount = strings.TrimSpace(mount[index:])
 			}
-			mount := rest
-			sample.Disks = append(sample.Disks, MonitorDisk{Mount: mount, Total: number(fields[1]) * 1024, Available: number(fields[3]) * 1024, UsedPercent: percent})
+			switch fields[1] {
+			case "overlay", "overlayfs", "aufs":
+				// 容器内的根文件系统也可能是 overlay，仍需显示 / 的容量。
+				if mount != "/" {
+					continue
+				}
+			}
+			sample.Disks = append(sample.Disks, MonitorDisk{Mount: mount, Total: number(fields[2]) * 1024, Available: number(fields[4]) * 1024, UsedPercent: percent})
 		}
 	}
 	sample.MemoryTotal = memory["MemTotal"]

@@ -54,14 +54,14 @@ func TestTerminalBridgeHandshake(t *testing.T) {
 			return nil, false
 		}
 		return s, true
-	})
-	addr, err := hub.Start()
+	}, "")
+	_, err = hub.Start()
 	if err != nil {
 		t.Fatalf("启动 WebSocket 服务失败: %v", err)
 	}
 	defer hub.Stop()
 
-	fmt.Printf("WS_ADDR=%s\n", addr)
+	fmt.Printf("WS_URL=%s\n", hub.WSURL())
 	fmt.Printf("TERM_ID=%s\n", termID)
 	// 等待外部客户端（scripts/ws-terminal-test.mjs）完成桥接验证
 	time.Sleep(90 * time.Second)

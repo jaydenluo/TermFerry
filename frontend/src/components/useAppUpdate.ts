@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckForUpdate, InstallUpdate, OpenUpdateDownloads } from '../../wailsjs/go/main/App';
+import { CheckForUpdate, OpenUpdateDownloads, PrepareUpdate, RestartForUpdate } from '../../wailsjs/go/main/App';
+import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { diagnostic, t } from '../i18n';
 import { useConfirmation } from './ConfirmationDialog';
 
 const preferenceKey = 'termferry.auto-check-updates';
-const checkInterval = 12 * 60 * 60 * 1000;
+const lastCheckKey = 'termferry.last-update-check';
+const checkInterval = 24 * 60 * 60 * 1000;
+
+type InstallProgress = {
+  stage: 'downloading' | 'verifying' | 'staging';
+  bytes: number;
+  total: number;
+  source?: 'website' | 'github';
+};
 
 function readPreference() {
   try {
@@ -14,48 +23,113 @@ function readPreference() {
   }
 }
 
-export function useAppUpdate(platform: string | undefined, notify: (message: string) => void) {
+function readLastCheck() {
+  try {
+    const time = Number(localStorage.getItem(lastCheckKey));
+    return Number.isFinite(time) && time <= Date.now() ? time : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function useAppUpdate(platform: string | undefined, notifyError: (message: string) => void) {
   const requestConfirmation = useConfirmation();
   const supported = platform?.startsWith('darwin/') === true || platform === 'windows/amd64';
   const [automatic, setAutomatic] = useState(readPreference);
   const [version, setVersion] = useState('');
-  const [status, setStatus] = useState<'idle' | 'checking' | 'current' | 'installing'>('idle');
+  const [preparedVersion, setPreparedVersion] = useState('');
+  const [status, setStatus] = useState<'idle' | 'checking' | 'current' | 'preparing' | 'restarting'>('idle');
+  const [progress, setProgress] = useState<InstallProgress>();
   const [error, setError] = useState('');
   const busy = useRef(false);
-  const announced = useRef('');
+  const lastCheck = useRef(0);
+
+  const offerRestart = useCallback(async (nextVersion: string) => {
+    try {
+      const accepted = await requestConfirmation({
+        title: t('更新已就绪'),
+        message: t('TermFerry {0} 已准备好安装。重启会断开 SSH 会话，请先保存远程编辑内容。', nextVersion),
+        actionLabel: t('现在重启'),
+        cancelLabel: t('下次再更新'),
+        waitForTurn: true,
+      });
+      if (!accepted) return false;
+      setStatus('restarting');
+      await RestartForUpdate(nextVersion);
+      return true;
+    } catch (failure) {
+      const message = t('安装更新失败。{0}', diagnostic(failure));
+      setError(message);
+      notifyError(message);
+      setStatus('idle');
+      return false;
+    }
+  }, [notifyError, requestConfirmation]);
 
   const check = useCallback(async (manual: boolean) => {
     if (!supported || busy.current) return;
     busy.current = true;
+    lastCheck.current = Date.now();
+    try {
+      localStorage.setItem(lastCheckKey, String(lastCheck.current));
+    } catch {
+      // Keep the check interval in memory when preferences cannot be written.
+    }
     setStatus('checking');
     if (manual) setError('');
+    let preparing = false;
+    let restarting = false;
     try {
-      const release = await CheckForUpdate();
-      setVersion(release.version);
-      setStatus(manual && !release.version ? 'current' : 'idle');
+      const { version: nextVersion } = await CheckForUpdate();
+      setVersion(nextVersion);
       setError('');
-      if (release.version && announced.current !== release.version) {
-        announced.current = release.version;
-        if (!manual) notify(t('发现新版本 {0}，可在设置中安装。', release.version));
+      if (!nextVersion || nextVersion === preparedVersion) {
+        setStatus(manual && !nextVersion ? 'current' : 'idle');
+        return;
       }
+      preparing = true;
+      setProgress(undefined);
+      setStatus('preparing');
+      const stopProgress = EventsOn('update:progress', (next: InstallProgress) => setProgress(next));
+      try {
+        await PrepareUpdate(nextVersion);
+      } finally {
+        stopProgress();
+      }
+      setPreparedVersion(nextVersion);
+      setStatus('idle');
+      restarting = await offerRestart(nextVersion);
     } catch (failure) {
       setStatus('idle');
-      if (manual) {
+      if (preparing) {
+        const message = t('准备更新失败。{0}', diagnostic(failure));
+        setError(message);
+        notifyError(message);
+      } else if (manual) {
         setError(t('检查更新失败。{0}', diagnostic(failure)));
       }
     } finally {
-      busy.current = false;
+      if (!restarting) busy.current = false;
     }
-  }, [notify, supported]);
+  }, [notifyError, offerRestart, preparedVersion, supported]);
 
   useEffect(() => {
     if (!automatic || !supported) return;
-    const startup = window.setTimeout(() => void check(false), 2500);
-    const timer = window.setInterval(() => void check(false), checkInterval);
-    return () => {
-      window.clearTimeout(startup);
-      window.clearInterval(timer);
-    };
+    function checkWhenDue() {
+      const now = Date.now();
+      const previous = Math.max(lastCheck.current <= now ? lastCheck.current : 0, readLastCheck());
+      const remaining = previous + checkInterval - now;
+      if (remaining > 0) {
+        timer = window.setTimeout(checkWhenDue, remaining);
+      } else if (busy.current) {
+        timer = window.setTimeout(checkWhenDue, 60_000);
+      } else {
+        void check(false);
+        timer = window.setTimeout(checkWhenDue, checkInterval);
+      }
+    }
+    let timer = window.setTimeout(checkWhenDue, 2500);
+    return () => window.clearTimeout(timer);
   }, [automatic, check, supported]);
 
   function changeAutomatic(enabled: boolean) {
@@ -68,28 +142,14 @@ export function useAppUpdate(platform: string | undefined, notify: (message: str
     }
   }
 
-  async function install() {
-    if (!version || busy.current) return;
+  const ready = !!version && version === preparedVersion;
+
+  async function restart() {
+    if (!ready || busy.current) return;
     busy.current = true;
-    const accepted = await requestConfirmation({
-      title: t('软件更新'),
-      message: t('安装 TermFerry {0} 并重启？SSH 会话将断开，请先保存远程编辑内容。', version),
-      actionLabel: t('安装 {0} 并重启', version),
-    });
-    if (!accepted) {
-      busy.current = false;
-      return;
-    }
     setError('');
-    setStatus('installing');
-    try {
-      await InstallUpdate(version);
-    } catch (failure) {
-      setError(t('安装更新失败。{0}', diagnostic(failure)));
-      setStatus('idle');
-      busy.current = false;
-    }
+    if (!await offerRestart(version)) busy.current = false;
   }
 
-  return { supported, automatic, changeAutomatic, version, status, error, check, install, openDownloads: OpenUpdateDownloads };
+  return { supported, automatic, changeAutomatic, version, ready, status, progress, error, check, restart, openDownloads: OpenUpdateDownloads };
 }

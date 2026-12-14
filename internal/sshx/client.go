@@ -24,7 +24,8 @@ var (
 	// ErrKeyOnlyAuthRequired 需要纯密钥认证但未提供可用密钥
 	ErrKeyOnlyAuthRequired = errors.New("需要纯密钥认证")
 	// ErrHostKeyMismatch 主机密钥与记录不符
-	ErrHostKeyMismatch = errors.New("主机密钥不匹配")
+	ErrHostKeyMismatch  = errors.New("主机密钥不匹配")
+	ErrHostKeyUntrusted = errors.New("未信任 SSH 主机密钥")
 )
 
 // AuthMethod 认证方式。
@@ -64,7 +65,7 @@ type Options struct {
 	// KeyOnly 纯密钥校验：即使认证失败也绝不回落到密码认证
 	// 这一点至关重要 —— 否则"关闭密码登录"的验证会给出假阳性结果。
 	KeyOnly bool
-	// ExpectedHostKey 已知主机密钥指纹；为空则执行 TOFU（首次信任并记录）
+	// ExpectedHostKey 是已知指纹。桌面应用通过主机密钥确认回调处理未知指纹。
 	ExpectedHostKey string
 	// RecordHostKey 回调：首次遇到未知主机密钥时返回指纹，供上层持久化
 	RecordHostKey func(fingerprint string) error
@@ -182,6 +183,7 @@ func Dial(t Target, opts Options) (*ssh.Client, string, error) {
 // CanFallbackToPassword excludes server identity and interrupted connection errors.
 func CanFallbackToPassword(err error) bool {
 	return !errors.Is(err, errEarlyHandshakeClosed) && !errors.Is(err, ErrHostKeyMismatch) &&
+		!errors.Is(err, ErrHostKeyUntrusted) &&
 		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
@@ -387,9 +389,17 @@ func agentSigners() ([]ssh.Signer, error) {
 
 // hostKeyFingerprints 记录每个地址对应的主机密钥指纹。
 var (
-	fingerprintMu sync.Mutex
-	fingerprints  = map[string]string{}
+	fingerprintMu     sync.Mutex
+	fingerprints      = map[string]string{}
+	verifyUnknownHost func(address, fingerprint string) error
 )
+
+// SetHostKeyVerifier installs the desktop application's user-confirmed trust store.
+func SetHostKeyVerifier(verify func(address, fingerprint string) error) {
+	fingerprintMu.Lock()
+	defer fingerprintMu.Unlock()
+	verifyUnknownHost = verify
+}
 
 // buildHostKeyCallback 构造主机密钥回调。
 func buildHostKeyCallback(t Target, opts Options) (ssh.HostKeyCallback, string, error) {
@@ -407,9 +417,20 @@ func buildHostKeyCallback(t Target, opts Options) (ssh.HostKeyCallback, string, 
 		return cb, opts.ExpectedHostKey, nil
 	}
 
-	// TOFU：首次连接记录指纹
+	fingerprintMu.Lock()
+	verify := verifyUnknownHost
+	fingerprintMu.Unlock()
 	cb := func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		fp := Fingerprint(key)
+		if verify != nil {
+			if err := verify(addr, fp); err != nil {
+				return errors.Join(ErrHostKeyUntrusted, err)
+			}
+			if opts.RecordHostKey != nil {
+				return opts.RecordHostKey(fp)
+			}
+			return nil
+		}
 		fingerprintMu.Lock()
 		known, ok := fingerprints[addr]
 		if !ok {
