@@ -6,11 +6,12 @@ type Option = { value: string; label: React.ReactNode; disabled?: boolean };
 type Props = Pick<React.InputHTMLAttributes<HTMLInputElement>,
   'id' | 'className' | 'disabled' | 'required' | 'placeholder' | 'inputMode' | 'aria-label' | 'aria-labelledby' | 'aria-describedby'> & {
   value: string;
+  inline?: boolean;
   onValueChange(value: string): void;
 } & ({ children: React.ReactNode; suggestions?: never } | { suggestions: string[]; children?: never });
 
 export default function Dropdown({ children, suggestions, value, onValueChange, className = 'input',
-  required, placeholder, ...attributes }: Props) {
+  required, placeholder, inline = false, ...attributes }: Props) {
   const editable = suggestions !== undefined;
   const [filterSuggestions, setFilterSuggestions] = useState(false);
   const options: Option[] = editable
@@ -24,7 +25,7 @@ export default function Dropdown({ children, suggestions, value, onValueChange, 
   const [active, setActive] = useState(-1);
   const anchor = useRef<HTMLSpanElement>(null);
   const control = useRef<HTMLInputElement | HTMLButtonElement | null>(null);
-  const popup = useRef<HTMLDivElement>(null);
+  const popup = useRef<HTMLSpanElement>(null);
   const listId = useId();
   const host = open && anchor.current?.closest('.expiry-calendar, dialog[open]') || document.body;
   const expanded = open && options.length > 0 && !attributes.disabled;
@@ -49,19 +50,23 @@ export default function Dropdown({ children, suggestions, value, onValueChange, 
       if (!field.contains(target) && !list.contains(target)) setOpen(false);
     };
 
-    if (window.innerHeight - field.getBoundingClientRect().bottom < 80) {
-      field.scrollIntoView({ block: 'center', inline: 'nearest' });
-    }
-    place();
     document.addEventListener('pointerdown', dismissOutside);
-    window.addEventListener('scroll', place, true);
-    window.addEventListener('resize', place);
+    if (inline) {
+      list.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else {
+      if (window.innerHeight - field.getBoundingClientRect().bottom < 80) {
+        field.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }
+      place();
+      window.addEventListener('scroll', place, true);
+      window.addEventListener('resize', place);
+    }
     return () => {
       document.removeEventListener('pointerdown', dismissOutside);
       window.removeEventListener('scroll', place, true);
       window.removeEventListener('resize', place);
     };
-  }, [expanded, host]);
+  }, [expanded, host, inline]);
 
   useLayoutEffect(() => {
     if (expanded && active >= 0) {
@@ -135,54 +140,60 @@ export default function Dropdown({ children, suggestions, value, onValueChange, 
     onBlur: () => setOpen(false),
   };
 
+  const listbox = expanded && (
+    <span className={inline ? 'dropdown-options dropdown-options-inline' : 'dropdown-options'} ref={popup} id={listId} role="listbox"
+      aria-label={attributes['aria-label'] || t("可选项")} aria-labelledby={attributes['aria-labelledby']}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => { if (inline) event.preventDefault(); }}>
+      {options.map((option, index) => (
+        <span key={index} id={listId + '-' + index} role="option"
+          aria-selected={selected === index} aria-disabled={option.disabled || undefined}
+          data-active={active === index || undefined} onClick={() => choose(index)}>
+          <span>{option.label}</span>
+          {selected === index && <span aria-hidden="true">✓</span>}
+        </span>
+      ))}
+    </span>
+  );
+
   return (
     <span className="dropdown" ref={anchor}>
-      {editable ? (
-        <input {...combobox} className={className + ' dropdown-control'} value={value} placeholder={placeholder}
-          autoComplete="off" aria-autocomplete="list" ref={(node) => { control.current = node; }}
-          onChange={(event) => {
-            onValueChange(event.target.value);
-            setActive(-1);
-            setFilterSuggestions(true);
-            setOpen(true);
-          }} />
-      ) : (
-        <button {...combobox} className={className + ' dropdown-control'} type="button"
-          ref={(node) => { control.current = node; }} onClick={toggle}>
-          <span>{options[selected]?.label ?? options[0]?.label ?? placeholder}</span>
-        </button>
-      )}
-      {editable && options.length > 0 && (
-        <button className="dropdown-toggle" type="button" tabIndex={-1} disabled={attributes.disabled}
-          aria-label={t("显示选项")} aria-expanded={expanded}
-          onMouseDown={(event) => event.preventDefault()} onClick={toggle}>
-          <span className="dropdown-arrow" aria-hidden="true" />
-        </button>
-      )}
-      {!editable && <span className="dropdown-arrow dropdown-indicator" aria-hidden="true" />}
-      {!editable && required && (
-        <select className="dropdown-validation" value={value} required disabled={attributes.disabled}
-          tabIndex={-1} aria-hidden="true" onChange={() => {}}
-          onInvalid={(event) => {
-            event.preventDefault();
-            control.current?.focus();
-            setActive(selected);
-            setOpen(true);
-          }}>{children}</select>
-      )}
-      {expanded && createPortal(
-        <div className="dropdown-options" ref={popup} id={listId} role="listbox"
-          aria-label={attributes['aria-label'] || t("可选项")} aria-labelledby={attributes['aria-labelledby']}
-          onMouseDown={(event) => event.preventDefault()}>
-          {options.map((option, index) => (
-            <div key={index} id={listId + '-' + index} role="option"
-              aria-selected={selected === index} aria-disabled={option.disabled || undefined}
-              data-active={active === index || undefined} onClick={() => choose(index)}>
-              <span>{option.label}</span>
-              {selected === index && <span aria-hidden="true">✓</span>}
-            </div>
-          ))}
-        </div>, host)}
+      <span className="dropdown-field">
+        {editable ? (
+          <input {...combobox} className={className + ' dropdown-control'} value={value} placeholder={placeholder}
+            autoComplete="off" aria-autocomplete="list" ref={(node) => { control.current = node; }}
+            onChange={(event) => {
+              onValueChange(event.target.value);
+              setActive(-1);
+              setFilterSuggestions(true);
+              setOpen(true);
+            }} />
+        ) : (
+          <button {...combobox} className={className + ' dropdown-control'} type="button"
+            ref={(node) => { control.current = node; }} onClick={toggle}>
+            <span>{options[selected]?.label ?? options[0]?.label ?? placeholder}</span>
+          </button>
+        )}
+        {editable && options.length > 0 && (
+          <button className="dropdown-toggle" type="button" tabIndex={-1} disabled={attributes.disabled}
+            aria-label={t("显示选项")} aria-expanded={expanded}
+            onMouseDown={(event) => event.preventDefault()} onClick={toggle}>
+            <span className="dropdown-arrow" aria-hidden="true" />
+          </button>
+        )}
+        {!editable && <span className="dropdown-arrow dropdown-indicator" aria-hidden="true" />}
+        {!editable && required && (
+          <select className="dropdown-validation" value={value} required disabled={attributes.disabled}
+            tabIndex={-1} aria-hidden="true" onChange={() => {}}
+            onInvalid={(event) => {
+              event.preventDefault();
+              control.current?.focus();
+              setActive(selected);
+              setOpen(true);
+            }}>{children}</select>
+        )}
+      </span>
+      {inline ? listbox : listbox && createPortal(listbox, host)}
     </span>
   );
 }

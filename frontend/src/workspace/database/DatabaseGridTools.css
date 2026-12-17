@@ -1,0 +1,37 @@
+.db-explorer .db-grid-tool {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex: none;
+  min-width: 27px; height: 27px; padding: 0 6px; border: 0; border-radius: 4px;
+  background: transparent; color: var(--text-2); font: inherit; cursor: pointer;
+}
+.db-explorer .db-grid-tool:disabled { opacity: .45; cursor: default; }
+.db-explorer .db-grid-tool:hover:enabled, .db-explorer .db-grid-tool[aria-expanded=true],
+.db-catalog-views button[aria-pressed=true], .db-structure-tabs button[aria-pressed=true] {
+  color: var(--accent); background: var(--accent-soft);
+}
+.db-explorer .db-grid-tool[data-danger]:enabled { color: var(--danger); }
+.db-explorer .db-data-tools { gap: 3px; padding: 4px 7px; font-size: 12px; }
+.db-data-tools .db-grid-tool + .db-grid-tool[data-group-start] { margin-left: 8px; }
+.db-explorer .db-view-tabs { align-items: center; gap: 3px; }
+.db-grid-footer .db-page-info { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; font-variant-numeric: tabular-nums; }
+.db-page-info strong { color: var(--accent); }
+.db-grid-footer .db-row-limit { flex-shrink: 0; }
+.db-explorer .db-result-pane:not([hidden]) { overflow-y: auto; }
+.db-catalog-views, .db-structure-tabs { display: flex; gap: 2px; flex-wrap: wrap; align-items: center; }
+.db-catalog-views button, .db-structure-tabs button {
+  min-height: 25px; border: 0; padding: 0 7px; border-radius: 4px; background: transparent;
+  color: var(--text-2); font: inherit; cursor: pointer;
+}
+.db-catalog-views button:hover, .db-structure-tabs button:hover { background: var(--hover); }
+.db-structure-tabs { margin: 6px 0; }
+.db-catalog-views button { flex: 1; font-size: 12px; }
+.db-object-row:not(:hover,:focus-within) .db-favorite[aria-pressed=false] { opacity: 0; }
+.db-object-list mark { background: var(--accent-soft); color: var(--accent); font-weight: bold; }
+.db-grid td[data-match] { outline: 1px solid #eda921; outline-offset: -2px; }
+.db-grid td[data-match=active] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.db-record-controls[data-operation=update] { box-shadow: inset 3px 0 #eda921; }
+.db-record-controls[data-operation=delete] { box-shadow: inset 3px 0 var(--danger); }
+.db-grid-find { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 8px; font-size: 12px; }
+.db-grid-find .input { max-width: min(230px,100%); min-width: 0; height: 26px; }
+.db-grid-find output { color: var(--text-2); font: 11px var(--mono); }
+.db-result-selection:has(.db-grid-find) { display: flex; flex-direction: column; }
+.db-result-selection:has(.db-grid-find) .db-grid-wrap { min-height: 0; }

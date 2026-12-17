@@ -89,6 +89,33 @@ CREATE TABLE IF NOT EXISTS server_groups (
     name TEXT PRIMARY KEY NOT NULL CHECK (name <> '')
 );
 
+CREATE TABLE IF NOT EXISTS database_profiles (
+    id        TEXT PRIMARY KEY,
+    server_id TEXT REFERENCES servers(id) ON DELETE CASCADE,
+    profile   TEXT NOT NULL,
+    password  TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_database_profiles_server ON database_profiles(server_id);
+
+CREATE TABLE IF NOT EXISTS database_sql_library (
+    id TEXT PRIMARY KEY,
+    profile_id TEXT NOT NULL REFERENCES database_profiles(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('history', 'favorite')),
+    database_name TEXT NOT NULL,
+    schema_name TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    sql_text TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT '',
+    explain INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_database_sql_library_profile
+    ON database_sql_library(profile_id, kind, created_ms DESC);
+
+
 CREATE TABLE IF NOT EXISTS bindings (
     id           TEXT PRIMARY KEY,
     server_id    TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
@@ -197,7 +224,38 @@ func (d *DB) migrate() error {
 	if err := d.ensureColumn("servers", "connection", "TEXT NOT NULL DEFAULT '{}'"); err != nil {
 		return err
 	}
-	return d.ensureColumn("servers", "expiry_date", "TEXT NOT NULL DEFAULT ''")
+	if err := d.ensureColumn("servers", "expiry_date", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := d.ensureColumn("database_profiles", "password", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	var required int
+	if err := d.sql.QueryRow(`SELECT "notnull" FROM pragma_table_info('database_profiles') WHERE name='server_id'`).Scan(&required); err != nil || required == 0 {
+		return err
+	}
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, statement := range []string{
+		`CREATE TABLE database_profiles_v2 (
+			id TEXT PRIMARY KEY,
+			server_id TEXT REFERENCES servers(id) ON DELETE CASCADE,
+			profile TEXT NOT NULL,
+			password TEXT NOT NULL DEFAULT ''
+		)`,
+		`INSERT INTO database_profiles_v2 SELECT id, server_id, profile, password FROM database_profiles`,
+		`DROP TABLE database_profiles`,
+		`ALTER TABLE database_profiles_v2 RENAME TO database_profiles`,
+		`CREATE INDEX idx_database_profiles_server ON database_profiles(server_id)`,
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ensureColumn 检查列是否存在，不存在则补上（SQLite 不支持 IF NOT EXISTS 加列）。

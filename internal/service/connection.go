@@ -281,6 +281,10 @@ func (s *Service) dialWorkspaceContext(ctx context.Context, srv *model.Server, p
 	if err != nil {
 		return nil, "", "", err
 	}
+	return s.dialWorkspaceTarget(ctx, srv, target, password, prompt, opts)
+}
+
+func (s *Service) dialWorkspaceTarget(ctx context.Context, srv *model.Server, target sshx.Target, password string, prompt AuthPrompt, opts sshx.Options) (*ssh.Client, string, string, error) {
 	method, err := s.configureAuth(srv, &target, password, prompt)
 	if err != nil {
 		return nil, "", "", err

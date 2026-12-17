@@ -1,8 +1,11 @@
+import { DatabaseTabsProvider } from './workspace/database/DatabaseTabs';
+import { DatabaseTunnel } from './workspace/database/DatabaseTunnel';
 import { diagnostic, applyLanguage, currentLanguage, readLanguagePreference, saveLanguagePreference, t } from './i18n';
 import type { LanguagePreference } from './i18n';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import AppAPI, { onLog } from './api';
 import { WindowToggleMaximise } from '../wailsjs/runtime/runtime';
+import type { service } from '../wailsjs/go/models';
 import type {
   AppInfo,
   AuditLog,
@@ -37,8 +40,11 @@ import SponsorCard from './components/SponsorCard';
 import { useAppUpdate } from './components/useAppUpdate';
 import { ToastProvider, useToast } from './components/Toast';
 import DockerDashboard, { useCollectorOperations } from './workspace/DockerDashboard';
+import DatabaseDirectory from './workspace/database/DatabaseDirectory';
+import { directDatabaseWorkspaceId } from './workspace/database/types';
 import RemoteWorkspace, { readWorkspaceLayout, saveWorkspaceLayout } from './workspace/RemoteWorkspace';
 import type { WorkspaceLayout } from './workspace/RemoteWorkspace';
+import type { ConnectedDatabaseWorkspace, DatabasePageRequest, OpenDatabaseEndpoint } from './workspace/database/types';
 import { applyTheme, readTheme, saveTheme } from './theme';
 import type { Theme } from './theme';
 import { readCommandLibrary, saveCommandLibrary } from './workspace/commandLibrary';
@@ -47,10 +53,34 @@ import { readWorkspaceSession, saveWorkspaceSession } from './workspace/workspac
 import type { WorkspaceTab } from './workspace/workspaceSession';
 import './workspace/workspaceSession.css';
 
+const DatabaseClient = React.lazy(() => import('./workspace/database/DatabaseWorkspace'));
+
 const recentServersKey = 'termferry.recent-servers';
 const recentServersLimit = 24;
 const selectedServerKey = 'termferry.selected-server';
 const workspaceSidebarVisibilityKey = 'termferry.workspace-sidebar-open';
+const databaseDirectoryWidthKey = 'termferry.database-directory-width';
+const defaultDatabaseDirectoryWidth = 240;
+const minDatabaseDirectoryWidth = 215;
+const maxDatabaseDirectoryWidth = 560;
+
+function readDatabaseDirectoryWidth() {
+  try {
+    const saved = Number(localStorage.getItem(databaseDirectoryWidthKey));
+    if (saved >= minDatabaseDirectoryWidth && saved <= maxDatabaseDirectoryWidth) return Math.round(saved);
+  } catch {
+    // Use the default when local storage is unavailable.
+  }
+  return defaultDatabaseDirectoryWidth;
+}
+
+function saveDatabaseDirectoryWidth(width: number) {
+  try {
+    localStorage.setItem(databaseDirectoryWidthKey, String(width));
+  } catch {
+    // Keep the adjusted width for this session.
+  }
+}
 
 function readSelectedServer() {
   try {
@@ -331,6 +361,49 @@ function Inner() {
   const currentWorkspace = workspaceTabs.find(({ id }) => id === workspaceSession.activeId)
     ?? workspaceTabs[workspaceTabs.length - 1];
   const [containerConnectRequest, setContainerConnectRequest] = useState<{ tabId: number; sequence: number }>();
+  const [databaseHosts, setDatabaseHosts] = useState<{ id: number; serverId: string; shared?: string }[]>([]);
+  const [tunnelIds, setTunnelIds] = useState<Record<number, string | undefined>>({});
+  const [connectionStates, setConnectionStates] = useState<Record<string, 'connecting' | 'failed'>>({});
+  const [databaseTabSlot, setDatabaseTabSlot] = useState<HTMLDivElement | null>(null);
+  const [databasePageTarget, setDatabasePageTarget] = useState<{ tabId: number; request?: DatabasePageRequest }>();
+  const connectionState = useCallback((id: string, state?: 'connecting' | 'failed') => {
+    setConnectionStates(current => {
+      const next = { ...current };
+      if (state) next[id] = state;
+      else delete next[id];
+      return next;
+    });
+  }, []);
+  const [databaseCatalogSlot, setDatabaseCatalogSlot] = useState<HTMLDivElement | null>(null);
+  const [databaseProfileRevision, setDatabaseProfileRevision] = useState(0);
+  const [databaseConnectionVersions, setDatabaseConnectionVersions] = useState<Record<string, number>>({});
+  const [databaseDirectorySelection, setDatabaseDirectorySelection] = useState<string>();
+  const databaseLayoutRef = useRef<HTMLDivElement>(null);
+  const databaseDirectoryDrag = useRef<{ pointerId: number; x: number; width: number; nextWidth?: number }>();
+  const [preferredDirectoryWidth, setPreferredDirectoryWidth] = useState(readDatabaseDirectoryWidth);
+  const [directoryWidthLimit, setDirectoryWidthLimit] = useState(maxDatabaseDirectoryWidth);
+  const directoryWidth = Math.min(preferredDirectoryWidth, directoryWidthLimit);
+  const resizeDatabaseDirectory = (width: number) => {
+    const resized = Math.max(minDatabaseDirectoryWidth, Math.min(directoryWidthLimit, Math.round(width)));
+    setPreferredDirectoryWidth(resized);
+    return resized;
+  };
+  const connectedWorkspaceIds = useRef(new Map<number, string>());
+  const [databaseWorkspaces, setDatabaseWorkspaces] = useState<Record<number, ConnectedDatabaseWorkspace>>({});
+  function invalidateDatabaseConnection(profileId: string) {
+    setDatabaseConnectionVersions((current) => ({ ...current, [profileId]: (current[profileId] ?? 0) + 1 }));
+  }
+  const reportDatabaseEndpoints = useCallback((tabId: number, workspaceId: string, name: string, endpoints: OpenDatabaseEndpoint[]) => {
+    setDatabaseWorkspaces((current) => {
+      if (!endpoints.length) {
+        if (current[tabId]?.workspaceId !== workspaceId) return current;
+        const next = { ...current };
+        delete next[tabId];
+        return next;
+      }
+      return { ...current, [tabId]: { workspaceId, name, endpoints } };
+    });
+  }, []);
 
   // 同一台服务器可以打开多个工作台标签。
   const openWorkspace = useCallback((serverId: string, login?: WorkspaceTab['login'], password = '') => {
@@ -354,6 +427,46 @@ function Inner() {
     }));
     setView((current) => current === 'containers' ? current : 'workspace');
   };
+
+  function openDatabasePageTarget(serverId: string, request: DatabasePageRequest) {
+    if (!serverId && 'profileId' in request) {
+      setDatabasePageTarget({ tabId: 0, request });
+      setDatabaseDirectorySelection(request.profileId);
+      return;
+    }
+    const host = databaseHosts.find(item => item.serverId === serverId);
+    const id = host?.id ?? ++nextWorkspaceId.current;
+    if (!host) {
+      // Avoid silently borrowing a shell authenticated as a different account.
+      const tab = workspaceTabs.find(item => item.serverId === serverId && !item.login && connectedWorkspaceIds.current.has(item.id));
+      const shared = tab && connectedWorkspaceIds.current.get(tab.id);
+      setDatabaseHosts(current => [...current, { id, serverId, shared }]);
+    }
+    setDatabasePageTarget({ tabId: id, request });
+    setDatabaseDirectorySelection('profileId' in request ? request.profileId : undefined);
+  }
+
+  function saveDirectoryDatabaseProfile(profile: service.DatabaseProfile, password: string, open: boolean, previousServerId?: string) {
+    setDatabaseProfileRevision((value) => value + 1);
+    if (previousServerId !== undefined) {
+      invalidateDatabaseConnection(profile.id);
+      if (previousServerId !== profile.serverId) {
+        setDatabaseDirectorySelection((selected) => selected === profile.id ? undefined : selected);
+        setDatabasePageTarget((target) => target?.request && 'profileId' in target.request && target.request.profileId === profile.id ? undefined : target);
+      }
+    }
+    if (!open) return;
+    let temporaryPassword = profile.hasPassword ? '' : password;
+    openDatabasePageTarget(profile.serverId, {
+      profileId: profile.id,
+      takePassword: () => {
+        const credential = temporaryPassword;
+        temporaryPassword = '';
+        return credential;
+      },
+    });
+    setView('databases');
+  }
 
   function connectContainerWorkspace(tab: WorkspaceTab) {
     activateWorkspace(tab);
@@ -403,6 +516,50 @@ function Inner() {
   };
 
   const showActiveTab = view === 'workspace' || view === 'containers';
+  const databasePage = view === 'databases';
+  useLayoutEffect(() => {
+    const layout = databaseLayoutRef.current;
+    if (!databasePage || !layout) return;
+
+    const updateLimit = () => {
+      const halfWidth = Math.floor(layout.clientWidth / 2);
+      setDirectoryWidthLimit(Math.max(minDatabaseDirectoryWidth, Math.min(maxDatabaseDirectoryWidth, halfWidth)));
+    };
+    updateLimit();
+    const observer = new ResizeObserver(updateLimit);
+    observer.observe(layout);
+    return () => {
+      observer.disconnect();
+      databaseDirectoryDrag.current = undefined;
+    };
+  }, [databasePage]);
+  const databasePageTab = databaseHosts.find(({ id }) => id === databasePageTarget?.tabId);
+  const showDirectDatabase = databasePage && databasePageTarget?.tabId === 0;
+  function releaseDatabaseHost(id: number) {
+    setDatabaseHosts(current => current.filter(host => host.id !== id));
+    setDatabasePageTarget(target => target?.tabId === id ? undefined : target);
+    if (databasePageTarget?.tabId === id) setDatabaseDirectorySelection(undefined);
+  }
+  function disconnectedProfile(profileId: string) {
+    connectionState(profileId);
+    const host = databaseHosts.find(({ id }) => {
+      const list = databaseWorkspaces[id]?.endpoints;
+      return list?.length === 1 && list[0].profileId === profileId;
+    });
+    if (host) releaseDatabaseHost(host.id);
+  }
+  function activateDatabaseTab(workspaceId: string, profileId: string) {
+    const host = databaseHosts.find(item => tunnelIds[item.id] === workspaceId);
+    if (!host && workspaceId !== directDatabaseWorkspaceId) return;
+    setDatabasePageTarget({ tabId: host?.id ?? 0 });
+    setDatabaseDirectorySelection(profileId);
+  }
+  const connectedDatabaseIds = new Set(Object.values(databaseWorkspaces).flatMap(({ endpoints }) => endpoints.map(({ profileId }) => profileId)));
+  const databaseConnectionServers = servers.map(({ id, alias }) => {
+    const tab = workspaceTabs.find((item) => !item.login && item.serverId === id && connectedWorkspaceIds.current.has(item.id));
+    const host = databaseHosts.find(item => item.serverId === id);
+    return { id, alias, workspaceId: (host && tunnelIds[host.id]) || (tab && connectedWorkspaceIds.current.get(tab.id)) };
+  }).sort((a, b) => a.alias.localeCompare(b.alias, undefined, { numeric: true }));
   const macTitleBar = /Mac/.test(navigator.platform);
   const windowsTitleBar = /^Win/.test(navigator.platform);
   return (
@@ -417,7 +574,7 @@ function Inner() {
             <span>TermFerry</span>
           </div>
         )}
-        {workspaceTabs.length > 0 && (
+        {!databasePage && workspaceTabs.length > 0 && (
           <div className="ws-server-tabs" role="group" aria-label={t("已打开的工作台")}>
             {workspaceTabs.map((tab) => (
               <div
@@ -444,7 +601,7 @@ function Inner() {
             ))}
           </div>
         )}
-        <ActionMenu label={t("连接服务器")} icon="＋">
+        {!databasePage && <ActionMenu label={t("连接服务器")} icon="＋">
           {quickConnectServers.length > 0 && (
             <div className="quick-connect-label">{recentServers.length ? t("最近连接") : t("已保存的服务器")}</div>
           )}
@@ -459,8 +616,8 @@ function Inner() {
           ) : (
             <button type="button" onClick={() => addServer()}>{t("添加服务器")}</button>
           )}
-        </ActionMenu>
-        {macTitleBar && workspaceTabs.length === 0 && <span className="workspace-window-label">TermFerry</span>}
+        </ActionMenu>}
+        {macTitleBar && (databasePage || workspaceTabs.length === 0) && <span className="workspace-window-label">TermFerry</span>}
         <div className="workspace-titlebar-drag" onDoubleClick={WindowToggleMaximise} />
         {windowsTitleBar && <WindowsTitleBarControls />}
       </header>
@@ -473,9 +630,106 @@ function Inner() {
           onViewChange={setView}
         />
         <main className="app-content" data-no-drag>
-          {(view === 'workspace' || workspaceTabs.length > 0) && (
-            <div className="workspace-area" hidden={view !== 'workspace'}>
-              {workspaceTabs.length === 0 && (
+          {(view === 'workspace' || databasePage || databaseHosts.length > 0 || databaseWorkspaces[0] || databasePageTarget?.tabId === 0 || workspaceTabs.length > 0) && (
+            <div ref={databaseLayoutRef} className={`workspace-area${databasePage ? ' database-page-layout' : ''}`}
+              style={databasePage ? { '--db-directory-width': `${directoryWidth}px` } as React.CSSProperties : undefined}
+              hidden={view !== 'workspace' && !databasePage}>
+              <DatabaseDirectory active={databasePage} servers={servers} selectedId={databaseDirectorySelection}
+                connectionStates={connectionStates} connectedIds={connectedDatabaseIds} revision={databaseProfileRevision} onCatalogSlot={setDatabaseCatalogSlot}
+                onSelect={(profile) => openDatabasePageTarget(profile.serverId, { profileId: profile.id })}
+                onDiscover={(serverId) => openDatabasePageTarget(serverId, { action: 'discover' })}
+                connectionServers={databaseConnectionServers}
+                onConnectionChanged={(profileId, deleted) => {
+                  disconnectedProfile(profileId);
+                  invalidateDatabaseConnection(profileId);
+                  if (!deleted) return;
+                  setDatabaseProfileRevision((value) => value + 1);
+                  setDatabaseDirectorySelection((selected) => selected === profileId ? undefined : selected);
+                  setDatabasePageTarget((target) => target?.request && 'profileId' in target.request && target.request.profileId === profileId ? undefined : target);
+                }}
+                onSave={saveDirectoryDatabaseProfile}
+                onShowServers={() => setView('servers')} />
+              {databasePage && <div className="db-directory-divider" role="separator" tabIndex={0}
+                aria-label={t('调整数据库连接目录宽度')} aria-orientation="vertical" aria-controls="database-connection-directory"
+                aria-valuemin={minDatabaseDirectoryWidth} aria-valuemax={directoryWidthLimit} aria-valuenow={directoryWidth}
+                onPointerDown={(event) => {
+                  if (!event.isPrimary || event.button !== 0) return;
+                  databaseDirectoryDrag.current = { pointerId: event.pointerId, x: event.clientX, width: directoryWidth };
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                }}
+                onPointerMove={(event) => {
+                  const drag = databaseDirectoryDrag.current;
+                  if (drag?.pointerId !== event.pointerId) return;
+                  const offset = event.clientX - drag.x;
+                  if (offset === 0 && drag.nextWidth === undefined) return;
+                  drag.nextWidth = resizeDatabaseDirectory(drag.width + offset);
+                }}
+                onLostPointerCapture={(event) => {
+                  const drag = databaseDirectoryDrag.current;
+                  if (drag?.pointerId !== event.pointerId) return;
+                  databaseDirectoryDrag.current = undefined;
+                  if (drag.nextWidth !== undefined) saveDatabaseDirectoryWidth(drag.nextWidth);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                  event.preventDefault();
+                  const width = resizeDatabaseDirectory(directoryWidth + (event.key === 'ArrowLeft' ? -16 : 16));
+                  saveDatabaseDirectoryWidth(width);
+                }} />}
+              <DatabaseTabsProvider slot={databaseTabSlot} enabled={databasePage} onActivate={activateDatabaseTab}>
+              <div className="ws-pane" hidden={!databasePage}>
+              <div ref={setDatabaseTabSlot} className="db-global-tabs" />
+              {databasePage && !databasePageTab && !showDirectDatabase && <div className="db-empty">
+                <h2>{t('选择数据库连接')}</h2>
+                <p>{t('双击左侧连接，或使用目录上方的按钮新建连接、发现数据库。')}</p>
+              </div>}
+              {(showDirectDatabase || databaseWorkspaces[0]) && <div className="ws-pane" hidden={!showDirectDatabase}>
+                <React.Suspense fallback={null}>
+                  <DatabaseClient workspaceId={directDatabaseWorkspaceId} serverName={t('直连与本机数据库')}
+                    onConnectionState={connectionState} connected active={showDirectDatabase} visible={showDirectDatabase} databasePage
+                    pageRequest={showDirectDatabase ? databasePageTarget?.request : undefined}
+                    profileRevision={databaseProfileRevision} connectionVersions={databaseConnectionVersions}
+                    connectionServers={databaseConnectionServers} onProfileMoved={saveDirectoryDatabaseProfile}
+                    catalogSlot={showDirectDatabase ? databaseCatalogSlot : null}
+                    onSelectionChange={profileId => { if (showDirectDatabase) setDatabaseDirectorySelection(profileId); }}
+                    onProfilesChanged={(profileId) => {
+                      setDatabaseProfileRevision((value) => value + 1);
+                      setDatabaseDirectorySelection(profileId);
+                    }}
+                    databaseWorkspaces={Object.values(databaseWorkspaces)}
+                    onDatabaseEndpointsChange={(workspaceId, name, endpoints) => reportDatabaseEndpoints(0, workspaceId, name, endpoints)} />
+                </React.Suspense>
+              </div>}
+              {databaseHosts.map(({ id, serverId, shared }) => {
+                const server = serversById.get(serverId);
+                const shown = databasePage && id === databasePageTab?.id;
+                if (!server) return null;
+                return <div key={id} className="ws-pane" hidden={!shown}>
+                  <DatabaseTunnel serverId={serverId} name={server.alias} existing={shared} onCancel={() => releaseDatabaseHost(id)} onChange={(workspaceId, failed) => {
+                    setTunnelIds(current => ({ ...current, [id]: workspaceId }));
+                    if (failed && shown && databaseDirectorySelection) connectionState(databaseDirectorySelection, 'failed');
+                  }}>
+                    {workspaceId => <React.Suspense fallback={<p role="status">{t('加载中…')}</p>}>
+                      <DatabaseClient workspaceId={workspaceId} serverName={server.alias} connected active={shown} visible={shown} databasePage
+                        pageRequest={shown ? databasePageTarget?.request : undefined}
+                        profileRevision={databaseProfileRevision} connectionVersions={databaseConnectionVersions}
+                        connectionServers={databaseConnectionServers} onProfileMoved={saveDirectoryDatabaseProfile}
+                        catalogSlot={shown ? databaseCatalogSlot : null} onConnectionState={connectionState}
+                        onDisconnected={() => releaseDatabaseHost(id)}
+                        onSelectionChange={profileId => { if (shown) setDatabaseDirectorySelection(profileId); }}
+                        onProfilesChanged={profileId => {
+                          setDatabaseProfileRevision(value => value + 1);
+                          if (shown) setDatabaseDirectorySelection(profileId);
+                        }}
+                        databaseWorkspaces={Object.values(databaseWorkspaces)}
+                        onDatabaseEndpointsChange={(workspace, name, endpoints) => reportDatabaseEndpoints(id, workspace, name, endpoints)} />
+                    </React.Suspense>}
+                  </DatabaseTunnel>
+                </div>;
+              })}
+              </div>
+              </DatabaseTabsProvider>
+              {!databasePage && workspaceTabs.length === 0 && (
                 <section className="workspace-start" aria-labelledby="recent-connections-title">
                   <h1 id="recent-connections-title">{t("最近连接")}</h1>
                   {recentServers.length > 0 ? (
@@ -517,7 +771,7 @@ function Inner() {
               {/* 所有标签都保持挂载：切换标签不会丢失已打开的文件与终端，
                   每个标签的 SSH 连接也得以保持 */}
               {workspaceTabs.filter(({ started }) => started).map(({ id, server, login, takePassword }) => (
-                <div key={id} className={`ws-pane ${id === currentWorkspace?.id ? '' : 'hidden'}`}>
+                <div key={id} className={`ws-pane ${!databasePage && id === currentWorkspace?.id ? '' : 'hidden'}`}>
                   <RemoteWorkspace
                     commandLibrary={commandLibrary}
                     workspaceSidebarOpen={workspaceSidebarOpen}
@@ -531,6 +785,10 @@ function Inner() {
                     login={login}
                     takePassword={takePassword}
                     connectRequest={containerConnectRequest?.tabId === id ? containerConnectRequest.sequence : undefined}
+                    onWorkspaceConnectionChange={(workspaceId) => {
+                      if (workspaceId) connectedWorkspaceIds.current.set(id, workspaceId);
+                      else connectedWorkspaceIds.current.delete(id);
+                    }}
                     onConnectionNeedsAttention={() => {
                       if (currentWorkspace?.id === id && containerConnectRequest?.tabId === id) {
                         setView((current) => current === 'containers' ? 'workspace' : current);
@@ -544,7 +802,7 @@ function Inner() {
                   />
                 </div>
               ))}
-              {currentWorkspace && !currentWorkspace.started && (
+              {!databasePage && currentWorkspace && !currentWorkspace.started && (
                 <section className="workspace-restored">
                   <div className="workspace-restored-card">
                     <span className="workspace-restored-mark" aria-hidden="true">&gt;_</span>

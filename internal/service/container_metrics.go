@@ -33,6 +33,9 @@ func (s *Service) GetContainerWorkspaceID(serverID string) string {
 	var workspaceID string
 	var newest *workspace
 	for id, ws := range s.workspaces {
+		if strings.HasPrefix(id, "db-tunnel-") {
+			continue
+		}
 		if ws.serverID == serverID && !ws.disconnected && (newest == nil || ws.connected.After(newest.connected)) {
 			workspaceID, newest = id, ws
 		}

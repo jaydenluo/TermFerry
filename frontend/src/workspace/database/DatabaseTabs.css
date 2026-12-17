@@ -1,0 +1,57 @@
+.db-workspace .db-compact-head {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px 8px;
+}
+.db-compact-head .db-mode-switch { min-width: 0; }
+.db-compact-head .db-mode-switch > .dropdown { width: min(150px, 100%); }
+.db-compact-head .dropdown-control { min-height: 26px; height: 26px; font-size: 12px; }
+.db-compact-head .dropdown-options-inline [aria-disabled=true]:first-child { display: none; }
+.db-compact-head .dropdown-options-inline [aria-disabled=true] {
+  border-top: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+}
+.db-open-tabs .db-open-tab {
+  border-top: 2px solid transparent;
+  border-radius: 4px 4px 0 0;
+  user-select: none;
+}
+.db-open-tabs .db-open-tab-pin { color: var(--accent); display: flex; align-items: center; }
+.db-open-tabs .db-open-tab:is(:hover,:focus-within) { background: var(--hover); }
+.db-open-tabs .db-open-tab:has([aria-pressed=true]) { background: var(--accent-soft); }
+.db-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  min-height: 26px;
+  border-top: 1px solid var(--border);
+  border-inline-start: 3px solid transparent;
+  font-size: 11px;
+  color: var(--text-2);
+  background: var(--panel-2);
+  flex: none;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.db-status-target { flex: 1; min-width: 50px; overflow: hidden; text-overflow: ellipsis; }
+.db-status-bar .btn { flex: none; min-height: 22px; padding: 2px 5px; font-size: 11px; }
+.db-tool-jobs { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; font-size: 12px; color: var(--text-2); }
+.db-compact-head .db-mode-switch { flex: 1 1 100%; }
+.db-compact-head .db-mode-switch > .dropdown { flex: 0 1 144px; }
+.db-global-tabs, .db-directory-entry, .db-view-tabs, .db-mode-switch, .db-object, .db-list-object {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.db-directory-entry:focus-visible, .db-object:focus-visible,
+.db-directory-entry:focus, .db-object:focus {
+  outline: 1px solid var(--accent);
+  outline-offset: -2px;
+}
+.db-status-bar button.db-status-target { flex: 1; display: block; text-align: left; }
+.db-connection-details { padding: 6px 12px; overflow-wrap: anywhere; font-size: 12px; background: var(--panel-2); }
+.db-profile-dialog .workspace-empty { padding: 4px; min-height: 0; }

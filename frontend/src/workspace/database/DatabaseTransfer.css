@@ -1,0 +1,29 @@
+.db-transfer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  min-width: 0;
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--border);
+}
+
+.db-result-pane:has(.db-transfer) { overflow-y: auto; }
+.db-transfer-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 8px;
+  align-items: start;
+}
+.db-transfer-field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.db-transfer-field .input { width: 100%; }
+.db-transfer > p, .db-transfer > pre { margin: 0; overflow-wrap: anywhere; }
+.db-transfer > pre, .db-transfer-preview { max-height: 12rem; overflow: auto; }
+.db-transfer-preview th, .db-transfer-preview td { text-align: start; padding: 3px 8px; white-space: pre-wrap; }
+.db-transfer .db-form-actions { flex-wrap: wrap; }

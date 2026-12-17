@@ -7,7 +7,7 @@ import { ClipboardSetText, EventsOn } from '../../wailsjs/runtime/runtime';
 import { fileTreeMenuItems } from './FileTreeMenu';
 import { matchesMenuShortcut, useContextMenu } from '../components/ContextMenu';
 import ActionMenu from '../components/ActionMenu';
-import { FileIcon, FolderIcon } from '../components/FileIcons';
+import { FileIcon, FolderIcon, TreeCaretIcon } from '../components/FileIcons';
 import type { MenuAction } from './FileTreeMenu';
 import type { RemoteEntry } from '../types';
 
@@ -78,23 +78,6 @@ function fmtSize(n: number): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
   return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
-}
-
-/**
- * 展开/收起三角。
- *
- * 用 SVG 而不是文本字符 ▸：字符三角在 9px 下几乎看不清，
- * 换个尺寸就得靠字体渲染，跨平台还会有形状差异。
- */
-function Caret({ open }: { open: boolean }) {
-  return (
-    <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
-      <path
-        d={open ? 'M2 4.2 L9 4.2 L5.5 8.2 Z' : 'M3.4 1.6 L3.4 9.4 L8.8 5.5 Z'}
-        fill="currentColor"
-      />
-    </svg>
-  );
 }
 
 /**
@@ -595,7 +578,7 @@ export default function FileTree({
               if (!e.shiftKey && !modified) void toggle(node);
             }}
           >
-            {isLoading ? <span className="tree-spinner" /> : <Caret open={isOpen} />}
+            {isLoading ? <span className="tree-spinner" /> : <TreeCaretIcon open={isOpen} />}
           </span>
           <span className={`tree-icon ${node.isDir ? 'dir' : 'file'}`}>
             {node.isDir ? <FolderIcon /> : <FileIcon />}

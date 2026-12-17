@@ -10,10 +10,18 @@ func (d *DB) ImportConfiguration(groups []string, servers []model.Server, syncKe
 }
 
 type ConfigurationImportOptions struct {
-	WriteTasks     bool
-	ReplaceServers bool
-	ReplaceGroups  bool
-	ReplaceTasks   bool
+	WriteTasks       bool
+	ReplaceServers   bool
+	ReplaceGroups    bool
+	ReplaceTasks     bool
+	DatabaseProfiles []DatabaseProfileRecord
+}
+
+// DatabaseProfileRecord carries connection metadata and any locally retained password.
+type DatabaseProfileRecord struct {
+	ID, ServerID string
+	JSON         []byte
+	Password     string
 }
 
 func (d *DB) ImportConfigurationSections(groups []string, servers []model.Server, syncKey, syncTasks, comparisonPrefix string, options ConfigurationImportOptions) ([]string, error) {
@@ -57,6 +65,11 @@ func (d *DB) ImportConfigurationSections(groups []string, servers []model.Server
 	}
 	for i := range servers {
 		if err = insertServer(tx, &servers[i]); err != nil {
+			return nil, err
+		}
+	}
+	for _, profile := range options.DatabaseProfiles {
+		if _, err := tx.Exec("INSERT INTO database_profiles (id,server_id,profile,password) VALUES (?,NULLIF(?, ''),?,?)", profile.ID, profile.ServerID, profile.JSON, profile.Password); err != nil {
 			return nil, err
 		}
 	}

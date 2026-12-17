@@ -1,0 +1,13 @@
+services:
+  mariadb:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: termferry
+      MARIADB_USER: termferry
+      MARIADB_PASSWORD: termferry-fixture-only
+      MARIADB_ROOT_PASSWORD: termferry-fixture-only-root
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

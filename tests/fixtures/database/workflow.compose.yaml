@@ -1,0 +1,48 @@
+services:
+  source-ssh:
+    build: &ssh_build
+      context: .
+      dockerfile: workflow.Dockerfile
+    image: termferry-db-fixture:workflow-ssh
+    cap_add: [NET_ADMIN]
+    ports:
+      - "127.0.0.1::22"
+    volumes:
+      - ${TERMFERRY_FIXTURE_KEYS:?key directory required}:/keys:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [source]
+  target-ssh:
+    build: *ssh_build
+    image: termferry-db-fixture:workflow-ssh
+    cap_add: [NET_ADMIN]
+    ports:
+      - "127.0.0.1::22"
+    volumes:
+      - ${TERMFERRY_FIXTURE_KEYS:?key directory required}:/keys:ro
+      - target_postgres_socket:/sockets/postgres:ro
+    networks: [target]
+  source-postgres:
+    image: postgres:18-alpine
+    environment: &postgres_environment
+      POSTGRES_DB: termferry
+      POSTGRES_USER: termferry
+      POSTGRES_PASSWORD: termferry-fixture-only
+    networks: [source]
+    healthcheck: &postgres_health
+      test: ["CMD", "pg_isready", "-U", "termferry", "-d", "termferry"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  target-postgres:
+    image: postgres:18-alpine
+    environment: *postgres_environment
+    command: ["postgres", "-c", "listen_addresses="]
+    network_mode: none
+    volumes:
+      - target_postgres_socket:/var/run/postgresql
+    healthcheck: *postgres_health
+networks:
+  source:
+  target:
+volumes:
+  target_postgres_socket:

@@ -1,3 +1,15 @@
+/** 文件树和连接目录的展开、收起箭头。 */
+export function TreeCaretIcon({ open, className }: { open: boolean; className?: string }) {
+  return (
+    <svg className={className} width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
+      <path
+        d={open ? 'M2 4.2 L9 4.2 L5.5 8.2 Z' : 'M3.4 1.6 L3.4 9.4 L8.8 5.5 Z'}
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
 /** 文件夹图标（暖黄色实心）。 */
 export function FolderIcon() {
   return (

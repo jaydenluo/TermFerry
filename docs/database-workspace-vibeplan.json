@@ -1,0 +1,266 @@
+{
+  "version": 1,
+  "reason": "数据库工作台同属一个交付目标。十四项子任务可独立验收。仅完整工作流实测依赖其必须运行的真实成品，其余任务可先按接口与独立实例推进。",
+  "tasks": [
+    {
+      "key": "database-workspace",
+      "title": "TermFerry 数据库工作台",
+      "description": "交付通过现有 SSH 的数据库连接、可视化、结构与数据比较、同步、Doris 专项、本地备份与恢复、空间统计和清理。按真实验证扩展至十种 SQL 数据库，并验证一个持续增量方向。详细方案见 docs/database-workspace-plan.md。父任务估算为覆盖子任务的日历跨度。",
+      "estimate": 82,
+      "dueDate": "2027-03-07",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "核心工作流用实际 SSH 工作台与目标引擎完成联调，覆盖无公网端口的宿主机、Docker 与 Socket 路径。",
+        "库表浏览、结构数据比较、可恢复的同步、写到用户电脑的备份与试恢复、空间统计和清理各有可复查的真实证据。",
+        "Doris 专项含 FE/BE 通道、三种表模型和 Stream Load 恢复验证。按版本公布全部适配引擎、可用功能与实测同步方向。"
+      ]
+    },
+    {
+      "key": "connect",
+      "parent": "database-workspace",
+      "title": "SSH 数据库连接与凭据",
+      "description": "实现 SSH 工作台内的 MySQL 和 PostgreSQL 连接配置、钥匙串、TLS、取消和断线清理，复用 Docker 发现。覆盖宿主机回环、无端口映射 Docker bridge 和宿主机可见 Unix Socket。",
+      "estimate": 5,
+      "dueDate": "2026-12-20",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "真实 sshd 与两种引擎分别完成回环 TCP、Docker 无映射与关闭数据库 TCP 后的 Socket 连接。",
+        "密钥禁止转发、数据库认证或 TLS 失败时，返回可区分的失败阶段。SSH 中断和取消会释放通道。",
+        "容器重建后可按标识重新定位。多容器匹配由用户选择，连接导出无密码。"
+      ]
+    },
+    {
+      "key": "browse",
+      "parent": "database-workspace",
+      "title": "数据库面板、结构浏览和只读 SQL",
+      "description": "在服务器工作台和容器页加入数据库入口。浏览库、Schema、表、列、键、索引和视图，提供分页筛选与单条只读 SQL。",
+      "estimate": 4,
+      "dueDate": "2026-12-24",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "MySQL 与 PostgreSQL 的真实元数据正确显示，多个工作台彼此隔离。",
+        "数据分页有排序及结果上限，查询可取消，数据库拒绝写入，支持中英文。"
+      ]
+    },
+    {
+      "key": "backup",
+      "parent": "database-workspace",
+      "title": "MySQL 和 PostgreSQL 本地备份及试恢复",
+      "description": "实现用户选目录的本地备份包，提供归档清单、摘要、作业记录和恢复预演。通过 SSH 流式使用兼容版本的原生工具，先验证本机回环通道和 TLS 的兼容性。",
+      "estimate": 7,
+      "dueDate": "2026-12-31",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "两种引擎在没有公网数据库入口的环境中，将结构和数据或仅结构流式保存到用户指定目录，远端无需备份文件。",
+        "归档可在关闭 SSH 时验证文件，在空测试库试恢复后核对结构、数据和序列或自增状态。",
+        "模拟磁盘写满、SSH 中断、工具版本不符和同名目标。记录部分产物，已有完整包依然可用。",
+        "归档清单和失败报告清楚标示快照、依赖和对象覆盖范围，密码不进入日志、归档或备份命令可见参数。"
+      ]
+    },
+    {
+      "key": "doris",
+      "parent": "database-workspace",
+      "title": "Doris 表模型和 Stream Load",
+      "description": "建立 Doris 独立适配器，支持 SQL 元数据、表模型、分区、分桶及目标 Stream Load。覆盖 Doris 到 Doris、MySQL 到 Doris 的首批导入路径。",
+      "estimate": 6,
+      "dueDate": "2027-01-06",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "真实 FE 和 BE 通过同一 SSH 工作台访问。预检能分别识别查询、导入入口和重定向目标的问题。",
+        "Unique、Duplicate、Aggregate 三种模型使用各自的导入与核对规则。拒绝行、过滤行和状态未知明确呈现。",
+        "发布超时、重复标签、回执丢失经事务状态核对后决定恢复，验证已提交批次不重复导入。"
+      ]
+    },
+    {
+      "key": "compare",
+      "parent": "database-workspace",
+      "title": "库表结构与数据差异",
+      "description": "实现连接间结构差异与行差异，包括对象映射、依赖、复合键、分页和结果预览。数据按键或分区比较，标明采样、估算与快照范围。",
+      "estimate": 5,
+      "dueDate": "2027-01-11",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "同引擎及不同 SSH 通道可比较表、字段、索引、键与约束，差异可下钻。",
+        "对源独有、目标独有、更新、重复键、NULL 键和排序规则冲突给出正确分类。",
+        "大表按分块处理，可取消，记录比较口径和读取一致性。"
+      ]
+    },
+    {
+      "key": "sync",
+      "parent": "database-workspace",
+      "title": "同引擎批量同步和断点恢复",
+      "description": "实现 MySQL 和 PostgreSQL 同引擎单向结构与数据同步。支持新增、更新、独立选择的删除、全量暂存和目标原生批量写入。",
+      "estimate": 6,
+      "dueDate": "2027-01-17",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "可预览目标 DDL、数据计数、影响范围，默认保留目标独有对象和数据。",
+        "断线后根据批次记录和目标状态恢复。并发修改列为冲突，回执未知时先核对再续跑。",
+        "能分别报告已提交、待执行和失败步骤，目标上线后的差异以实际数据核对。"
+      ]
+    },
+    {
+      "key": "doris-backup",
+      "parent": "database-workspace",
+      "title": "Doris 本地备份、恢复和聚合核对",
+      "description": "实现 Doris 查询流式导出到本机包，保存表模型和分区，使用 Stream Load 从本机包恢复。清单标明范围和一致性。",
+      "estimate": 5,
+      "dueDate": "2027-01-22",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "真实 Doris 可在没有 Repository、对象存储或服务器备份文件的情况下备份到电脑。",
+        "从本机包恢复到隔离表，覆盖三类表模型、特殊字段和分区，核对实际行或聚合结果。",
+        "分片损坏或快照无法恢复时可定位，已确认导入批次不会重复写入。"
+      ]
+    },
+    {
+      "key": "space",
+      "parent": "database-workspace",
+      "title": "数据库与分区空间统计",
+      "description": "实现 MySQL、PostgreSQL 和 Doris 库、表、索引及分区的占用概览、排行和有界刷新，本地保存采集样本。",
+      "estimate": 4,
+      "dueDate": "2027-01-26",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "PostgreSQL 分区避免重复汇总，MySQL 显示估算或共享表空间口径，Doris 标注副本及可取的本地、远端和回收站数据。",
+        "同一对象按固定统计口径展示采集时间、权限覆盖、估算和前后变化。"
+      ]
+    },
+    {
+      "key": "cleanup",
+      "parent": "database-workspace",
+      "title": "历史数据清理、分区清理和空间回收",
+      "description": "实现时间或主键范围预览、MySQL 与 PostgreSQL 分批删除、Doris 历史分区清理。以引擎能力提供空间回收，并可引用本地已校验备份。",
+      "estimate": 5,
+      "dueDate": "2027-01-31",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "预览包含确切连接、库表、条件或分区、锁、估算和关联备份。执行前复核对象与规则版本。",
+        "取消保留已提交批次的结果。备份失败时，选了先备份后清理的作业可清楚停在备份阶段。",
+        "报告分别显示删除数量、数据库占用变化和实际可获取的磁盘回收状态。"
+      ]
+    },
+    {
+      "key": "cross-sync",
+      "parent": "database-workspace",
+      "title": "跨引擎映射与同步方向",
+      "description": "实现 PostgreSQL 到 Doris 以及 MySQL 与 PostgreSQL 的双向迁移能力。每项任务单向运行，按目标表模型生成结构和写入规范。",
+      "estimate": 6,
+      "dueDate": "2027-02-06",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "各方向用真实实例验证结构、行键和字段值。精度、时区、序列、JSON 与键冲突有可复查的结果。",
+        "不等价的默认值、索引和方言对象逐项显示，可选择转换或跳过。"
+      ]
+    },
+    {
+      "key": "integration",
+      "parent": "database-workspace",
+      "title": "现有 SSH 下的完整工作流实测",
+      "description": "在实际交付产物上执行发布前联调。依赖 connect 和 browse 的真实连接与 UI，compare 和 sync 的预览与作业，doris 和 cross-sync 的真实批量迁移，backup 和 doris-backup 的本地归档及恢复，space 和 cleanup 的实际统计和写操作。链路需同时运行这些成品才能核对结果。",
+      "estimate": 4,
+      "dueDate": "2027-02-10",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [
+        "connect",
+        "browse",
+        "compare",
+        "sync",
+        "doris",
+        "cross-sync",
+        "backup",
+        "doris-backup",
+        "space",
+        "cleanup"
+      ],
+      "acceptanceCriteria": [
+        "两台互不可达的服务器经各自的 SSH，完成数据库浏览、差异、同步、备份、试恢复和先备份后清理。",
+        "百万行、高延迟、断线与磁盘写满实测记录吞吐、内存、恢复和核对耗时。真实 Doris 验证回执丢失和已提交重连。",
+        "跑 Go 测试和前端构建，检查 macOS、Windows 的本地文件行为，发布测试的引擎版本与能力矩阵。"
+      ]
+    },
+    {
+      "key": "engine-expansion",
+      "parent": "database-workspace",
+      "title": "MariaDB、SQLite 和 SQL Server 适配",
+      "description": "加入 MariaDB、SQLite 和 SQL Server 的连接、浏览和能力识别，分别验证其元数据、备份与适用的同步边界。",
+      "estimate": 8,
+      "dueDate": "2027-02-18",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "三种引擎能测试连接并查询元数据。SQLite 运行中用在线备份 API，区分主库和 WAL 文件。",
+        "按实际引擎公布已验证的比较、备份和写入范围。MariaDB 独立测试 DDL，SQL Server 标明 BACPAC 的覆盖边界。"
+      ]
+    },
+    {
+      "key": "more-engines",
+      "parent": "database-workspace",
+      "title": "Oracle、StarRocks、ClickHouse 和 DuckDB 适配",
+      "description": "对四种引擎分别实现并验证连接或本机文件入口、只读浏览、元数据和能力提示，确认认证、协议、打包及可支持的同步范围。",
+      "estimate": 10,
+      "dueDate": "2027-02-28",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "四种引擎均使用真实实例或本地文件验证查询与元数据，发布所测版本和平台。",
+        "各引擎的类型、批量写入和备份范围以实测矩阵为准，界面准确呈现可用功能。"
+      ]
+    },
+    {
+      "key": "cdc",
+      "parent": "database-workspace",
+      "title": "初始快照后的持续增量同步试点",
+      "description": "选择 MySQL binlog 或 PostgreSQL 逻辑复制的一条已验证方向，验证快照、日志坐标、长期任务进度和断线恢复。",
+      "estimate": 7,
+      "dueDate": "2027-03-07",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "dependsOn": [],
+      "acceptanceCriteria": [
+        "初始快照与日志边界对齐，注入新增、更新、删除和断线，验证无遗漏且按目标语义无重复应用。",
+        "日志过期、Schema 变更和目标异常有可辨认的状态，报告延迟与重新初始化范围。"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+services:
+  starrocks:
+    image: ${TERMFERRY_STARROCKS_IMAGE:-starrocks/allin1-ubuntu:4.0-latest}
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h127.0.0.1 -P9030 -uroot -e 'SELECT CURRENT_VERSION()'"]
+      interval: 4s
+      timeout: 8s
+      retries: 25

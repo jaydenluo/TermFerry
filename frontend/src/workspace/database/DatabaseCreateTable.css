@@ -1,0 +1,10 @@
+.file-action-dialog.db-create-table { width: min(660px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; }
+.db-create-table .modal-title { overflow-wrap: anywhere; }
+.db-create-table fieldset { display: grid; gap: 12px; min-width: 0; border: 0; margin: 0; padding: 14px; }
+.db-create-table fieldset > button { justify-self: start; }
+.db-create-table .field { min-width: 0; margin: 0; }
+.db-create-column { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.db-create-column .field { flex: 1 1 140px; }
+.db-create-column label:not(.field) { line-height: 28px; white-space: nowrap; }
+.db-create-table pre { padding: 12px 14px; margin: 0; overflow: auto; background: var(--panel-2); font: 12px/1.5 var(--mono); }
+.db-create-table footer { display: flex; justify-content: end; flex-wrap: wrap; padding: 12px 14px; border-top: 1px solid var(--border); }

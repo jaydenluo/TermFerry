@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 type WorkspaceTransferTarget struct {
@@ -36,6 +37,9 @@ func (s *Service) FindTransferWorkspace(id string, target WorkspaceTransferTarge
 	var match string
 	var latest *workspace
 	for id, ws := range s.workspaces {
+		if strings.HasPrefix(id, "db-tunnel-") {
+			continue
+		}
 		endpoint := ws.transferTarget
 		if ws.disconnected || endpoint.ServerID != target.ServerID || endpoint.Host != target.Host ||
 			endpoint.Port != target.Port || endpoint.User != target.User || endpoint.HostKey != target.HostKey {

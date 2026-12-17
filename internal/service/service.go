@@ -2,6 +2,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -27,16 +28,18 @@ import (
 
 // Service 是应用服务总管。
 type Service struct {
-	fileSync    fileSyncState
-	db          *store.DB
-	keys        *store.KeyRepo
-	servers     *store.ServerRepo
-	bindings    *store.BindingRepo
-	auditRepo   *store.AuditRepo
-	logs        *store.LogRepo
-	settings    *store.SettingRepo
-	userMu      sync.Mutex
-	hostTrustMu sync.Mutex
+	fileSync                fileSyncState
+	db                      *store.DB
+	keys                    *store.KeyRepo
+	servers                 *store.ServerRepo
+	bindings                *store.BindingRepo
+	auditRepo               *store.AuditRepo
+	logs                    *store.LogRepo
+	settings                *store.SettingRepo
+	userMu                  sync.Mutex
+	hostTrustMu             sync.Mutex
+	databaseProfileMu       sync.Mutex
+	directDatabaseWorkspace workspace
 
 	keygen  *keygen.Manager
 	vault   vault.Vault
@@ -57,7 +60,12 @@ type Service struct {
 	// cancel 控制批量任务中断
 	cancel map[string]bool
 	// scheduleID 当前定时体检的 cron entry ID
-	scheduleID cron.EntryID
+	scheduleID                   cron.EntryID
+	databaseBackupRunMu          sync.RWMutex
+	databaseCleanupActive        sync.Map // schedule ID -> context.CancelFunc
+	databaseBackupActive         map[string]context.CancelFunc
+	databaseBackupPresetMu       sync.Mutex
+	cancelDatabaseBackupSchedule context.CancelFunc
 
 	// --- 远程工作台 ---
 	// wsMu 保护工作台与终端索引
@@ -112,12 +120,28 @@ func New(dataDir string) (*Service, error) {
 	s.cron = cron.New()
 	s.cron.Start()
 	s.loadSchedule()
+	s.startDatabaseBackupSchedule()
 	return s, nil
 }
 
 // Close 关闭服务。
 func (s *Service) Close() error {
+	if s.cancelDatabaseBackupSchedule != nil {
+		s.cancelDatabaseBackupSchedule()
+	}
 	s.cron.Stop()
+	s.databaseBackupRunMu.Lock()
+	defer s.databaseBackupRunMu.Unlock()
+	s.directDatabaseWorkspace.closeDatabases()
+	s.wsMu.Lock()
+	workspaces := make([]*workspace, 0, len(s.workspaces))
+	for _, ws := range s.workspaces {
+		workspaces = append(workspaces, ws)
+	}
+	s.wsMu.Unlock()
+	for _, ws := range workspaces {
+		ws.closeDatabases()
+	}
 	return s.db.Close()
 }
 
@@ -503,12 +527,21 @@ func (s *Service) UpdateServer(in ServerInput) error {
 func (s *Service) DeleteServer(id string) error {
 	s.userMu.Lock()
 	defer s.userMu.Unlock()
+	s.databaseProfileMu.Lock()
+	defer s.databaseProfileMu.Unlock()
 	srv, err := s.servers.Get(id)
+	if err != nil {
+		return err
+	}
+	profiles, err := s.listDatabaseProfiles(id)
 	if err != nil {
 		return err
 	}
 	if err := s.servers.Delete(id); err != nil {
 		return err
+	}
+	for _, profile := range profiles {
+		s.closeDatabaseProfileSessions(id, profile.ID)
 	}
 	_ = s.vault.Delete(id)
 	if srv.Connection.ProxyAuth {

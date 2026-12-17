@@ -1,0 +1,17 @@
+.db-sql-library {
+  width: min(720px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+}
+.db-sql-library .modal-head { gap: 8px; }
+.db-sql-library .modal-title { min-width: 0; overflow-wrap: anywhere; }
+.db-sql-library-body { display: grid; gap: 12px; min-width: 0; }
+.db-sql-library-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.db-sql-library-actions [aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.db-sql-library-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+.db-sql-library-filters label { display: grid; gap: 4px; min-width: 0; }
+.db-sql-library-filters input { min-width: 0; width: 100%; box-sizing: border-box; }
+.db-sql-library-list { display: grid; gap: 8px; min-width: 0; max-height: 48vh; overflow: auto; }
+.db-sql-library-record { min-width: 0; border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+.db-sql-library-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+.db-sql-library-record pre { margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 10em; overflow: auto; }

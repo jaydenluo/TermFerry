@@ -1,0 +1,73 @@
+services:
+  ssh:
+    build: .
+    image: termferry-db-fixture:ssh
+    ports:
+      - "127.0.0.1::22"
+    volumes:
+      - ${TERMFERRY_FIXTURE_KEYS:?key directory required}:/keys:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - mysql_socket:/sockets/mysql:ro
+      - postgres_socket:/sockets/postgres:ro
+  mysql-tcp:
+    image: mysql:8.0.32
+    environment: &mysql_environment
+      MYSQL_DATABASE: termferry
+      MYSQL_USER: termferry
+      MYSQL_PASSWORD: termferry-fixture-only
+      MYSQL_ROOT_PASSWORD: termferry-fixture-only-root
+    network_mode: service:ssh
+    command: ["--bind-address=127.0.0.1"]
+    healthcheck: &mysql_tcp_health
+      test: ["CMD", "mysql", "-h127.0.0.1", "-utermferry", "-ptermferry-fixture-only", "-eSELECT 1", "termferry"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  postgres-tcp:
+    image: postgres:16-alpine
+    environment: &postgres_environment
+      POSTGRES_DB: termferry
+      POSTGRES_USER: termferry
+      POSTGRES_PASSWORD: termferry-fixture-only
+    network_mode: service:ssh
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1"]
+    healthcheck: &postgres_tcp_health
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "termferry", "-d", "termferry"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  mysql-docker:
+    image: mysql:8.0.32
+    environment: *mysql_environment
+    healthcheck: *mysql_tcp_health
+  postgres-docker:
+    image: postgres:16-alpine
+    environment: *postgres_environment
+    healthcheck: *postgres_tcp_health
+  postgres18-docker:
+    image: postgres:18-alpine
+    environment: *postgres_environment
+    healthcheck: *postgres_tcp_health
+  mysql-socket:
+    image: mysql:8.0.32
+    environment: *mysql_environment
+    command: ["--skip-networking", "--mysqlx=OFF"]
+    network_mode: none
+    volumes:
+      - mysql_socket:/var/run/mysqld
+    healthcheck:
+      <<: *mysql_tcp_health
+      test: ["CMD", "mysql", "-utermferry", "-ptermferry-fixture-only", "-eSELECT 1", "termferry"]
+  postgres-socket:
+    image: postgres:16-alpine
+    environment: *postgres_environment
+    command: ["postgres", "-c", "listen_addresses="]
+    network_mode: none
+    volumes:
+      - postgres_socket:/var/run/postgresql
+    healthcheck:
+      <<: *postgres_tcp_health
+      test: ["CMD", "pg_isready", "-U", "termferry", "-d", "termferry"]
+volumes:
+  mysql_socket:
+  postgres_socket:

@@ -49,6 +49,7 @@ type workspace struct {
 	startDir       string
 	startupScript  string
 	dockerMu       sync.Mutex
+	database       databaseWorkspace
 
 	mu        sync.Mutex
 	terminals map[string]*sshx.StreamSession
@@ -68,6 +69,32 @@ func (s *Service) OpenWorkspaceSession(serverID, password string) (*WorkspaceInf
 // OpenWorkspaceWithPrompt 打开可回答 SSH 认证提示的工作台。
 func (s *Service) OpenWorkspaceWithPrompt(serverID, password string, prompt AuthPrompt) (*WorkspaceInfo, error) {
 	return s.OpenWorkspaceForUser(serverID, password, "", "", prompt)
+}
+
+// OpenDatabaseTunnel opens SSH without requesting SFTP, a shell or a PTY.
+func (s *Service) OpenDatabaseTunnel(serverID, password string, prompt AuthPrompt) (*WorkspaceInfo, error) {
+	srv, err := s.servers.Get(serverID)
+	if err != nil {
+		return nil, err
+	}
+	srv, err = s.loginServer(srv, "", "")
+	if err != nil {
+		return nil, err
+	}
+	conn, auth, hostKey, err := s.dialWorkspace(srv, password, prompt)
+	if err != nil {
+		return nil, err
+	}
+	id := "db-tunnel-" + uuid.NewString()
+	ws := &workspace{
+		serverID: srv.ID, conn: conn, auth: auth, hostKey: hostKey, connected: time.Now(),
+		transferTarget: WorkspaceTransferTarget{ServerID: srv.ID, Alias: srv.Alias, Host: srv.Host, Port: srv.Port, User: srv.User, HostKey: hostKey},
+		terminals:      map[string]*sshx.StreamSession{},
+	}
+	s.wsMu.Lock()
+	s.workspaces[id] = ws
+	s.wsMu.Unlock()
+	return ws.info(id, srv), nil
 }
 
 // OpenWorkspaceForUser 使用指定账号，留空时使用已设置的默认账号。
@@ -156,7 +183,7 @@ func (w *workspace) info(workspaceID string, srv *model.Server) *WorkspaceInfo {
 
 // WaitForWorkspaceDisconnect 等待 SSH 连接中断。主动关闭时工作台已被移除。
 func (s *Service) WaitForWorkspaceDisconnect(workspaceID string) (error, bool) {
-	ws, err := s.getWorkspace(workspaceID)
+	ws, err := s.getSSHConnection(workspaceID)
 	if err != nil {
 		return nil, false
 	}
@@ -202,6 +229,7 @@ func (w *workspace) close() error {
 	}
 	w.mu.Unlock()
 
+	w.closeDatabases()
 	for _, t := range terms {
 		_ = t.Close()
 	}
@@ -216,6 +244,13 @@ func (w *workspace) close() error {
 
 // getWorkspace 取出工作台。
 func (s *Service) getWorkspace(workspaceID string) (*workspace, error) {
+	if strings.HasPrefix(workspaceID, "db-tunnel-") {
+		return nil, fmt.Errorf("数据库通道不可用于工作台")
+	}
+	return s.getSSHConnection(workspaceID)
+}
+
+func (s *Service) getSSHConnection(workspaceID string) (*workspace, error) {
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
 	ws, ok := s.workspaces[workspaceID]

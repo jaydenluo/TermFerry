@@ -1,0 +1,13 @@
+services:
+  oracle:
+    image: ${TERMFERRY_ORACLE_IMAGE:-gvenzl/oracle-free:23-slim-faststart}
+    environment:
+      ORACLE_PASSWORD: TermFerry_Fixture_2026
+      ORACLE_PWD: TermFerry_Fixture_2026
+      APP_USER: termferry
+      APP_USER_PASSWORD: TermFerry_Oracle_Test_2026
+    healthcheck:
+      test: ["CMD-SHELL", "printf '%s\\n' 'whenever sqlerror exit 1' 'select 12345 from dual;' | sqlplus -L -s system/TermFerry_Fixture_2026@//127.0.0.1:1521/FREEPDB1 | grep -q 12345"]
+      interval: 4s
+      timeout: 8s
+      retries: 25

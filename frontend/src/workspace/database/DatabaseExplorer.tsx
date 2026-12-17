@@ -1,0 +1,1122 @@
+import DatabaseCreateTable from './DatabaseCreateTable';
+import { GridTool } from './DatabaseGridTools';
+import { useDatabasePolicy } from './DatabasePolicy';
+import { Grid, StructureTables, ResultGrid, appendMapping, type AppendPaste } from './DatabaseResultGrid';
+import { DatabaseTabScope, useDatabaseActivity } from './DatabaseActivity';
+import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  CancelDatabaseRequest, GetDatabaseTableStructure, ListDatabaseCatalog, PreviewDatabaseTable, RunDatabaseQuery, UpdateDatabaseCellsInTab,
+} from '../../../wailsjs/go/main/App';
+import { service } from '../../../wailsjs/go/models';
+import DatabaseFilters, { applyFilters, editFilters, hasOversizedList } from './DatabaseFilters';
+import Dropdown from '../../components/Dropdown';
+import { copyMenuText, pasteMenuText } from '../../components/ContextMenu';
+import { useConfirmation } from '../../components/ConfirmationDialog';
+import { useToast } from '../../components/Toast';
+import { diagnostic, t } from '../../i18n';
+import { formatDatabaseClipboard, maxPasteBytes, parseDatabaseClipboard } from './databaseClipboard';
+import { draftIdentity, previewUpdate, rowIdentity, stageChanges, type DraftRows } from './databaseEdits';
+import { useGridLayout } from './databaseGridLayout';
+import { databaseTabLabel } from './DatabaseTabs';
+import type { DatabaseTab, QueryTab, QueryTransaction, TableTab, TableTarget } from './DatabaseTabs';
+import DatabaseSQLEditor, { type SQLExecutionRange } from './DatabaseSQLEditor';
+import { DatabaseExplainPlan } from './DatabaseExplainPlan';
+import DatabaseSQLLibrary, { sqlLibraryEvent } from './DatabaseSQLLibrary';
+import DatabaseDesign from './DatabaseDesign';
+import { DatabaseExport, DatabaseImport } from './DatabaseTransfer';
+
+const TransferSlot = createContext<HTMLSpanElement | null>(null);
+
+function TransferButtons({ active, onImport, onExport }: { active?: string; onImport?: () => void; onExport?: () => void }) {
+  const slot = useContext(TransferSlot);
+  const buttons = <>
+    <GridTool icon="import" text label={t('导入')} aria-expanded={active === 'import'} disabled={!onImport} onClick={onImport} />
+    <GridTool icon="export" text label={t('导出')} aria-expanded={active === 'export'} disabled={!onExport} onClick={onExport} />
+  </>;
+  return slot ? createPortal(buttons, slot) : buttons;
+}
+
+const schemaEngines = ['postgres', 'sqlserver', 'oracle', 'duckdb'];
+const sqlEngines = ['mysql', 'postgres', 'mariadb', 'sqlite', 'sqlserver'];
+
+function useDatabaseResource<T>(workspaceId: string, load: (requestId: string) => Promise<T>, enabled = true) {
+  const [result, setResult] = useState<{ load: typeof load; revision: number; data?: T; error?: string }>();
+  const [revision, setRevision] = useState(0);
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    let pending = true;
+    const requestId = crypto.randomUUID();
+    void load(requestId).then((data) => {
+      if (alive) setResult({ load, revision, data });
+    }, (failure) => {
+      if (alive) setResult((previous) => ({
+        load, revision, data: previous?.load === load ? previous.data : undefined, error: diagnostic(failure),
+      }));
+    }).finally(() => { pending = false; });
+    return () => {
+      alive = false;
+      if (pending) void CancelDatabaseRequest(workspaceId, requestId).catch(() => {});
+    };
+  }, [workspaceId, load, enabled, revision]);
+  const active = result?.load === load ? result : undefined;
+  const busy = enabled && active?.revision !== revision;
+  return { data: active?.data, error: busy ? undefined : active?.error, busy, revision, refresh: () => setRevision((value) => value + 1) };
+}
+
+const favoriteEvent = 'termferry:database-favorites';
+
+function readFavorites(key: string): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string') : [];
+  } catch { return []; }
+}
+
+export default function DatabaseExplorer({ workspaceId, connection, profileId, profileName, engine, directory, shown, visible,
+  tabs, activeTab, drafts, onOpenTable, onOpenQuery, onShowObjects, onTableView, onSQLChange, onTransactionChange }: {
+  workspaceId: string;
+  connection: service.DatabaseConnectionInfo;
+  profileId: string;
+  profileName: string;
+  engine: string;
+  directory?: HTMLDivElement | null;
+  shown: boolean;
+  visible: boolean;
+  tabs: DatabaseTab[];
+  activeTab?: string;
+  drafts: QueryTab[];
+  onOpenTable(target: TableTarget): void;
+  onOpenQuery(database: string, schema: string, draft?: QueryTab, sql?: string): void;
+  onShowObjects(): void;
+  onTableView(id: string, view: TableTab['view']): void;
+  onSQLChange(id: string, sql: string): void;
+  onTransactionChange(id: string, transaction?: QueryTransaction): void;
+}) {
+  const { readOnly } = useDatabasePolicy();
+  const [creating, setCreating] = useState(false);
+  const [database, setDatabase] = useState(connection.database ?? '');
+  const [schema, setSchema] = useState('');
+  const [filter, setFilter] = useState('');
+  const favoriteKey = 'termferry.database-favorites.' + profileId;
+  const [favorites, setFavorites] = useState(() => readFavorites(favoriteKey));
+  const [catalogView, setCatalogView] = useState<'all' | 'favorites' | 'recent'>('all');
+  const recentKey = 'termferry.database-recent.' + profileId;
+  const [recent, setRecent] = useState(() => readFavorites(recentKey));
+  useEffect(() => setRecent(readFavorites(recentKey)), [recentKey]);
+  const [favoriteError, setFavoriteError] = useState('');
+  useEffect(() => {
+    const refresh = () => setFavorites(readFavorites(favoriteKey));
+    refresh();
+    window.addEventListener(favoriteEvent, refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      window.removeEventListener(favoriteEvent, refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, [favoriteKey]);
+  const [showDrafts, setShowDrafts] = useState(false);
+  const [showSQLLibrary, setShowSQLLibrary] = useState(false);
+  useEffect(() => { if (!shown || !visible) setShowSQLLibrary(false); }, [shown, visible]);
+  const [transferSlot, setTransferSlot] = useState<HTMLSpanElement | null>(null);
+  const selected = tabs.find(({ id }) => id === activeTab);
+  useLayoutEffect(() => {
+    if (!selected) return;
+    setDatabase(selected.database);
+    setSchema(selected.schema ?? '');
+  }, [selected?.id]);
+  useEffect(() => {
+    if (selected?.kind !== 'table') return;
+    const id = JSON.stringify([selected.database, selected.schema, selected.table]);
+    const next = [id, ...readFavorites(recentKey).filter(item => item !== id)].slice(0, 30);
+    setRecent(next);
+    try { localStorage.setItem(recentKey, JSON.stringify(next)); } catch { /* Keep session history available. */ }
+  }, [selected?.id, recentKey]);
+  const view = selected?.kind === 'table' ? selected.view : selected ? 'sql' : 'objects';
+  const [knownDatabases, setKnownDatabases] = useState<string[]>([]);
+  const [knownSchemas, setKnownSchemas] = useState<{ database: string; names: string[] }>();
+  const tableGroup = useRef<HTMLDetailsElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const loadCatalog = useCallback((requestId: string) => {
+    const input = { connectionId: profileId, database, schema, includeRoutines: true };
+    return ListDatabaseCatalog(workspaceId, input, requestId);
+  }, [workspaceId, profileId, database, schema]);
+  const catalog = useDatabaseResource(workspaceId, loadCatalog);
+  useEffect(() => {
+    if (!catalog.data) return;
+    setKnownDatabases(catalog.data.databases ?? []);
+    setKnownSchemas({ database, names: catalog.data.schemas ?? [] });
+  }, [catalog.data, database]);
+  const currentDatabase = catalog.data?.database ?? database;
+  const currentSchema = catalog.data?.schema ?? schema;
+  const ready = !!catalog.data && !catalog.busy && !catalog.error;
+  const tables = ready ? catalog.data?.tables ?? [] : [];
+  const data: (service.DatabaseCatalog & { routines?: service.DatabaseCatalogTable[] }) | undefined = catalog.data;
+  const routines = data?.routines;
+  const visibleRoutines = ready && catalogView === 'all' ? (routines ?? []).filter((item) =>
+    item.name.toLowerCase().includes(filter.trim().toLowerCase())) : [];
+  const isView = (item: service.DatabaseCatalogTable) => item.kind.toLowerCase().includes('view');
+  const currentTable = selected?.kind === 'table' && selected.database === currentDatabase
+    ? tables.find((table) => table.name === selected.table && table.schema === selected.schema) : undefined;
+  const identity = (table: service.DatabaseCatalogTable) => JSON.stringify([currentDatabase, table.schema, table.name]);
+  const isFavorite = (table: service.DatabaseCatalogTable) => favorites.includes(identity(table));
+  const visibleTables = tables.filter((table) => (catalogView === 'all' || (catalogView === 'favorites' ? isFavorite(table) : recent.includes(identity(table)))) &&
+    table.name.toLowerCase().includes(filter.trim().toLowerCase()))
+    .sort((a, b) => catalogView === 'recent' ? recent.indexOf(identity(a)) - recent.indexOf(identity(b))
+      : Number(isFavorite(b)) - Number(isFavorite(a)));
+
+  const groups = [
+    { kind: 'TABLE', title: t('表'), objects: visibleTables.filter((item) => !isView(item)) },
+    { kind: 'VIEW', title: t('视图'), objects: visibleTables.filter(isView) },
+    ...(['mysql', 'mariadb', 'postgres', 'sqlserver', 'oracle'].includes(engine) ? [
+      { kind: 'FUNCTION', title: t('函数'), objects: visibleRoutines.filter((item) => item.kind === 'FUNCTION') },
+      { kind: 'PROCEDURE', title: t('存储过程'), objects: visibleRoutines.filter((item) => item.kind === 'PROCEDURE') },
+    ] : []),
+  ];
+
+  function toggleFavorite(table: service.DatabaseCatalogTable) {
+    const id = identity(table);
+    const current = readFavorites(favoriteKey);
+    try {
+      localStorage.setItem(favoriteKey, JSON.stringify(current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+      window.dispatchEvent(new Event(favoriteEvent));
+      setFavoriteError('');
+    } catch (failure) { setFavoriteError(diagnostic(failure)); }
+  }
+  const favoritesFilter = <div className="db-catalog-views" role="group" aria-label={t('对象范围')}>
+    {(['all', 'favorites', 'recent'] as const).map((mode, index) => <button key={mode} type="button"
+      aria-pressed={catalogView === mode} onClick={() => setCatalogView(mode)}>{[t('全部'), t('收藏'), t('最近')][index]}</button>)}
+  </div>;
+  const objectList = useRef<HTMLDivElement>(null);
+  function highlight(name: string) {
+    const term = filter.trim();
+    const i = name.toLowerCase().indexOf(term.toLowerCase());
+    if (!term || i < 0) return name;
+    return <>{name.slice(0, i)}<mark>{name.slice(i, i + term.length)}</mark>{name.slice(i + term.length)}</>;
+  }
+  function focusObject(direction: number) {
+    const buttons = [...(objectList.current?.querySelectorAll<HTMLButtonElement>('details[open] .db-object') ?? [])];
+    const i = buttons.findIndex(item => item === document.activeElement);
+    const next = i < 0 ? (direction > 0 ? 0 : buttons.length - 1) : i + direction;
+    if (next < 0) search.current?.focus();
+    else buttons[next]?.focus();
+  }
+  const favoriteButton = (table: service.DatabaseCatalogTable) => {
+    const label = t(isFavorite(table) ? '取消收藏 {0}' : '收藏 {0}', table.name);
+    return <button type="button" className="db-favorite" aria-pressed={isFavorite(table)}
+      aria-label={label} title={label} onClick={() => toggleFavorite(table)}>{isFavorite(table) ? '★' : '☆'}</button>;
+  };
+  const databases = [...new Set([...(catalog.data?.databases ?? knownDatabases), currentDatabase].filter(Boolean))];
+  const schemas = [...new Set([currentSchema, ...(catalog.data?.schemas ?? (knownSchemas?.database === database ? knownSchemas.names : []))])];
+  const emptyCatalogMessage = t(filter.trim() || catalogView !== 'all' ? '没有匹配的对象。' : '当前库没有对象。');
+
+  const confirm = useConfirmation();
+  async function chooseDatabase(name: string) {
+    if (name !== currentDatabase && tabs.some((tab) => tab.kind === "query" && tab.transaction && tab.database === currentDatabase) && !await confirm({
+      title: t("切换数据库"), message: t("当前库有未结束或状态未知的事务。事务仍保留在原查询标签，切换数据库不会提交。"), actionLabel: t("切换"),
+    })) return;
+    if (name !== currentDatabase) {
+      setDatabase(name);
+      setSchema('');
+    }
+    onShowObjects();
+  }
+
+  function chooseObject(table: service.DatabaseCatalogTable) {
+    onOpenTable({ connectionId: profileId, database: currentDatabase, schema: table.schema, table: table.name });
+  }
+
+  function chooseSchema(name: string) {
+    if (name === currentSchema) return;
+    setSchema(name);
+    onShowObjects();
+  }
+
+  const schemaDropdown = <Dropdown inline aria-label="Schema" value={currentSchema} onValueChange={chooseSchema}>
+    {schemas.map((name) => <option key={name} value={name}>{name || t('选择 Schema')}</option>)}
+  </Dropdown>;
+
+  const catalogPanel = <aside className="db-catalog" aria-label={t('库表导航')}>
+      <div className="db-catalog-fields">
+        <span className="db-location">{[profileName, currentDatabase, currentSchema !== currentDatabase && currentSchema].filter(Boolean).join(' / ')}</span>
+        <label className="field"><span className="field-label">{t('数据库')}</span>
+          <Dropdown inline aria-label={t('数据库')} value={currentDatabase} onValueChange={chooseDatabase}>
+            {!currentDatabase && <option value="">{t('选择数据库')}</option>}
+            {databases.map((name) => <option key={name} value={name}>{name}</option>)}
+          </Dropdown>
+        </label>
+        {schemaEngines.includes(engine) && <label className="field"><span className="field-label">Schema</span>
+          {schemaDropdown}
+        </label>}
+        <div className="db-catalog-search">
+          <input ref={search} className="input" aria-label={t('筛选对象')} placeholder={t('筛选对象')} value={filter}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === 'Enter' && visibleTables.length) chooseObject(visibleTables[0]);
+              if (event.key === 'Escape') setFilter('');
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                focusObject(event.key === 'ArrowDown' ? 1 : -1);
+              }
+            }}
+            onChange={(event) => setFilter(event.target.value)} />
+          <button className="btn btn-ghost btn-sm" type="button" title={t('刷新库表')} aria-label={t('刷新库表')}
+            onClick={catalog.refresh} disabled={catalog.busy}>↻</button>
+        </div>
+        {favoritesFilter}
+      </div>
+      {catalog.error && <p className="alert alert-error" role="alert">{catalog.error}</p>}
+      {catalog.busy ? <p className="db-message" role="status">{t('正在读取库表…')}</p>
+        : !catalog.error && !visibleTables.length && !visibleRoutines.length && <p className="db-message" role="status">{emptyCatalogMessage}</p>}
+      <div className="db-object-list" ref={objectList} onKeyDown={e => {
+        if (e.key === 'Escape') search.current?.focus();
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          focusObject(e.key === 'ArrowDown' ? 1 : -1);
+        }
+      }}>
+        {groups.map(({ kind, title, objects }) => <details key={JSON.stringify([currentDatabase, currentSchema, kind])}
+          ref={kind === 'TABLE' ? tableGroup : undefined} data-group={kind} open={!!filter.trim() || catalogView !== 'all' || kind === 'TABLE' || kind === 'VIEW' && !tables.some((item) => !isView(item))}>
+          <summary>{title} ({objects.length})</summary>
+          {objects.map((item) => kind === 'FUNCTION' || kind === 'PROCEDURE'
+            ? <div className="db-routine" key={identity(item)}>{item.name}</div>
+            : <div key={identity(item)} className="db-object-row">
+              <button type="button" className="db-object" aria-pressed={currentTable === item} onClick={event => { if (!event.detail) chooseObject(item); }} onDoubleClick={() => chooseObject(item)}>
+                <span className="db-object-icon" data-kind={kind.toLowerCase()} aria-label={title} />
+                <span title={item.name}>{highlight(item.name)}</span>
+              </button>{favoriteButton(item)}
+            </div>)}
+        </details>)}
+      </div>
+    </aside>;
+
+  return <div hidden={!shown} className={`db-explorer${directory ? ' db-explorer-embedded' : ''}`}>
+    {directory ? createPortal(<div className="db-directory-catalog">{catalogPanel}</div>, directory) : catalogPanel}
+    <section className="db-explorer-main" aria-label={t('数据库对象')}>
+      <div className="db-explorer-bar">
+        <div className="db-view-tabs" role="group" aria-label={t('数据库视图')}>
+          <button type="button" aria-pressed={view === 'objects'} onClick={onShowObjects}>{t('对象')}</button>
+          {selected?.kind === 'table' && (['data', 'structure'] as const).map((item) =>
+            <button type="button" key={item} aria-pressed={view === item}
+              onClick={() => onTableView(selected.id, item)}>{t(item === 'data' ? '数据' : '结构')}</button>)}
+          {sqlEngines.includes(engine) && <GridTool icon="query" text label={t('新建查询')}
+            onClick={() => onOpenQuery(currentDatabase, currentSchema)} />}
+          {sqlEngines.includes(engine) && <GridTool icon="history" label={t('SQL 历史与收藏')} onClick={() => setShowSQLLibrary(true)} />}
+          <button type="button" onClick={() => {
+            onShowObjects();
+            setCatalogView('all');
+            setFilter('');
+            if (tableGroup.current) tableGroup.current.open = true;
+            search.current?.focus();
+          }}>{t('打开表')}</button>
+          {!readOnly && ['mysql', 'postgres'].includes(engine) && <GridTool icon="add" text label={t('新建表')}
+            disabled={!ready || !currentDatabase} onClick={() => setCreating(true)} />}
+          <span ref={setTransferSlot} style={{ display: 'contents' }}>
+            {view !== 'data' && view !== 'sql' && <TransferButtons />}
+          </span>
+          {!!drafts.length && <button type="button" aria-expanded={showDrafts}
+            onClick={() => setShowDrafts(!showDrafts)}>{t('恢复 SQL 草稿')}</button>}
+        </div>
+      </div>
+      {shown && visible && !readOnly && creating && <DatabaseCreateTable workspaceId={workspaceId}
+        key={JSON.stringify([workspaceId, profileId, currentDatabase, currentSchema])}
+        target={{ connectionId: profileId, database: currentDatabase, schema: currentSchema }}
+        onClose={() => setCreating(false)} onCreated={target => {
+          setCreating(false);
+          setFilter('');
+          setCatalogView('all');
+          catalog.refresh();
+          onOpenTable(target);
+        }} />}
+      {shown && visible && showSQLLibrary && <DatabaseSQLLibrary profileId={profileId} profileName={profileName}
+        current={selected?.kind === 'query' ? selected : undefined}
+        onClose={() => setShowSQLLibrary(false)} onOpen={(record) => {
+          setShowSQLLibrary(false);
+          onOpenQuery(record.database, record.schema, undefined, record.sql);
+        }} />}
+      {showDrafts && !!drafts.length && <div className="db-sql-drafts" role="group" aria-label={t('已保留的 SQL 草稿')}>
+        {drafts.map((draft) => <button key={draft.id} type="button" className="btn btn-sm" onClick={() => {
+          setShowDrafts(false);
+          onOpenQuery(draft.database, draft.schema ?? '', draft);
+        }}>{databaseTabLabel(draft, '')}</button>)}
+      </div>}
+      {favoriteError && <p className="alert alert-error" role="alert">{favoriteError}</p>}
+      {view === 'objects' ? <div className="db-grid-output">
+        {catalog.error ? <p className="alert alert-error db-result-message" role="alert">{catalog.error}</p>
+          : catalog.busy ? <p className="db-message" role="status">{t('正在读取库表…')}</p>
+          : <Grid columns={[t('名称'), t('类型'), 'Schema', t('收藏')]} emptyMessage={emptyCatalogMessage}
+            rows={[...visibleTables.map((table) => [<button type="button" className="db-list-object" onClick={event => { if (!event.detail) chooseObject(table); }} onDoubleClick={() => chooseObject(table)}>
+              <span className="db-object-icon" data-kind={table.kind} aria-hidden="true" />{table.name}
+            </button>, t(table.kind.toLowerCase().includes('view') ? '视图' : '表'), table.schema || '—', favoriteButton(table)]),
+              ...visibleRoutines.map((item) => [item.name, t(item.kind === 'FUNCTION' ? '函数' : '存储过程'), item.schema, '—'])]} />}
+      </div> : null}
+      <TransferSlot.Provider value={transferSlot}>{tabs.map((tab) => {
+        const shown = activeTab === tab.id;
+        return <DatabaseTabScope.Provider key={tab.id} value={{ workspaceId, profileId, tabId: tab.id }}>
+          <div className="db-tab-content" hidden={!shown}>
+          {tab.kind === 'table' ? <DatabaseTable engine={engine} workspaceId={workspaceId} table={tab}
+            view={tab.view} visible={visible && shown} />
+            : <SQLQuery key={JSON.stringify([workspaceId, profileId, tab.database, tab.schema, engine])} workspaceId={workspaceId} database={tab.database} schema={tab.schema ?? ''} engine={engine}
+              profileId={profileId} sql={tab.sql} visible={visible && shown} transaction={tab.transaction}
+              onTransactionChange={(transaction) => onTransactionChange(tab.id, transaction)}
+              catalogRevision={catalog.revision} onSQLChange={(sql) => onSQLChange(tab.id, sql)} />}
+          </div>
+        </DatabaseTabScope.Provider>;
+      })}</TransferSlot.Provider>
+    </section>
+  </div>;
+}
+
+function DatabaseTable({ engine, workspaceId, table, view, visible }: {
+  engine: string;
+  workspaceId: string; table: TableTarget; view: TableTab['view']; visible: boolean;
+}) {
+  const { readOnly } = useDatabasePolicy();
+  const { connectionId, database, schema, table: name } = table;
+  const loadStructure = useCallback((requestId: string) => GetDatabaseTableStructure(workspaceId, {
+    connectionId, database, schema, table: name,
+  }, requestId), [workspaceId, connectionId, database, schema, name]);
+  const structure = useDatabaseResource(workspaceId, loadStructure);
+  return <>
+    <div className="db-structure" hidden={view !== 'structure'}>
+      {structure.error && <p className="alert alert-error db-result-message" role="alert">{structure.error}</p>}
+      {structure.data ? <>
+        {!readOnly && ['mysql', 'postgres'].includes(engine) && <DatabaseDesign key={JSON.stringify([workspaceId, engine, connectionId, database, schema, name])} workspaceId={workspaceId} target={table} structure={structure.data} refresh={structure.refresh} visible={visible && view === 'structure'} />}
+        <StructureTables structure={structure.data} target={{ ...table, engine }} />
+      </> : structure.busy && <p className="db-result-message" role="status">{t('正在读取结构…')}</p>}
+    </div>
+    <TablePreview key={JSON.stringify([workspaceId, engine, connectionId, database, schema, name])} engine={engine} workspaceId={workspaceId} table={table} structure={structure.data}
+      shown={view === 'data'} visible={visible && view === 'data'} />
+  </>;
+}
+
+function TablePreview({ engine, workspaceId, table, structure, shown, visible }: {
+  engine: string;
+  workspaceId: string;
+  table: TableTarget;
+  structure?: service.DatabaseTableStructure;
+  visible: boolean;
+  shown: boolean;
+}) {
+  const confirm = useConfirmation();
+  const { readOnly, confirmWrites } = useDatabasePolicy();
+  const [findOpen, setFindOpen] = useState(false);
+  const [visited, setVisited] = useState(shown);
+  useEffect(() => { if (shown) setVisited(true); }, [shown]);
+  const [offsets, setOffsets] = useState([0]);
+  const offset = offsets[offsets.length - 1];
+  const [limit, setLimit] = useState(50);
+  const [criteria, setCriteria] = useState<{ orGroups?: boolean; filters: service.DatabasePreviewFilter[]; sorts: service.DatabasePreviewSort[] }>({ filters: [], sorts: [] });
+  const [draftFilters, setDraftFilters] = useState(() => editFilters([]));
+  const [draftSorts, setDraftSorts] = useState<service.DatabasePreviewSort[]>([]);
+  const [queryOptions, setQueryOptions] = useState(false);
+  const { connectionId, database, schema, table: name } = table;
+  const load = useCallback((requestId: string) => PreviewDatabaseTable(workspaceId, service.DatabasePreviewInput.createFrom({
+    connectionId, database, schema, table: name, offset, limit, ...criteria,
+  }), requestId), [workspaceId, connectionId, database, schema, name, offset, limit, criteria]);
+  const [transfer, setTransfer] = useState<'export' | 'import'>();
+  const [transferBusy, setTransferBusy] = useState(false);
+  useDatabaseActivity('transfer', transferBusy);
+  const canImport = !readOnly && ['postgres', 'mysql', 'mariadb'].includes(engine);
+  const page = useDatabaseResource(workspaceId, load, shown || visited);
+  const preferences = useGridLayout(engine, table, page.data?.columns);
+  const { layout } = preferences;
+  const primary = page.data?.editing?.key ?? structure?.indexes?.find(index => index.primary)?.columns ?? [];
+  const structureColumns = structure?.columns ?? [];
+  const availableColumns = structureColumns.length ? structureColumns : page.data?.columns ?? [];
+  const appendEditing = readOnly ? undefined : page.data?.editing;
+  const rowCount = page.data?.rows?.length ?? 0;
+
+  const latestPage = useRef(page);
+  latestPage.current = page;
+  const writes = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    const pending = writes.current;
+    return () => {
+      for (const requestId of pending) void CancelDatabaseRequest(workspaceId, requestId).catch(() => {});
+      pending.clear();
+    };
+  }, [workspaceId]);
+
+  const [drafts, setDrafts] = useState<DraftRows>(new Map());
+  const [review, setReview] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [failureField, setFailureField] = useState('');
+  const [uncertainInserts, setUncertainInserts] = useState<string[]>([]);
+  const needsReconciliation = uncertainInserts.some(id => drafts.has(id));
+  const [adding, setAdding] = useState(false);
+  const [insertValues, setInsertValues] = useState<Record<string, string | null | undefined>>({});
+  const [appendPaste, setAppendPaste] = useState<AppendPaste>();
+  useDatabaseActivity('draft', drafts.size > 0 || adding || !!appendPaste);
+  useDatabaseActivity('saving', saving);
+  const clipboardRead = useRef(0);
+  const [selectedRows, setSelectedRows] = useState<{ result: service.DatabaseQueryResult; indexes: number[] }>();
+  useLayoutEffect(() => {
+    setAppendPaste(undefined);
+    setSelectedRows(undefined);
+  }, [page.data, layout.frozen]);
+  useLayoutEffect(() => () => { clipboardRead.current++; }, [page.data, visible, layout.frozen]);
+
+  async function stageRows(result: service.DatabaseQueryResult, rows: service.DatabaseRowChange[]) {
+    if (latestPage.current.data !== result || latestPage.current.busy || writes.current.size) {
+      throw new Error(t('数据页已变化，请重新选择。'));
+    }
+    setDrafts(current => stageChanges(current, rows));
+  }
+
+  function undo(id: string, column?: string) {
+    if (writes.current.size) return;
+    const next = new Map(drafts);
+    const row = next.get(id);
+    const changes = row?.changes?.filter(cell => cell.column !== column);
+    if (row && column !== undefined && changes?.length) next.set(id, service.DatabaseRowChange.createFrom({ ...row, changes }));
+    else next.delete(id);
+    setDrafts(next);
+    if (!next.size) {
+      setReview(false);
+      setFailure('');
+    }
+  }
+
+  function startInsert() {
+    const editing = page.data?.editing;
+    if (!editing?.canInsert) return;
+    setInsertValues(Object.fromEntries((editing.requiredColumns ?? []).map((column) => [column, ''])));
+    clipboardRead.current++;
+    setAppendPaste(undefined);
+    setAdding(true);
+    setFailure('');
+    setFailureField('');
+  }
+
+  function startCopy() {
+    const selection = selectedRows;
+    if (selection?.result !== page.data || selection?.indexes.length !== 1 || !page.data?.editing?.canInsert) return;
+    const row = page.data.rows[selection.indexes[0]];
+    const fields = page.data.columns ?? [];
+    if (!row) return;
+    const values = Object.fromEntries((page.data.editing.insertColumns ?? []).map((column) => {
+      const index = fields.findIndex((field) => field.name === column);
+      return [column, index >= 0 ? row[index] : undefined];
+    }));
+    setInsertValues(values);
+    clipboardRead.current++;
+    setAppendPaste(undefined);
+    setAdding(true);
+    setFailure('');
+    setFailureField('');
+  }
+
+  function stageInsert(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const editing = page.data?.editing;
+    if (!editing?.canInsert || saving) return;
+    const required = editing.requiredColumns ?? [];
+    const missing = required.find((column) => insertValues[column] == null);
+    if (missing) {
+      setFailure(t('字段 {0} 为必填项。', missing));
+      setFailureField(missing);
+      return;
+    }
+    const values = Object.fromEntries(Object.entries(insertValues).filter(([, value]) => value !== undefined).map(([column, value]) =>
+      [column, service.DatabaseWriteValue.createFrom({ null: value === null, value: value ?? '' })]));
+    const id = crypto.randomUUID();
+    const row = service.DatabaseRowChange.createFrom({ operation: 'insert', key: {}, changes: [], values }) as service.DatabaseRowChange & { draftId?: string };
+    row.draftId = id;
+    setDrafts((current) => new Map(current).set(draftIdentity(row), row));
+    setAdding(false);
+    setInsertValues({});
+    setFailure('');
+    setFailureField('');
+  }
+
+  async function startPasteAppend() {
+    const editing = page.data?.editing;
+    if (!page.data || !editing?.canInsert || saving || page.busy || page.error) return;
+    const read = ++clipboardRead.current;
+    setAppendPaste(undefined);
+    try {
+      const text = await pasteMenuText();
+      if (read !== clipboardRead.current || latestPage.current.busy || !text.length) return;
+      if (text.length > maxPasteBytes || new TextEncoder().encode(text).byteLength > maxPasteBytes) {
+        setFailure(t('剪贴板数据超过 2 MiB。'));
+        return;
+      }
+      const values = parseDatabaseClipboard(text);
+      if (!values) {
+        setFailure(t('请粘贴列数一致的表格数据，最多 1000 行、2000 个单元格。'));
+        return;
+      }
+      const fields = new Set(page.data.columns.map(field => field.name));
+      const header = values.length > 1 && values[0].every(value => value !== null && fields.has(value));
+      setAppendPaste({ values, header, mapping: appendMapping(values[0], header, page.data, layout.frozen) });
+      setAdding(false);
+      setFailure('');
+      setFailureField('');
+    } catch (error) {
+      if (read === clipboardRead.current) setFailure(diagnostic(error));
+    }
+  }
+
+  function setAppendHeader(header: boolean) {
+    if (!page.data || !appendPaste) return;
+    setAppendPaste({ ...appendPaste, header, mapping: appendMapping(appendPaste.values[0], header, page.data, layout.frozen) });
+    setFailure('');
+  }
+
+  async function stageAppend() {
+    const editing = page.data?.editing;
+    if (!appendPaste || !editing?.canInsert || saving) return;
+    const rows = appendPaste.values.slice(appendPaste.header ? 1 : 0);
+    const columns = appendPaste.mapping.filter(Boolean);
+    if (!rows.length) {
+      setFailure(t('首行是字段名时，至少还需要一行数据。'));
+      return;
+    }
+    if (!columns.length) {
+      setFailure(t('请至少映射一个可写字段。'));
+      return;
+    }
+    const duplicate = columns.find((column, index) => columns.indexOf(column) !== index);
+    if (duplicate) {
+      setFailure(t('字段 {0} 只能映射一次。', duplicate));
+      setFailureField(duplicate);
+      return;
+    }
+    const required = editing.requiredColumns ?? [];
+    const unmapped = required.find((column) => !columns.includes(column));
+    if (unmapped) {
+      setFailure(t('必填字段 {0} 尚未映射。', unmapped));
+      setFailureField(unmapped);
+      return;
+    }
+    for (const [rowIndex, row] of rows.entries()) {
+      for (const [columnIndex, column] of appendPaste.mapping.entries()) {
+        if (column && required.includes(column) && row[columnIndex] === null) {
+          setFailure(t('第 {0} 行的必填字段 {1} 不能为 NULL。', rowIndex + (appendPaste.header ? 2 : 1), column));
+          setFailureField(column);
+          return;
+        }
+      }
+    }
+    const read = clipboardRead.current;
+    if (!await confirm({
+      title: t('从 Excel 追加记录'),
+      message: t('将暂存 {0} 行新增记录；统一提交时会在当前表追加这 {0} 行。', rows.length),
+      actionLabel: t('暂存新增'),
+    })) return;
+    if (read !== clipboardRead.current || latestPage.current.data !== page.data || latestPage.current.busy || writes.current.size) return;
+    const additions = rows.map((row, rowIndex) => {
+      const values = Object.fromEntries(appendPaste.mapping.flatMap((column, columnIndex) => column ? [[column,
+        service.DatabaseWriteValue.createFrom({ null: row[columnIndex] === null, value: row[columnIndex] ?? '' })]] : []));
+      const addition = service.DatabaseRowChange.createFrom({ operation: 'insert', key: {}, changes: [], values }) as
+        service.DatabaseRowChange & { draftId?: string; sourceRow?: number };
+      addition.draftId = crypto.randomUUID();
+      // Wails binding files are generated and intentionally ignored. Assign the
+      // transport-only field after construction so both existing and freshly
+      // generated bindings preserve it in the JSON request.
+      addition.sourceRow = rowIndex + (appendPaste.header ? 2 : 1);
+      return addition;
+    });
+    setDrafts((current) => {
+      const next = new Map(current);
+      for (const row of additions) next.set(draftIdentity(row), row);
+      return next;
+    });
+    setAppendPaste(undefined);
+    setFailure('');
+    setFailureField('');
+  }
+
+  function stageDelete() {
+    if (saving || !page.data?.editing?.canDelete || selectedRows?.result !== page.data || !selectedRows.indexes.length) return;
+    const fields = page.data.columns ?? [];
+    const keyIndexes = page.data.editing.key.map((column) => fields.findIndex((field) => field.name === column));
+    if (keyIndexes.some((index) => index < 0)) return;
+    setDrafts((current) => {
+      const next = new Map(current);
+      for (const index of selectedRows.indexes) {
+        const values = page.data!.rows[index];
+        if (!values) continue;
+        const key = Object.fromEntries(page.data!.editing!.key.map((column, keyIndex) => [column, values[keyIndexes[keyIndex]] as string]));
+        const before = Object.fromEntries(fields.map((field, fieldIndex) => [field.name,
+          service.DatabaseWriteValue.createFrom({ null: values[fieldIndex] === null, value: values[fieldIndex] ?? '' })]));
+        next.set(rowIdentity(key), service.DatabaseRowChange.createFrom({ operation: 'delete', key, changes: [], before }));
+      }
+      return next;
+    });
+    setSelectedRows(undefined);
+    setFailure('');
+    setFailureField('');
+  }
+
+  async function commit() {
+    if (readOnly || needsReconciliation || !drafts.size || writes.current.size || page.busy || !page.data?.editing || page.error) return;
+    const requestId = crypto.randomUUID();
+    clipboardRead.current++;
+    writes.current.add(requestId);
+    setSaving(true);
+    setFailure('');
+    setFailureField('');
+    try {
+      const rows = [...drafts.values()];
+      const deletes = rows.filter(row => row.operation === 'delete').length;
+      if (confirmWrites && (deletes || rows.length > 1) && !await confirm({
+        title: t('确认提交修改'), danger: !!deletes, actionLabel: t('提交'),
+        message: t('将向 {0} 提交 {1} 行修改，其中删除 {2} 行。', [database, schema, name].filter(Boolean).join('.'), rows.length, deletes),
+      })) return;
+      if (!writes.current.has(requestId)) return;
+      const input = service.DatabaseBatchEditInput.createFrom({
+        connectionId, database, schema, table: name, rows,
+      });
+      // Generated bindings only retain known fields while constructing nested
+      // values. Restore the spreadsheet source rows for actionable backend
+      // errors without checking generated files into source control.
+      input.rows.forEach((row, index) => {
+        const sourceRow = (rows[index] as typeof row & { sourceRow?: number }).sourceRow;
+        if (sourceRow) (row as typeof row & { sourceRow?: number }).sourceRow = sourceRow;
+      });
+      await UpdateDatabaseCellsInTab(workspaceId, input, requestId);
+      if (!writes.current.has(requestId)) return;
+      setDrafts(new Map());
+      setReview(false);
+      latestPage.current.refresh();
+    } catch (error) {
+      if (writes.current.has(requestId)) {
+        const raw = String(error);
+        // A lost COMMIT acknowledgement can mean the INSERT already succeeded.
+        // Never replay those drafts, even when the table has no unique business key.
+        const unknownCommit = /^(?:Error: )?\[DB_EDIT_COMMIT_UNKNOWN\]\s*/;
+        if (unknownCommit.test(raw)) {
+          setUncertainInserts([...drafts].filter(([, row]) => row.operation === 'insert').map(([id]) => id));
+        }
+        setFailure(diagnostic(raw.replace(unknownCommit, '')));
+        setFailureField(/字段 "([^"]+)"/.exec(raw)?.[1] ?? '');
+      }
+    } finally {
+      if (writes.current.delete(requestId)) setSaving(false);
+    }
+  }
+
+  function cancelCommit() {
+    for (const requestId of writes.current) void CancelDatabaseRequest(workspaceId, requestId).catch(() => {});
+  }
+
+  function setSorts(sorts: service.DatabasePreviewSort[]) {
+    setOffsets([0]);
+    setCriteria((current) => ({ ...current, sorts }));
+    setDraftSorts(sorts);
+  }
+
+  function applyCriteria(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (hasOversizedList(draftFilters)) return;
+    setOffsets([0]);
+    setCriteria({ ...applyFilters(draftFilters), sorts: draftSorts.filter(({ column }) => column) });
+    setQueryOptions(false);
+  }
+
+  const columnOptions = [<option key="" value="">{t('选择字段')}</option>,
+    ...availableColumns.map(({ name }) => <option key={name} value={name}>{name}</option>)];
+  const toggleExport = visible && !transferBusy && !page.busy && page.data && !page.error
+    ? () => setTransfer(transfer === 'export' ? undefined : 'export') : undefined;
+  const toggleImport = visible && canImport && !transferBusy && !saving && !drafts.size && !adding && !appendPaste
+    ? () => setTransfer(transfer === 'import' ? undefined : 'import') : undefined;
+  return <div className="db-result-pane" hidden={!shown}>
+    {visible && <TransferButtons active={transfer} onImport={toggleImport} onExport={toggleExport} />}
+    <div className="db-data-toolbar db-data-tools">
+      <GridTool icon="refresh" label={t('刷新')} onClick={page.refresh} disabled={page.busy} />
+      <GridTool icon="search" label={t('查找当前页')} aria-expanded={findOpen} onClick={() => setFindOpen(!findOpen)} disabled={!page.data} />
+      <GridTool icon="filter" text label={t('筛选与排序') + (criteria.filters.length + criteria.sorts.length > 0
+        ? ' · ' + (criteria.filters.length + criteria.sorts.length) : '')} aria-expanded={queryOptions} onClick={() => {
+        if (!queryOptions) {
+          setDraftFilters(editFilters(criteria.filters, criteria.orGroups));
+          setDraftSorts(criteria.sorts);
+        }
+        setQueryOptions(!queryOptions);
+      }} />
+      {!!criteria.filters.length && <button className="btn btn-sm btn-ghost" type="button" onClick={() => {
+        setDraftFilters(editFilters([]));
+        setOffsets([0]);
+        setCriteria((current) => ({ ...current, filters: [], orGroups: false }));
+      }}>{t('清除筛选')}</button>}
+      {!!criteria.sorts.length && <button className="btn btn-sm btn-ghost" type="button"
+        onClick={() => setSorts([])}>{t('清除排序')}</button>}
+      {page.data && <>
+        {!!primary.length && primary.every(key => page.data?.columns?.some(c => c.name === key)) &&
+          <GridTool icon="pin" data-group-start label={t('冻结主键')} onClick={() => preferences.update({ ...layout, frozen: [...primary] })} />}
+        {!!layout.frozen.length && <GridTool icon="unpin" label={t('取消冻结')}
+          onClick={() => preferences.update({ ...layout, frozen: [] })} />}
+        <GridTool icon="reset" label={t('重置列布局')} onClick={preferences.reset} />
+        {preferences.failed && <span role="alert">{t('无法保存列布局，本次更改仅在当前标签有效。')}</span>}
+      </>}
+      {!readOnly && page.data?.editing?.canInsert && <GridTool icon="add" data-group-start label={t('新增记录')} text disabled={saving || page.busy} onClick={startInsert} />}
+      {!readOnly && page.data?.editing?.canInsert && <GridTool icon="paste" label={t('从 Excel 追加')} text disabled={saving || page.busy}
+        onClick={() => void startPasteAppend()} />}
+      {!readOnly && page.data?.editing?.canInsert && <GridTool icon="copy" label={t('复制已选行')} disabled={saving || page.busy || selectedRows?.indexes.length !== 1 || selectedRows.result !== page.data}
+        onClick={startCopy} />}
+      {!readOnly && page.data?.editing?.canDelete && <GridTool icon="remove" data-danger label={t('删除已选 {0} 行', selectedRows?.indexes.length ?? 0)}
+        disabled={saving || page.busy || !selectedRows?.indexes.length || selectedRows.result !== page.data} onClick={stageDelete} />}
+      {!!drafts.size && <>
+        <button className="btn btn-sm" type="button" aria-expanded={review} onClick={() => setReview(!review)}>
+          {t('SQL 预览')} · {t('已暂存 {0} 行。', drafts.size)}</button>
+        <GridTool icon="undo" label={t('撤销')} disabled={saving} onClick={() => {
+          const [id, row] = [...drafts].at(-1)!;
+          undo(id, row.operation === 'update' || !row.operation ? row.changes?.at(-1)?.column : undefined);
+        }} />
+        <button className="btn btn-sm btn-primary" type="button" disabled={readOnly || needsReconciliation || saving || page.busy || !!page.error || !page.data?.editing}
+          onClick={() => void commit()}>{t(saving ? '正在提交…' : '统一提交')}</button>
+        {saving && <button className="btn btn-sm btn-ghost" type="button" onClick={cancelCommit}>{t('取消提交')}</button>}
+      </>}
+    </div>
+    {transfer === 'export' && <DatabaseExport onBusyChange={setTransferBusy} workspaceId={workspaceId} engine={engine} visible={visible} tableName={name}
+      sources={[
+        { value: 'filtered', label: t('全部筛选结果'), data: !page.busy && page.data && !page.error ? {
+          preview: service.DatabasePreviewInput.createFrom({ connectionId, database, schema, table: name, ...criteria }),
+        } : undefined },
+        { value: 'selected', label: t('选中行'), data: !page.busy && page.data && !page.data.truncated && selectedRows?.result === page.data && selectedRows.indexes.length
+          ? { columns: page.data.columns, rows: selectedRows.indexes.map(index => page.data!.rows[index]) } : undefined },
+      ]} />}
+    {transfer === 'import' && (!readOnly || transferBusy) && <DatabaseImport onBusyChange={setTransferBusy} confirmApply={confirmWrites ? count => confirm({
+      title: t('确认导入'), actionLabel: t('确认导入'), danger: true,
+      message: t('将向数据库 {0} 导入 {1} 行或语句。', database, count),
+    }) : undefined} workspaceId={workspaceId} visible={visible} target={table} engine={engine} onImported={page.refresh} />}
+
+    {failure && <p role="alert" className="alert alert-error db-result-message">{failure}</p>}
+    {needsReconciliation && <div className="db-result-message">
+      {t('提交结果未知，请刷新核对。为避免重复新增，原新增草稿已禁止重提。')}
+      <button className="btn btn-sm" type="button" onClick={() => {
+        setDrafts(current => {
+          const next = new Map(current);
+          for (const id of uncertainInserts) next.delete(id);
+          return next;
+        });
+        setUncertainInserts([]);
+        setFailure('');
+        page.refresh();
+      }}>{t('移除结果未知的新增草稿并刷新')}</button>
+    </div>}
+    {appendPaste && appendEditing && <section className="db-paste-append" aria-label={t('从 Excel 追加记录')}>
+      <header><strong>{t('从 Excel 追加记录')}</strong><span>{t('共识别 {0} 行、{1} 列。', appendPaste.values.length, appendPaste.values[0].length)}</span></header>
+      <span className="db-message">{t('空白单元格写入空串，\\N 写入 NULL。')}</span>
+      <label className="db-form-check"><input type="checkbox" checked={appendPaste.header} disabled={saving}
+        onChange={(event) => setAppendHeader(event.target.checked)} />{t('首行是字段名')}</label>
+      <div className="db-paste-mapping">
+        {appendPaste.mapping.map((column, index) => <label className="field" key={index}>
+          <span className="field-label">{t('第 {0} 列', index + 1)}{appendPaste.header && ` · ${String(appendPaste.values[0][index] ?? 'NULL')}`}</span>
+          <Dropdown inline disabled={saving || page.busy} aria-label={t('第 {0} 列映射', index + 1)} value={column} onValueChange={(value) => {
+            setAppendPaste((current) => current && { ...current, mapping: current.mapping.map((item, i) => i === index ? value : item) });
+            setFailure('');
+            setFailureField('');
+          }}>
+            <option value="">{t('跳过（使用默认值）')}</option>
+            {(appendEditing.insertColumns ?? []).map((name) => <option key={name} value={name}>{name}</option>)}
+          </Dropdown>
+        </label>)}
+      </div>
+      <p className="db-paste-preview">{t('预览')}：{appendPaste.values.slice(appendPaste.header ? 1 : 0, (appendPaste.header ? 1 : 0) + 3).map((row, index) =>
+        <span key={index}>{row.map((value) => value === null ? 'NULL' : JSON.stringify(value)).join(' · ')}</span>)}</p>
+      <div className="db-form-actions"><button className="btn btn-sm btn-ghost" type="button" disabled={saving}
+        onClick={() => { setAppendPaste(undefined); setFailure(''); setFailureField(''); }}>{t('取消')}</button>
+        <button className="btn btn-sm btn-primary" type="button" disabled={saving || page.busy || !!page.error} onClick={() => void stageAppend()}>{t('暂存新增 {0} 行', appendPaste.values.length - (appendPaste.header ? 1 : 0))}</button></div>
+    </section>}
+    {!readOnly && adding && page.data?.editing && <form className="db-insert-form" onSubmit={stageInsert}>
+      <header><strong>{t('新增记录')}</strong><span>{t('留空使用默认值；NULL 与默认值不同。')}</span></header>
+      {(page.data.editing.insertColumns ?? []).map((column) => {
+        const field = structureColumns.find((item) => item.name === column);
+        const value = insertValues[column];
+        const required = (page.data!.editing!.requiredColumns ?? []).includes(column);
+        return <label className="field" key={column}><span className="field-label">{column}{required ? ' *' : ''}{field?.default !== undefined ? ` · ${t('默认值')} ${field.default}` : ''}</span>
+          <div className="db-insert-value">
+            <Dropdown inline aria-label={t('字段 {0} 的写入方式', column)} value={value === undefined ? 'default' : value === null ? 'null' : 'value'}
+              onValueChange={(mode) => setInsertValues((current) => ({ ...current, [column]: mode === 'default' ? undefined : mode === 'null' ? null : current[column] ?? '' }))}>
+              <option value="value">{t('值')}</option>{!required && <option value="null">NULL</option>}<option value="default">{t('默认值')}</option>
+            </Dropdown>
+            <input className="input" aria-label={column} value={typeof value === 'string' ? value : ''} disabled={value === undefined || value === null}
+              onChange={(event) => setInsertValues((current) => ({ ...current, [column]: event.target.value }))} />
+          </div>
+        </label>;
+      })}
+      <div className="db-form-actions"><button className="btn btn-sm btn-ghost" type="button" onClick={() => setAdding(false)}>{t('取消')}</button>
+        <button className="btn btn-sm btn-primary" type="submit">{t('暂存新增')}</button></div>
+    </form>}
+    {review && !!drafts.size && <div className="db-edit-review">
+      {[...drafts].map(([id, row]) => <section key={id}>
+        <strong>{row.operation === 'insert' ? t('新增记录') : row.operation === 'delete' ? t('删除记录') : JSON.stringify(row.key)}</strong>
+        <button className="btn btn-sm" type="button" disabled={saving} onClick={() => undo(id)}>{t('撤销')}</button>
+        {(row.changes ?? []).map(cell => <div key={cell.column}>{cell.column} · {t('原值')} {cell.before == null ? 'NULL' : JSON.stringify(cell.before)} → {t('新值')} {cell.value == null ? 'NULL' : JSON.stringify(cell.value)}</div>)}
+        {row.operation === 'insert' && Object.entries(row.values ?? {}).map(([column, value]) => <div key={column} className={failureField === column ? 'db-draft-cell-error' : undefined}>{column} · {value.null ? 'NULL' : JSON.stringify(value.value)}</div>)}
+        <pre>{previewUpdate(engine, table, row)}</pre>
+      </section>)}
+    </div>}
+    {queryOptions && <form className="db-query-options" onSubmit={applyCriteria}>
+      <DatabaseFilters draft={draftFilters} change={setDraftFilters} columns={columnOptions} />
+      <fieldset><legend>{t('排序顺序')}</legend>
+        {draftSorts.map((sort, index) => <div className="db-query-option" key={index}>
+          <span>{index + 1}</span>
+          <Dropdown inline aria-label={t('排序字段')} value={sort.column} onValueChange={(column) =>
+            setDraftSorts(draftSorts.map((item, i) => i === index ? { ...item, column } : item))}>
+            <option value="">{t('选择字段')}</option>
+            {availableColumns.map(({ name }) => <option key={name} value={name}
+              disabled={draftSorts.some((other, i) => i !== index && other.column === name)}>{name}</option>)}
+          </Dropdown>
+          <Dropdown inline aria-label={t('排序方向')} value={sort.descending ? 'desc' : 'asc'} onValueChange={(value) =>
+            setDraftSorts(draftSorts.map((item, i) => i === index ? { ...item, descending: value === 'desc' } : item))}>
+            <option value="asc">{t('升序')}</option><option value="desc">{t('降序')}</option>
+          </Dropdown>
+          <button className="btn btn-sm btn-ghost" type="button" disabled={index === 0} aria-label={t('上移排序字段')}
+            onClick={() => {
+              const next = [...draftSorts];
+              [next[index - 1], next[index]] = [next[index], next[index - 1]];
+              setDraftSorts(next);
+            }}>↑</button>
+          <button className="btn btn-sm btn-ghost" type="button" onClick={() => setDraftSorts(draftSorts.filter((_, i) => i !== index))}>{t('移除')}</button>
+        </div>)}
+        <button className="btn btn-sm" type="button" disabled={draftSorts.length >= Math.min(16, availableColumns.length)}
+          onClick={() => setDraftSorts([...draftSorts, { column: '', descending: false }])}>{t('添加排序字段')}</button>
+      </fieldset>
+      <button className="btn btn-sm btn-primary" type="submit" disabled={hasOversizedList(draftFilters)}>{t('应用筛选与排序')}</button>
+    </form>}
+    <div className="db-grid-output" aria-busy={page.busy}>
+      {page.error ? <p className="alert alert-error db-result-message" role="alert">{page.error}</p>
+        : page.data ? <ResultGrid result={page.data} offset={offset} orders={criteria.sorts} visible={visible} preferences={preferences} key={JSON.stringify(layout.frozen)}
+          drafts={drafts} table={{...table, engine}} findOpen={findOpen} onFind={setFindOpen} onSave={readOnly || page.busy || saving ? undefined : stageRows} onSelectionChange={(result, indexes) => setSelectedRows(indexes.length ? { result, indexes } : undefined)} onSort={(column) => {
+          setSorts([{ column, descending: criteria.sorts[0]?.column === column && !criteria.sorts[0].descending }]);
+        }} /> : <p className="db-result-message" role="status">{t('正在读取数据…')}</p>}
+    </div>
+    {page.data?.unstableOrder && <p className="db-result-message db-result-warn">{t('缺少唯一排序键，数据变化可能影响分页。')}</p>}
+    {page.data?.truncated && <p className="db-result-message db-result-warn">{t('已达到结果大小限制，部分值或行已截断。')}</p>}
+    <footer className="db-grid-footer">
+      <span className="db-page-info" role="status">
+        <span>{page.busy ? t('正在读取数据…') : rowCount > 0 ? t('第 {0}–{1} 行', offset + 1, offset + rowCount) : page.data && t('0 行')}</span>
+        {page.data && <>
+          <span>{t('第 {0} 页', offsets.length)}</span>
+          {page.data.durationMs != null && <span>{t('{0} 毫秒', page.data.durationMs)}</span>}
+          {!!selectedRows?.indexes.length && <strong>{t('已选 {0} 行', selectedRows.indexes.length)}</strong>}
+          {!!drafts.size && <strong>{t('已暂存 {0} 行。', drafts.size)}</strong>}
+          <span title={readOnly ? t('只读模式') : page.data.editing
+            ? t('双击编辑 · Enter 暂存 · Shift+Enter 换行 · Esc 取消')
+            : page.data.truncated ? t('结果已截断，只读可复制') : t('缺少可用主键或表不支持编辑，只读可复制')}>
+            {t(!readOnly && page.data.editing ? '可编辑' : '只读模式')}</span>
+        </>}
+      </span>
+      <label className="db-row-limit">{t('每页')} <Dropdown inline aria-label={t('每页')} value={String(limit)} onValueChange={(value) => {
+        setOffsets([0]);
+        setLimit(Number(value));
+      }}><option value="25">25</option><option value="50">50</option><option value="100">100</option></Dropdown></label>
+      <button className="btn btn-sm btn-ghost" type="button" disabled={offsets.length < 2 || page.busy}
+        onClick={() => setOffsets((current) => current.slice(0, -1))}>{t('上一页')}</button>
+      <button className="btn btn-sm btn-ghost" type="button" disabled={!page.data?.hasMore || !rowCount || page.busy}
+        onClick={() => setOffsets((current) => [...current, offset + rowCount])}>{t('下一页')}</button>
+    </footer>
+  </div>;
+}
+
+function SQLQuery({ workspaceId, database, schema, engine, profileId, sql, onSQLChange, visible, catalogRevision, transaction, onTransactionChange }: {
+  workspaceId: string;
+  database: string;
+  schema: string;
+  engine: string;
+  profileId: string;
+  sql: string;
+  onSQLChange(sql: string): void;
+  visible: boolean;
+  catalogRevision: number;
+  transaction?: QueryTransaction;
+  onTransactionChange(transaction?: QueryTransaction): void;
+}) {
+  const [request, setRequest] = useState<string>();
+  const [cancelRequested, setCancelRequested] = useState(false);
+  const [results, setResults] = useState<service.DatabaseStatementResult[]>([]);
+  const [active, setActive] = useState(0);
+  const [exportBusy, setExportBusy] = useState(false);
+  useDatabaseActivity('transfer', exportBusy);
+  const [showExport, setShowExport] = useState(false);
+  const [explained, setExplained] = useState(false);
+  const range = useRef<SQLExecutionRange>({ sql, from: 0, to: 0 });
+  const toast = useToast();
+  const confirm = useConfirmation();
+  const { readOnly, confirmWrites } = useDatabasePolicy();
+  const [findOpen, setFindOpen] = useState(false);
+  const supportsWrite = ["mysql", "mariadb", "postgres"].includes(engine);
+  const entry = results[active];
+  const result = entry?.result;
+  const canRerunForExport = !transaction && !!entry?.sql && !!result?.hasMore;
+  const canExport = !!result?.columns?.length && !entry?.error && !explained && (!result.truncated || canRerunForExport);
+  const [error, setError] = useState('');
+  const [limit, setLimit] = useState(100);
+  const running = useRef<{ id: string; cancelled: boolean }>();
+  const loadSQLCatalog = useCallback((requestId: string) => {
+    const input = { connectionId: profileId, database, schema, allSchemas: true };
+    return ListDatabaseCatalog(workspaceId, input, requestId);
+  }, [workspaceId, profileId, database, schema, catalogRevision]);
+  const sqlCatalog = useDatabaseResource(workspaceId, loadSQLCatalog, visible);
+  const metadata = useMemo(() => !sqlCatalog.busy && !sqlCatalog.error && sqlCatalog.data
+    ? { ...sqlCatalog.data, tables: sqlCatalog.data.tables ?? [] } : { database, schema, tables: [] },
+  [database, schema, sqlCatalog.busy, sqlCatalog.error, sqlCatalog.data]);
+
+  useLayoutEffect(() => {
+    return () => {
+      const current = running.current;
+      running.current = undefined;
+      if (current) void CancelDatabaseRequest(workspaceId, current.id).catch(() => {});
+    };
+  }, [workspaceId, profileId, database, schema]);
+
+  async function run(explain = false) {
+    const selected = range.current;
+    if ((transaction && readOnly) || exportBusy || running.current || !selected.sql.trim() || (transaction && (transaction.state !== "active" || explain))) return;
+    const current = { id: crypto.randomUUID(), cancelled: false };
+    running.current = current;
+    setRequest(current.id);
+    setCancelRequested(false);
+    setShowExport(false);
+    setResults([]);
+    setActive(0);
+    setExplained(explain);
+    setError('');
+    if (transaction) onTransactionChange({ ...transaction, state: "busy" });
+    try {
+      const response = await RunDatabaseQuery(workspaceId, { connectionId: profileId, database, schema, ...selected, editor: true, explain, limit,
+        ...(transaction ? { transactionId: transaction.id, transactionAction: "execute" } : {}) }, current.id);
+      if (running.current === current) {
+        if (transaction) {
+          onTransactionChange({ ...transaction, state: response.transactionState === "active" ? "active" : response.transactionState === "failed" ? "failed" : "unknown" });
+          setError(response.transactionError ?? "");
+          setResults(response.results ?? []);
+        } else if (current.cancelled) setError(t('查询已取消。服务器上的执行状态可能仍在更新。'));
+        else setResults(response.results ?? []);
+      }
+    } catch (failure) {
+      if (running.current === current) {
+        if (transaction) onTransactionChange({ ...transaction, state: "unknown" });
+        setError(!transaction && current.cancelled ? t('查询已取消。服务器上的执行状态可能仍在更新。') : diagnostic(failure));
+      }
+    } finally {
+      window.dispatchEvent(new CustomEvent(sqlLibraryEvent, { detail: profileId }));
+      if (running.current === current) {
+        running.current = undefined;
+        setRequest(undefined);
+        setCancelRequested(false);
+      }
+    }
+  }
+
+  async function control(action: "begin" | "commit" | "rollback" | "abandon") {
+    if (exportBusy || running.current || (action !== "begin" && !transaction)) return;
+    if ((action === 'begin' || action === 'commit') && readOnly) return;
+    if (action === 'commit' && confirmWrites && !await confirm({
+      title: t('提交事务'), actionLabel: t('提交'), message: t('将提交当前事务对数据库 {0} 的修改。', database),
+    })) return;
+    const id = transaction?.id ?? crypto.randomUUID();
+    const current = { id: crypto.randomUUID(), cancelled: false };
+    running.current = current;
+    setRequest(current.id);
+    setCancelRequested(false);
+    setError("");
+    onTransactionChange({ id, state: action === "begin" ? "starting" : "busy" });
+    try {
+      const response = await RunDatabaseQuery(workspaceId, {
+        connectionId: profileId, database, schema, sql: "", limit, transactionId: id, transactionAction: action,
+      }, current.id);
+      if (running.current !== current) return;
+      onTransactionChange(response.transactionState === "idle" ? undefined : {
+        id, state: response.transactionState === "active" ? "active" : "unknown",
+      });
+      setError(response.transactionError ?? "");
+    } catch (failure) {
+      if (running.current !== current) return;
+      onTransactionChange({ id, state: "unknown" });
+      setError(diagnostic(failure));
+    } finally {
+      if (running.current === current) {
+        running.current = undefined;
+        setRequest(undefined);
+        setCancelRequested(false);
+      }
+    }
+  }
+
+  async function acknowledgeUnknown() {
+    if (!transaction || !await confirm({
+      title: t("确认事务状态"), message: t("请先在数据库中核对写入及提交结果。重新开始事务可能造成重复写入。"),
+      actionLabel: t("已核对，返回只读模式"), danger: true,
+    })) return;
+    await control("abandon");
+  }
+
+  function cancel() {
+    const current = running.current;
+    if (!current) return;
+    current.cancelled = true;
+    setCancelRequested(true);
+    void CancelDatabaseRequest(workspaceId, current.id).catch((failure) => {
+      if (running.current === current) {
+        current.cancelled = false;
+        setCancelRequested(false);
+        setError(diagnostic(failure));
+      }
+    });
+  }
+
+  const toggleExport = canExport && !exportBusy ? () => setShowExport(!showExport) : undefined;
+  return <div className="db-result-pane">
+    {visible && <TransferButtons active={showExport ? 'export' : undefined} onExport={toggleExport} />}
+    <DatabaseSQLEditor work={workspaceId} profile={profileId} engine={engine} value={sql} catalog={metadata}
+      visible={visible} onChange={onSQLChange} onRange={(value) => { range.current = value; }} onRun={() => void run()} />
+    {supportsWrite && <div className="db-data-toolbar">
+      <span className="db-query-status">{t("目标库")} · {database}</span>
+      <span role="status">{t(transaction ? transaction.state === "failed" ? "事务需回滚" : transaction.state === "unknown" ? "事务状态未知" : "可写模式 · 手动事务" : "只读模式")}</span>
+      {!transaction ? <button className="btn btn-sm" type="button" disabled={readOnly || exportBusy || !!request || !database} onClick={() => void control("begin")}>{t("开启可写事务")}</button>
+        : transaction.state === "unknown" ? <button className="btn btn-sm" type="button" disabled={exportBusy || !!request} onClick={() => void acknowledgeUnknown()}>{t("核对后结束事务")}</button>
+        : <>
+          <button className="btn btn-primary btn-sm" type="button" disabled={readOnly || exportBusy || !!request || transaction.state !== "active"} onClick={() => void control("commit")}>{t("提交")}</button>
+          <button className="btn btn-sm" type="button" disabled={exportBusy || !!request} onClick={() => void control("rollback")}>{t("回滚")}</button>
+        </>}
+      {transaction && <span className="db-query-status">{t("支持 INSERT、UPDATE、DELETE 及查询；MySQL 仅事务型表可回滚。")}</span>}
+    </div>}
+    <div className="db-data-toolbar">
+      <button className="btn btn-primary btn-sm" type="button" disabled={exportBusy || !sql.trim() || !!request || (!!transaction && transaction.state !== "active")} title={t('执行选区或光标所在语句')} onClick={() => void run()}>{t(transaction ? '执行 SQL' : '执行查询')}</button>
+      {['mysql', 'mariadb', 'postgres'].includes(engine) && <button className="btn btn-sm" type="button" disabled={exportBusy || !sql.trim() || !!request || !!transaction}
+        onClick={() => void run(true)}>{t('执行计划预览')}</button>}
+      {request && <button className="btn btn-sm" type="button" disabled={cancelRequested} onClick={cancel}>
+        {cancelRequested ? t('正在取消…') : t('取消查询')}
+      </button>}
+      <label className="db-row-limit">{t('结果行数上限')} <Dropdown inline aria-label={t('结果行数上限')} value={String(limit)} onValueChange={(value) => setLimit(Number(value))}>
+        <option value="25">25</option><option value="50">50</option><option value="100">100</option>
+      </Dropdown></label>
+      {request && <span className="db-query-status" role="status">{t('正在查询…')}</span>}
+    </div>
+    {results.length > 0 && <div className="db-query-results" aria-label={t('查询结果')}>
+      {results.map((item, index) => <button type="button" className="btn btn-sm" key={index} aria-pressed={active === index}
+        disabled={exportBusy} onClick={() => setActive(index)} title={item.sql}>{t('结果 {0}', index + 1)} · {item.error ? t('错误') : item.result.affectedRows !== undefined ? t('影响 {0} 行', item.result.affectedRows) : t('{0} 行', item.result.rows?.length ?? 0)}</button>)}
+      {entry && !entry.error && <button type="button" className="btn btn-sm" onClick={() => {
+        const text = explained ? result?.rows?.[0]?.[0] ?? '' : formatDatabaseClipboard([
+          (result?.columns ?? []).map((column) => column.name), ...(result?.rows ?? []),
+        ]);
+        void copyMenuText(text).catch((failure) => toast.error(diagnostic(failure)));
+      }}>{t('复制结果')}</button>}
+      {!explained && !entry?.error && result?.columns?.length > 0 && <GridTool icon="search" label={t('查找当前页')} aria-expanded={findOpen} onClick={() => setFindOpen(!findOpen)} />}
+    </div>}
+    {showExport && canExport && result &&
+      <DatabaseExport onBusyChange={setExportBusy} key={active} workspaceId={workspaceId} engine={engine} visible={visible} tableName="results"
+        sources={[
+          ...(!result.truncated ? [{ value: 'query', label: t('已返回的查询结果'), data: { columns: result.columns, rows: result.rows ?? [] } }] : []),
+          ...(canRerunForExport ? [{ value: 'full-query', label: t('重新运行查询并导出全部'), data: { query: { connectionId: profileId, database, sql: entry.sql } } }] : []),
+        ]} />}
+    <div className="db-grid-output" aria-busy={!!request}>
+      {error && <p className="alert alert-error db-result-message" role="alert">{error}</p>}
+      {entry?.error && <p className="alert alert-error db-result-message" role="alert">
+        {t('第 {0} 行，第 {1} 列', entry.errorLine ?? entry.line, entry.errorColumn ?? entry.column)} · {diagnostic(entry.error)}
+      </p>}
+      {result && result.affectedRows === undefined && !entry?.error && (explained ? <DatabaseExplainPlan result={result} /> : <ResultGrid findOpen={findOpen} onFind={setFindOpen} key={active} result={result} visible={visible} />)}
+    </div>
+    {result && <footer className="db-grid-footer" role="status">
+      {result.affectedRows === undefined ? t('{0} 行 · {1} 毫秒', result.rows?.length ?? 0, result.durationMs) : t('影响 {0} 行 · {1} 毫秒', result.affectedRows, result.durationMs)}
+      {(result.truncated || result.hasMore) && <span className="db-result-warn">{t('结果已达到上限。')}</span>}
+    </footer>}
+  </div>;
+}

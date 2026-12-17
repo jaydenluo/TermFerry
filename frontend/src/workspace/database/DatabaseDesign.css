@@ -1,0 +1,11 @@
+.db-design { display: grid; gap: 8px; margin: 8px 0; min-width: 0; }
+.db-design > button { justify-self: start; }
+.db-design-form { display: grid; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
+.db-design-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.db-design-options button { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.db-design-form input:not([type=checkbox]) { width: 100%; min-width: 0; }
+.db-design-result { min-width: 0; overflow-wrap: anywhere; }
+.db-design-result article { border-top: 1px solid var(--border); padding: 8px 0; }
+.db-design-result dl { display: grid; gap: 4px; grid-template-columns: auto minmax(0, 1fr); }
+.db-design-result dd { margin: 0; }
+.db-design-result pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; border: 1px solid var(--border); border-radius: 4px; }

@@ -32,11 +32,12 @@ type BackupServer struct {
 
 // ConfigurationBackup stores the portable database portion of a versioned backup.
 type ConfigurationBackup struct {
-	Version  int             `json:"version"`
-	SourceOS string          `json:"sourceOS,omitempty"`
-	Servers  []BackupServer  `json:"servers"`
-	Groups   []string        `json:"groups"`
-	Tasks    []filesync.Task `json:"tasks"`
+	Version          int               `json:"version"`
+	SourceOS         string            `json:"sourceOS,omitempty"`
+	Servers          []BackupServer    `json:"servers"`
+	Groups           []string          `json:"groups"`
+	Tasks            []filesync.Task   `json:"tasks"`
+	DatabaseProfiles []DatabaseProfile `json:"databaseProfiles"`
 }
 
 // ConfigurationSections selects database categories to import.
@@ -57,6 +58,8 @@ type ConfigurationImport struct {
 }
 
 func (s *Service) ConfigurationBackup() (*ConfigurationBackup, error) {
+	s.databaseProfileMu.Lock()
+	defer s.databaseProfileMu.Unlock()
 	servers, err := s.servers.List()
 	if err != nil {
 		return nil, err
@@ -69,7 +72,7 @@ func (s *Service) ConfigurationBackup() (*ConfigurationBackup, error) {
 	if err != nil {
 		return nil, err
 	}
-	backup := &ConfigurationBackup{Version: 1, SourceOS: runtime.GOOS, Servers: make([]BackupServer, 0, len(servers)), Groups: groups, Tasks: tasks}
+	backup := &ConfigurationBackup{Version: 1, SourceOS: runtime.GOOS, Servers: make([]BackupServer, 0, len(servers)), Groups: groups, Tasks: tasks, DatabaseProfiles: []DatabaseProfile{}}
 	for _, server := range servers {
 		cfg := server.Connection
 		backup.Servers = append(backup.Servers, BackupServer{
@@ -77,6 +80,14 @@ func (s *Service) ConfigurationBackup() (*ConfigurationBackup, error) {
 			Group: server.Group, ExpiryDate: server.ExpiryDate, DefaultPath: cfg.DefaultPath,
 			TimeoutMS: cfg.TimeoutMS, HeartbeatMS: cfg.HeartbeatMS, JumpIDs: cfg.JumpIDs,
 		})
+	}
+	profiles, err := s.ListSavedDatabaseProfiles()
+	if err != nil {
+		return nil, err
+	}
+	for _, profile := range profiles {
+		profile.HasPassword = false
+		backup.DatabaseProfiles = append(backup.DatabaseProfiles, profile)
 	}
 	for i := range backup.Tasks {
 		backup.Tasks[i].LastRun, backup.Tasks[i].LastResult = "", ""
@@ -103,6 +114,8 @@ func (s *Service) ImportConfigurationSections(backup ConfigurationBackup, sectio
 	}
 	s.fileSync.mu.Lock()
 	defer s.fileSync.mu.Unlock()
+	s.databaseProfileMu.Lock()
+	defer s.databaseProfileMu.Unlock()
 
 	replaceServers := replace && sections.Servers
 	replaceTasks := replace && sections.Tasks
@@ -270,11 +283,23 @@ func (s *Service) ImportConfigurationSections(backup ConfigurationBackup, sectio
 			}
 		}
 	}
+	var databaseProfiles []store.DatabaseProfileRecord
+	var removedProfiles []DatabaseProfile
+	if sections.Servers {
+		databaseProfiles, removedProfiles, err = s.prepareDatabaseProfileImport(existing, servers, backup.DatabaseProfiles, result.ServerIDs, replaceServers)
+		if err != nil {
+			return nil, err
+		}
+	}
 	deletedIDs, err := s.db.ImportConfigurationSections(groups, servers, syncTasksKey, string(payload), syncComparisonPrefix, store.ConfigurationImportOptions{
 		WriteTasks: sections.Tasks, ReplaceServers: replaceServers, ReplaceGroups: replace && sections.Groups, ReplaceTasks: replaceTasks,
+		DatabaseProfiles: databaseProfiles,
 	})
 	if err != nil {
 		return nil, err
+	}
+	for _, profile := range removedProfiles {
+		s.closeDatabaseProfileSessions(profile.ServerID, profile.ID)
 	}
 	if replaceServers || replaceTasks {
 		s.fileSync.preview = nil

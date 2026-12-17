@@ -113,6 +113,14 @@ func (a *App) OpenWorkspaceAuthenticated(serverID, password, flow string) (*serv
 }
 
 func (a *App) OpenWorkspaceForUser(serverID, password, username, keyID, flow string) (*service.WorkspaceInfo, error) {
+	return a.openSSHSession(serverID, password, username, keyID, flow, false)
+}
+
+func (a *App) OpenDatabaseTunnel(serverID, password, flow string) (*service.WorkspaceInfo, error) {
+	return a.openSSHSession(serverID, password, "", "", flow, true)
+}
+
+func (a *App) openSSHSession(serverID, password, username, keyID, flow string, databaseOnly bool) (*service.WorkspaceInfo, error) {
 	srv, err := a.svc.GetServer(serverID)
 	if err != nil {
 		return nil, err
@@ -121,7 +129,12 @@ func (a *App) OpenWorkspaceForUser(serverID, password, username, keyID, flow str
 	if srv.Connection.TimeoutMS > 0 {
 		timeout = time.Duration(srv.Connection.TimeoutMS) * time.Millisecond
 	}
-	info, err := a.svc.OpenWorkspaceForUser(serverID, password, username, keyID, a.authPrompt(flow, timeout))
+	var info *service.WorkspaceInfo
+	if databaseOnly {
+		info, err = a.svc.OpenDatabaseTunnel(serverID, password, a.authPrompt(flow, timeout))
+	} else {
+		info, err = a.svc.OpenWorkspaceForUser(serverID, password, username, keyID, a.authPrompt(flow, timeout))
+	}
 	if err == nil && flow != "" && a.ctx != nil {
 		go func() {
 			reason, disconnected := a.svc.WaitForWorkspaceDisconnect(info.WorkspaceID)

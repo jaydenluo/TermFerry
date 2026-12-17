@@ -23,13 +23,14 @@ import (
 
 // App 是 Wails 绑定层，负责把 service 的能力暴露给前端。
 type App struct {
-	ctx             context.Context
-	svc             *service.Service
-	authReplies     sync.Map
-	connectionTests sync.Map
-	rsyncInstalls   sync.Map
-	dockerQueries   sync.Map
-	transfers       workspaceTransferQueue
+	ctx              context.Context
+	svc              *service.Service
+	authReplies      sync.Map
+	connectionTests  sync.Map
+	rsyncInstalls    sync.Map
+	dockerQueries    sync.Map
+	databaseRequests sync.Map
+	transfers        workspaceTransferQueue
 
 	updateMu         sync.Mutex
 	updateCtx        context.Context

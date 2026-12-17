@@ -1,0 +1,74 @@
+.db-backup-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.db-backup-panel[hidden] { display: none; }
+.db-backup-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  padding: 6px 9px;
+}
+.db-backup-toolbar [aria-pressed='true'] { color: var(--accent); background: var(--accent-soft); }
+.db-backup-content { flex: 1; overflow: auto; padding: 0 12px 15px; }
+.db-backup-form, .db-backup-manifest { max-width: 690px; margin: 13px auto; }
+.db-backup-form h2, .db-backup-history h2 { margin: 0 0 10px; font-size: 15px; }
+.db-backup-form > p { margin: 2px 0 12px; color: var(--text-3); }
+.db-backup-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+  color: var(--text-2);
+}
+.db-backup-progress progress { width: 82px; height: 10px; accent-color: var(--accent); }
+.db-backup-message { margin: 8px 0; white-space: pre-line; overflow-wrap: anywhere; }
+.db-backup-path { display: flex; align-items: end; gap: 6px; }
+.db-backup-path .field { flex: 1; }
+.db-backup-preview, .db-backup-manifest {
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel-2);
+  overflow-wrap: anywhere;
+}
+.db-backup-preview ul, .db-backup-manifest ul { margin: 6px 0; padding-left: 17px; color: var(--text-2); }
+.db-backup-manifest h3 { margin: 0 0 8px; font-size: 13px; }
+.db-backup-manifest dl { display: grid; grid-template-columns: max-content 1fr; gap: 5px 9px; margin: 0; }
+.db-backup-manifest dt { color: var(--text-3); }
+.db-backup-manifest dd { margin: 0; }
+.db-backup-manifest details { margin-top: 7px; }
+.db-backup-manifest summary { cursor: pointer; }
+.db-backup-history { padding: 10px 0; }
+.db-backup-history .db-grid-wrap { border: 1px solid var(--border); border-radius: 4px; }
+.db-backup-history .db-grid td { vertical-align: top; }
+.db-history-path { max-width: min(270px, 32vw); overflow: hidden; text-overflow: ellipsis; }
+.db-history-error { max-width: 38ch; margin: 4px 0 0; white-space: normal; color: var(--danger); overflow-wrap: anywhere; }
+
+.db-backup-object-picker { display: grid; max-height: 160px; overflow: auto; padding: 4px 6px; }
+.db-preset-list { list-style: none; margin: 0; padding: 0; }
+.db-preset-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.db-preset-list li + li { margin-top: 4px; }
+.db-backup-message { white-space: pre-wrap; }
+.db-backup-schedule { display: grid; gap: 2px; min-width: 0; white-space: normal; overflow-wrap: anywhere; color: var(--text-2); }
+.db-backup-schedule strong { color: var(--text); font-weight: 500; }
+.db-backup-history .db-backup-schedule { max-width: 26ch; }
+.db-backup-form .db-form-grid, .db-backup-path .field { min-width: 0; }
+
+.db-retention-options { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; }
+.db-retention-options .db-form-check .input { width: 90px; }
+.db-retention-preview { flex-basis: 100%; min-width: 0; }
+.db-retention-preview ul { max-height: 170px; overflow: auto; }
+.db-preset-list .db-retention-preview li { display: list-item; overflow-wrap: anywhere; }
+
+.db-restore-scope { min-width: 0; overflow-wrap: anywhere; color: var(--text-2); }
+.db-restore-scope p { margin: 5px 0; }
+.db-restore-scope .db-backup-object-picker {
+  grid-template-columns: minmax(0, 1fr);
+  max-height: min(160px, 30vh);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.db-restore-scope .db-form-check input { flex-shrink: 0; }
+.db-restore-scope .mono { min-width: 0; white-space: normal; }

@@ -1,7 +1,7 @@
 import { diagnostic, t, t as translate } from '../i18n';
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Workspace } from '../api';
-import type { main } from '../../wailsjs/go/models';
+import type { main, service } from '../../wailsjs/go/models';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { ConnectionChallenge, useConnectionChallenge } from '../components/ConnectionChallenge';
 import { useConfirmation } from '../components/ConfirmationDialog';
@@ -18,8 +18,10 @@ import { addShortcut, commandRunsOnSend, commandText, defaultGroup, recordComman
 import type { CommandLibrary } from './commandLibrary';
 import type { Theme } from '../theme';
 import type { TerminalInjection, TerminalSplitDirection, TerminalStatus } from './TerminalPanel';
+import { ownSSH, releaseSSH } from "./database/DatabaseTunnel";
 import { readImagePreview, RemoteImagePreview } from './RemoteImagePreview';
 import './workspaceReconnect.css';
+
 
 // 编辑器与终端体积较大（CodeMirror 6 + xterm.js），
 // 用动态 import 拆成独立分片，只有真正打开工作台时才加载。
@@ -47,6 +49,7 @@ interface Props {
   login?: { username: string; keyId: string };
   takePassword?(): string;
   connectRequest?: number;
+  onWorkspaceConnectionChange(workspaceId?: string): void;
   onConnectionNeedsAttention(): void;
   onConnected(serverId: string): void;
   onDefaultPathChange(): Promise<void>;
@@ -185,10 +188,14 @@ function selectedTabOfKind(tabs: Tab[], kind: Tab['kind'], id: string) {
  * 并允许改用密码连接（服务器可能还没开通密钥登录）。
  */
 export default function RemoteWorkspace({
-  active: workspaceActive, server, login, takePassword, connectRequest, onConnectionNeedsAttention,
+  active: workspaceVisible, server, login, takePassword, connectRequest, onConnectionNeedsAttention,
+  onWorkspaceConnectionChange,
   theme, layout, onLayoutChange, onConnected, onDefaultPathChange, onOpenContainers, onNotify,
   commandLibrary, onCommandLibraryChange, workspaceSidebarOpen, onWorkspaceSidebarVisibilityChange,
 }: Props) {
+  const workspaceActive = workspaceVisible;
+  const reportWorkspace = useRef(onWorkspaceConnectionChange);
+  reportWorkspace.current = onWorkspaceConnectionChange;
   const [filePaneWidth, setFilePaneWidth] = useState(268);
   const [filePaneCollapsed, setFilePaneCollapsed] = useState(false);
   const workspace = useRef<HTMLDivElement>(null);
@@ -338,6 +345,7 @@ export default function RemoteWorkspace({
           await Workspace.Close(workspaceId);
           return;
         }
+        ownSSH(workspaceId, flow);
         if (!hasOpened.current) {
           const saved = readWorkspaceTabs(workspaceTabsKey(server.id, wi));
           const restored = await Promise.all((saved?.tabs ?? [{ kind: 'terminal', id: 't-initial', number: 1 }] as SavedTab[])
@@ -383,7 +391,7 @@ export default function RemoteWorkspace({
       alive = false;
       stopDisconnect?.();
       if (flow) auth.stop(flow);
-      if (workspaceId) void Workspace.Close(workspaceId);
+      if (workspaceId) releaseSSH(workspaceId);
     };
   }, [server.id, login, takePassword, connectionAttempt, onConnected]);
 
@@ -399,6 +407,10 @@ export default function RemoteWorkspace({
   };
 
   const connected = !connecting && disconnectReason === undefined && !error;
+  useEffect(() => {
+    reportWorkspace.current(connected ? info?.workspaceId : undefined);
+    return () => reportWorkspace.current(undefined);
+  }, [connected, info?.workspaceId]);
   const lastConnectRequest = useRef(connectRequest);
   useEffect(() => {
     if (connectRequest === lastConnectRequest.current) return;
@@ -770,7 +782,7 @@ export default function RemoteWorkspace({
   };
 
   useEffect(() => {
-    if (!workspaceActive) return;
+    if (!workspaceVisible) return;
     const recover = () => recoverConnection.current();
     recover();
     window.addEventListener('focus', recover);
@@ -781,14 +793,14 @@ export default function RemoteWorkspace({
       window.removeEventListener('online', recover);
       document.removeEventListener('visibilitychange', recover);
     };
-  }, [workspaceActive]);
+  }, [workspaceVisible]);
 
   useEffect(() => {
-    if (!workspaceActive || !info || connected || connecting) return;
+    if (!workspaceVisible || !info || connected || connecting) return;
     const delay = Math.min(30000, 1000 * 2 ** Math.min(reconnectFailures.current, 5));
     const timer = window.setTimeout(() => recoverConnection.current(), delay);
     return () => window.clearTimeout(timer);
-  }, [workspaceActive, info, connected, connecting, error]);
+  }, [workspaceVisible, info, connected, connecting, error]);
 
   // --- 连接中 / 连接失败 ---
   if (connecting && !info) {
@@ -900,7 +912,7 @@ export default function RemoteWorkspace({
     </div>
   );
 
-  return (
+  return (<>
     <div className="workspace" ref={workspace}>
       {/* 左侧：远程文件树 */}
       <aside
@@ -1095,6 +1107,7 @@ export default function RemoteWorkspace({
                   <RemoteEditor
                     theme={theme}
                     path={activeFile.path}
+                    foldStorageKey={workspaceTabsKey(server.id, info) + '.folds.' + JSON.stringify(activeFile.path)}
                     content={activeFile.content}
                     onChange={(c) => updateFileContent(activeFile.id, c)}
                     onSave={() => void saveFile(activeFile)}
@@ -1326,5 +1339,5 @@ export default function RemoteWorkspace({
         </dialog>
       )}
     </div>
-  );
+  </>);
 }

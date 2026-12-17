@@ -1,0 +1,13 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8-alpine
+    environment:
+      CLICKHOUSE_DB: termferry
+      CLICKHOUSE_USER: termferry
+      CLICKHOUSE_PASSWORD: termferry-fixture-only
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--user", "termferry", "--password", "termferry-fixture-only", "--query", "SELECT 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

@@ -1,0 +1,41 @@
+services:
+  ssh:
+    networks:
+      default:
+      doris:
+  doris-fe:
+    image: ${TERMFERRY_DORIS_FE_IMAGE:-apache/doris:fe-3.0.8}
+    hostname: doris-fe
+    environment:
+      FE_SERVERS: fe1:${TERMFERRY_DORIS_NETWORK_PREFIX:?set fixture subnet}.2:9010
+      FE_ID: 1
+    healthcheck:
+      test: ["CMD", "mysql", "--protocol=tcp", "--connect-timeout=2", "-h127.0.0.1", "-P9030", "-uroot", "-Nse", "SELECT 1"]
+      interval: 2s
+      timeout: 4s
+      retries: 60
+    networks:
+      doris:
+        ipv4_address: ${TERMFERRY_DORIS_NETWORK_PREFIX}.2
+  doris-be:
+    image: ${TERMFERRY_DORIS_BE_IMAGE:-apache/doris:be-3.0.8}
+    hostname: doris-be
+    environment:
+      FE_SERVERS: fe1:${TERMFERRY_DORIS_NETWORK_PREFIX}.2:9010
+      BE_ADDR: ${TERMFERRY_DORIS_NETWORK_PREFIX}.3:9050
+    healthcheck:
+      test: ["CMD-SHELL", "mysql --protocol=tcp --connect-timeout=2 -h${TERMFERRY_DORIS_NETWORK_PREFIX}.2 -P9030 -uroot -B -e 'SHOW BACKENDS' | awk -F '\\t' 'NR == 1 {for (i = 1; i <= NF; i++) {if ($$i == \"Alive\") alive = i; if ($$i == \"AvailCapacity\") space = i}} NR > 1 && alive && space && $$alive == \"true\" && $$space + 0 > 0 {ready = 1} END {exit !ready}'"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    depends_on:
+      - doris-fe
+    networks:
+      doris:
+        ipv4_address: ${TERMFERRY_DORIS_NETWORK_PREFIX}.3
+networks:
+  doris:
+    ipam:
+      config:
+        - subnet: ${TERMFERRY_DORIS_NETWORK_PREFIX}.0/24
+          ip_range: ${TERMFERRY_DORIS_NETWORK_PREFIX}.128/25

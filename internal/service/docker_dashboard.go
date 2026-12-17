@@ -36,7 +36,7 @@ type DockerLogSnapshot struct {
 }
 
 func (s *Service) ListDockerContainers(ctx context.Context, workspaceID string) ([]DockerContainer, error) {
-	ws, err := s.getWorkspace(workspaceID)
+	ws, err := s.getSSHConnection(workspaceID)
 	if err != nil {
 		return nil, err
 	}

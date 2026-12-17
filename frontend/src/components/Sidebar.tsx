@@ -5,6 +5,7 @@ import appMark from '../assets/images/app-mark.png';
 const PAGES = [
   { id: 'workspace', label: '远程工作台' },
   { id: 'servers', label: '服务器' },
+  { id: 'databases', label: '数据库' },
   { id: "sync", label: "文件同步" },
   { id: 'keys', label: '密钥' },
   { id: 'logs', label: '日志' },
@@ -18,6 +19,7 @@ const sidebarCollapsedKey = 'termferry.sidebar-collapsed';
 const NAV_ICON_PATHS: Record<SidebarPage, string> = {
   workspace: 'M3 2h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM6 6.5 9 10l-3 3.5m5-.5h3',
   servers: 'M3 2h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Zm-1 8h16M6 6h.1M6 14h.1m4-8h4m-4 8h4',
+  databases: 'M3 5c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3Zm0 0v10c0 1.7 3.1 3 7 3s7-1.3 7-3V5M3 10c0 1.7 3.1 3 7 3s7-1.3 7-3',
   sync: 'M3 7h14m-5-5 5 5-5 5m5 1H3m5-5-5 5 5 5',
   keys: 'M10.5 10.2a5 5 0 1 0-3.7-3.7L2 11.3V18h5v-3h3v-3l1.8-1.8M14 6h.01',
   logs: 'M4 2h8l4 4v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V2Zm8 0v4h4M7 9h6m-6 3h6m-6 3h4',
@@ -55,7 +57,10 @@ export default function Sidebar({
   return (
     <aside className={`app-sidebar${collapsed ? ' is-collapsed' : ''}`}>
       <div className="sidebar-brand" title={version ? `TermFerry ${version}` : 'TermFerry'}>
-        <img src={appMark} alt="" draggable={false} />
+        <button type="button" className="sidebar-brand-toggle" aria-label={toggleLabel}
+          title={toggleLabel} aria-expanded={!collapsed} onClick={toggleCollapsed}>
+          <img src={appMark} alt="" draggable={false} />
+        </button>
         <span className="sidebar-brand-name">TermFerry</span>
         {version && <span className="sidebar-brand-version">{version}</span>}
       </div>

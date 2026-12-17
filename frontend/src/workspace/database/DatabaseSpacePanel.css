@@ -1,0 +1,31 @@
+.db-space { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 11px 13px 20px; }
+.db-space-form .db-form-grid { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
+.db-space-actions, .db-space-context, .db-space-coverage { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.db-space-actions { margin: 8px 0 10px; }
+.db-space-context, .db-space-coverage { color: var(--text-3); margin: 9px 0; }
+.db-space-context strong { color: var(--text-2); }
+.db-space-form { border-bottom: 1px solid var(--border); }
+.db-space-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 7px; margin: 7px 0; }
+.db-space-overview div { padding: 6px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-2); }
+.db-space-overview dt { color: var(--text-3); }
+.db-space-overview dd { margin: 2px 0 0; font: 13px var(--mono); }
+.db-space-warnings { color: var(--warn); margin: 7px 0; padding-left: 17px; }
+.db-space-filter { margin-top: 10px; }
+.db-space-filter .field { max-width: 250px; }
+.db-space .db-grid-wrap { border: 1px solid var(--border); border-radius: 4px; }
+.db-space-trend { margin: 8px 0; border: 1px solid var(--border); border-radius: 4px; padding: 7px; }
+.db-space-trend summary { cursor: pointer; }
+.db-space-context { overflow-wrap: anywhere; }
+.db-space-growth { margin-block: 12px; }
+.db-space-growth h3 { margin: 0 auto 0 0; font-size: 13px; }
+.db-space-growth .btn[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.db-space-growth .db-grid-wrap, .db-space-trend .db-grid-wrap { max-height: 230px; }
+.db-space-growth td:not(:first-child) { text-align: right; }
+.db-space-growth td[data-direction="1"] { color: var(--warn); }
+.db-space-growth td[data-direction="-1"] { color: var(--ok); }
+.db-space td .db-column-sort { color: var(--accent); max-width: 100%; text-overflow: ellipsis; overflow: hidden; }
+.db-space-trend .resource-trend { border: 0; padding: 4px; grid-template-rows: auto 120px auto auto; }
+.db-space-trend .resource-trend canvas { height: 120px; }
+.db-space-trend .resource-trend-legend { max-height: none; }
+.db-space-trend .resource-trend-times { flex-wrap: wrap; }
+.db-space-trend summary { padding: 4px; color: var(--text-2); }

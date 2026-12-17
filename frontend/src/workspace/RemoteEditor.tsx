@@ -1,6 +1,6 @@
 import { t } from '../i18n';
 import React, { useLayoutEffect, useRef } from 'react';
-import { Annotation, Compartment, EditorState, Transaction } from '@codemirror/state';
+import { Annotation, Compartment, EditorState, Text, Transaction } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, selectAll } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
@@ -14,7 +14,10 @@ import { yaml } from '@codemirror/lang-yaml';
 import { python } from '@codemirror/lang-python';
 import { sql } from '@codemirror/lang-sql';
 import { oneDark } from '@codemirror/theme-one-dark';
-import { defaultHighlightStyle, LanguageSupport, StreamLanguage, syntaxHighlighting } from '@codemirror/language';
+import {
+  defaultHighlightStyle, foldedRanges, foldEffect, foldGutter, foldKeymap,
+  LanguageSupport, StreamLanguage, syntaxHighlighting,
+} from '@codemirror/language';
 import { shell } from '@codemirror/legacy-modes/mode/shell';
 import { toml } from '@codemirror/legacy-modes/mode/toml';
 import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile';
@@ -39,6 +42,7 @@ interface Props {
   theme: Theme;
   /** 文件路径（用于推断语法与作为文档 key） */
   path: string;
+  foldStorageKey: string;
   /** 初始内容 */
   content: string;
   /** 内容变化回调（用于标记未保存） */
@@ -132,7 +136,56 @@ function languageOf(path: string) {
  */
 const externalChange = Annotation.define<boolean>();
 
-export default function RemoteEditor({ path, content, theme, onChange, onSave, canSave }: Props) {
+type FoldRange = { from: number; to: number };
+
+// Store offsets against a fingerprint so remote reloading cannot hide unrelated text.
+function documentFingerprint(doc: Text) {
+  let hash = 2166136261;
+  for (const chunk of doc.iter()) {
+    for (let index = 0; index < chunk.length; index++) {
+      hash = Math.imul(hash ^ chunk.charCodeAt(index), 16777619);
+    }
+  }
+  return doc.length + ':' + (hash >>> 0).toString(16);
+}
+
+function restoreFolds(key: string, doc: Text) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (!Array.isArray(saved?.ranges) || saved.fingerprint !== documentFingerprint(doc)) return [];
+    const ranges: FoldRange[] = [];
+    for (const range of saved.ranges) {
+      const { from, to } = range ?? {};
+      if (Number.isSafeInteger(from) && Number.isSafeInteger(to) &&
+          from >= 0 && from < to && to <= doc.length && doc.lineAt(from).to < to) {
+        ranges.push({ from, to });
+      }
+    }
+    // Older saves listed nested folds after other ranges in the outer layer.
+    ranges.sort((a, b) => a.from - b.from || b.to - a.to);
+    return ranges.map((range) => foldEffect.of(range));
+  } catch {
+    return [];
+  }
+}
+
+function rememberFolds(key: string, state: EditorState) {
+  const ranges: FoldRange[] = [];
+  for (const cursor = foldedRanges(state).iter(); cursor.value; cursor.next()) {
+    ranges.push({ from: cursor.from, to: cursor.to });
+  }
+  try {
+    if (ranges.length) {
+      localStorage.setItem(key, JSON.stringify({ fingerprint: documentFingerprint(state.doc), ranges }));
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Folding still works when local storage is unavailable.
+  }
+}
+
+export default function RemoteEditor({ path, foldStorageKey, content, theme, onChange, onSave, canSave }: Props) {
   const openContextMenu = useContextMenu();
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -148,6 +201,18 @@ export default function RemoteEditor({ path, content, theme, onChange, onSave, c
       doc: content,
       extensions: [
         lineNumbers(),
+        foldGutter({
+          markerDOM(open) {
+            const marker = document.createElement('span');
+            marker.textContent = open ? '⌄' : '›';
+            marker.title = open ? t('折叠代码块') : t('展开代码块');
+            marker.classList.toggle('editor-fold-marker-open', open);
+            return marker;
+          },
+        }),
+        EditorState.phrases.of({
+          'unfold': t('展开代码块'),
+        }),
         history(),
         highlightActiveLine(),
         highlightSelectionMatches(),
@@ -165,10 +230,16 @@ export default function RemoteEditor({ path, content, theme, onChange, onSave, c
           ...historyKeymap,
           ...searchKeymap,
           ...completionKeymap,
+          ...foldKeymap,
         ]),
         languageOf(path),
         themeExtension.of([]),
         EditorView.updateListener.of((u) => {
+          const folds = foldedRanges(u.state);
+          if (!u.transactions.some((transaction) => transaction.annotation(externalChange)) &&
+              (folds !== foldedRanges(u.startState) || (u.docChanged && folds.size > 0))) {
+            rememberFolds(foldStorageKey, u.state);
+          }
           if (u.docChanged && u.transactions.some((transaction) => transaction.docChanged && !transaction.annotation(externalChange))) {
             onChange(u.state.doc.toString());
           }
@@ -176,7 +247,10 @@ export default function RemoteEditor({ path, content, theme, onChange, onSave, c
       ],
     });
 
-    const view = new EditorView({ state, parent: host.current });
+    const view = new EditorView({
+      state: state.update({ effects: restoreFolds(foldStorageKey, state.doc) }).state,
+      parent: host.current,
+    });
     viewRef.current = view;
     return () => {
       view.destroy();
@@ -184,13 +258,13 @@ export default function RemoteEditor({ path, content, theme, onChange, onSave, c
     };
     // 内容变化时不重建（由下面的 effect 同步），只在切换文件时重建
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path]);
+  }, [path, foldStorageKey]);
 
   useLayoutEffect(() => {
     viewRef.current?.dispatch({
       effects: themeExtension.reconfigure(theme === 'dark' ? oneDark : syntaxHighlighting(defaultHighlightStyle)),
     });
-  }, [path, theme, themeExtension]);
+  }, [path, foldStorageKey, theme, themeExtension]);
 
   // 外部内容变化时同步（例如重新从服务器读取）
   useLayoutEffect(() => {
@@ -198,11 +272,13 @@ export default function RemoteEditor({ path, content, theme, onChange, onSave, c
     if (!view) return;
     const current = view.state.doc.toString();
     if (current === content) return;
+    const nextDoc = view.state.toText(content);
     view.dispatch({
-      changes: { from: 0, to: current.length, insert: content },
+      changes: { from: 0, to: current.length, insert: nextDoc },
+      effects: restoreFolds(foldStorageKey, nextDoc),
       annotations: [externalChange.of(true), Transaction.addToHistory.of(false)],
     });
-  }, [content]);
+  }, [content, foldStorageKey]);
 
   return <div className="cm-host" ref={host} onContextMenu={(event) => {
     const view = viewRef.current;

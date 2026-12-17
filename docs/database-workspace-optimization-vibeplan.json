@@ -1,0 +1,470 @@
+{
+  "version": 1,
+  "reason": "复用进行中的「TermFerry 数据库工作台」父任务。四阶段共 29 个可独立验收的子任务，覆盖新增需求和三项可复现问题。已有连接、作业、备份和采样接口可复用，新增接口能按约定并行设计，按单队列先后排期，均无新增硬依赖。",
+  "tasks": [
+    {
+      "key": "A01",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "恢复前核对备份包和目标库",
+      "type": "bug",
+      "status": "backlog",
+      "priority": "P0",
+      "estimate": 1,
+      "dueDate": "2026-12-17",
+      "description": "修复预览 A 后创建 B，界面显示 B 却提交 A 的问题。预览绑定到文件内容、连接、目标库及恢复工具。 估时包含归档切换与回包顺序。 已在 Chromium 和 WebKit 使用模拟接口复现。",
+      "acceptanceCriteria": [
+        "手动或批量备份、历史切换、路径同名替换后，旧预览失效，延迟回包不能重新启用恢复。",
+        "确认框、实际请求、备份摘要三者一致。在隔离空库恢复 B 并核实内容。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "A02",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "保存并恢复同步作业的逐行选择",
+      "type": "bug",
+      "status": "backlog",
+      "priority": "P0",
+      "estimate": 2,
+      "dueDate": "2026-12-19",
+      "description": "按表与稳定行键保存勾选和映射，修复重新读取后全选且无法调整的问题。 估时包含旧作业兼容及重启续跑。 已在 Chromium 和 WebKit 使用模拟接口复现。",
+      "acceptanceCriteria": [
+        "两表分别排除新增、更新和删除，重启后可核对及调整选择，真实写入数量与确认框一致。",
+        "旧作业缺少选择记录或源数据过期时重新预览，已提交批次跳过，默认关闭删除。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "A03",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "隔离 Doris 批次回执和查询状态",
+      "type": "bug",
+      "status": "backlog",
+      "priority": "P1",
+      "estimate": 1,
+      "dueDate": "2026-12-20",
+      "description": "更换批次、源表、目标、字段映射或查询标签时，清除失效的核对结果。 估时包含表单及乱序回包回归。 已在 Chromium 和 WebKit 使用模拟接口复现。",
+      "acceptanceCriteria": [
+        "A 核对成功后换到 B，旧状态和摘要消失，迟到的 A 回包不会覆盖 B。",
+        "切回原批次可按原标签核对，核对过程没有写入请求。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "A04",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "多表和多查询标签页",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 3,
+      "dueDate": "2026-12-23",
+      "description": "在数据库页与 SSH 工作台统一打开、切换和关闭多个表及查询，区分不同连接和 Schema 的同名表。 估时包含状态隔离和生命周期。",
+      "acceptanceCriteria": [
+        "跨连接切换保留各自的分页、筛选、排序、滚动、选区、查询草稿和结果。",
+        "关闭有修改的标签可选择保留或放弃。断线或关闭时释放资源，旧请求不会串到其他标签。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "A05",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "整理工具菜单与对象导航",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 2,
+      "dueDate": "2026-12-25",
+      "description": "主操作区保留新建查询、打开表、导入和导出。比较、同步、迁移、备份、空间及清理归入工具菜单，按引擎能力展示表、视图、函数和存储过程。 估时包含双入口及窄窗口布局。",
+      "acceptanceCriteria": [
+        "两种入口均可搜索和展开对象、定位当前连接和库，工具切换后能找回运行中的作业。",
+        "键盘可操作、点击外部收起。常规窗口、窄窗口和弹窗底部下拉在布局内展开，可滚动且控件可达。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "A06",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "原地编辑、暂存、撤销和统一提交",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 4,
+      "dueDate": "2026-12-29",
+      "description": "双击原地编辑，保留行详情入口。按主键暂存和标色，提供原值与新值、SQL 预览、撤销及统一提交。 估时包含草稿、事务及三种引擎回归。",
+      "acceptanceCriteria": [
+        "Enter 确认输入、Tab 切换、Esc 取消，区分 NULL、空串和换行，排序翻页后修改定位准确。",
+        "在 MySQL、PostgreSQL、MariaDB 验证成功提交、并发冲突整批回滚及草稿保留。只读位置显示原因并支持复制。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "A07",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "新增、复制与多选删除记录",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 3,
+      "dueDate": "2027-01-01",
+      "description": "工具栏支持新增、复制行、批量删除和撤销，按统一草稿约定预览并提交混合操作。 估时包含默认值、复合键与混合写入。",
+      "acceptanceCriteria": [
+        "复制时跳过自增及生成列，区分默认值与显式 NULL，必填和唯一键冲突能定位到具体单元格。",
+        "多选删除先标记并统计影响行数。真实表验证复合键、并发变更、撤销及失败回滚。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "A08",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "从 Excel 批量粘贴并追加新行",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 3,
+      "dueDate": "2027-01-04",
+      "description": "保留覆盖模式，增加追加模式，支持空表、首行表头、映射列、跳过自增字段及跨页追加。 估时包含原生剪贴板与批量写入往返。",
+      "acceptanceCriteria": [
+        "与 Excel 互拷中文、引号、换行、制表符、空串和 NULL，提交前展示覆盖范围或新增行数。",
+        "追加超过 100 行后原记录保持正确，错误定位到行列，取消和重试不会重复新增。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "A09",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "列宽调整、自动适配与冻结列",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 2,
+      "dueDate": "2027-01-06",
+      "description": "支持拖动列边界、双击适配内容、冻结主键或指定字段，并按连接和表记住布局。 估时包含滚动定位及偏好持久化。",
+      "acceptanceCriteria": [
+        "横向滚动时表头和冻结列对齐，跨冻结区框选、复制及编辑结果正确。",
+        "重开后恢复布局，不同库的同名表互相隔离，可重置并忽略已删除字段。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "B01",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "高级筛选与条件组合",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 3,
+      "dueDate": "2027-01-09",
+      "description": "增加包含、大小比较、日期范围、IN、NULL 与 AND/OR 分组，兼容现有精确匹配和多列排序。 估时包含方言、参数绑定和分页。",
+      "acceptanceCriteria": [
+        "在 MySQL 和 PostgreSQL 对照 SQL 验证组合优先级、转义、时区和空列表，值参数化且字段经校验。",
+        "翻页和导出沿用已应用条件，清除回到首页，窄窗口可操作全部条件。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "B02",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "SQL 高亮、格式化与智能补全",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 3,
+      "dueDate": "2027-01-12",
+      "description": "复用 CodeMirror，按方言高亮并补全关键字、表、别名及字段，支持格式化全文和选区。 估时包含编辑器集成和元数据更新。",
+      "acceptanceCriteria": [
+        "切换库和 Schema 后候选及时更新，重名对象标明来源，元数据无权限时仍可输入。",
+        "格式化含注释、引号和多行字符串的 SQL 后语义一致且可撤销，长文本及多标签无渲染错误。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "B03",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "选区执行、多结果集和 EXPLAIN",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 3,
+      "dueDate": "2027-01-15",
+      "description": "支持执行选区或当前语句，分别查看结果、耗时、行数及错误位置，增加执行计划查看器。 估时包含语句切分和执行计划解析。",
+      "acceptanceCriteria": [
+        "验证注释和引号内分号，选区外语句不执行，各结果集可切换和复制，取消后可再次查询。",
+        "MySQL 和 PostgreSQL 显示执行计划原文、扫描方式、估计行数及用到的索引，默认预览不触发写操作。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "B04",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "按连接管理 SQL 历史与收藏",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 2,
+      "dueDate": "2027-01-17",
+      "description": "提供查询历史、按库和时间搜索、收藏、重命名、删除及重新打开。 估时包含本地持久化与查询恢复。",
+      "acceptanceCriteria": [
+        "重启后仍可按连接找回文本、耗时和执行结果状态，重新打开仅填入编辑器。",
+        "同名收藏可区分，可单独清空历史，历史不附带连接口令。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "B05",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "可写 SQL 与手动事务管理",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 4,
+      "dueDate": "2027-01-21",
+      "description": "为支持的 MySQL、PostgreSQL 连接提供显式可写模式，保留只读入口。按查询标签管理独立事务会话。 估时包含专用会话和断线恢复。",
+      "acceptanceCriteria": [
+        "只读模式拒绝写入，可写模式显示目标库及影响行数，真实验证 INSERT、UPDATE、DELETE 提交及回滚。",
+        "事务跨标签隔离，切库和关闭前提示未提交内容。测试 MySQL 隐式提交、PostgreSQL 错误恢复与断线后的未知提交状态，避免重复写入。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "B06",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "可视化表结构、主键和索引设计",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 5,
+      "dueDate": "2027-01-26",
+      "description": "通过表单新增字段、修改类型、可空性及默认值，管理主键、索引和依赖，生成分步 DDL。 估时包含两种 DDL 方言与失败恢复。",
+      "acceptanceCriteria": [
+        "执行前显示原定义、新定义和 SQL，识别截断、重复键、依赖及锁影响，提交前重查结构。",
+        "在 MySQL 和 PostgreSQL 验证加列、改类型、复合索引、主键变更及部分失败后的实际结构与剩余步骤。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "B07",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "CSV、Excel、JSON 与 SQL 导入导出",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 5,
+      "dueDate": "2027-01-31",
+      "description": "导出选中行、全部筛选结果或查询结果。导入支持编码、表头、目标列映射、类型检查和预览，SQL 脚本按可写权限审阅执行。 估时包含四种格式和跨页流式传输。",
+      "acceptanceCriteria": [
+        "四种格式往返核对中文、换行、NULL、标识符前导零、大整数、时间和小数精度。",
+        "跨页导出计数一致。大文件分批处理，可取消、定位错误行并重试，部分文件可辨认，预览无写入。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "C01",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "自动匹配表、键和字段并复用映射",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 3,
+      "dueDate": "2027-02-03",
+      "description": "扩展现有手工映射，自动读取两端目录及键，支持同名匹配、手工覆盖和按连接保存规则。 估时包含双端元数据与类型转换。",
+      "acceptanceCriteria": [
+        "同名表与字段自动配对，复合键顺序正确。无唯一键、多个候选和类型不兼容醒目标示，提供可用转换或跳过选项。",
+        "在同引擎、MySQL 与 PostgreSQL 互迁、写入 Doris 的既有方向验证。重新载入后复查结构与目标身份，过期规则提示重选。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "C02",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "按表汇总差异并逐字段对照",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 3,
+      "dueDate": "2027-02-06",
+      "description": "在现有数据比较和同步预览上展示全量差异与实际计划数量，按表下钻并排比较源、目标字段，高亮变化。 估时包含对照视图与选择一致性。",
+      "acceptanceCriteria": [
+        "新增、更新、删除和冲突可筛选，区分 NULL、空串、截断及缺列。跨页勾选后总数、详情和待执行数一致。",
+        "从比较进入同步保留映射与选择，重查变化后提示重新确认。只读比较不会发起写入。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "C03",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "大表连续分批、动态并发与进度",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 5,
+      "dueDate": "2027-02-15",
+      "description": "把同引擎差异同步单次 2000 条或 16 MiB 的计划上限转为分批边界。按负载调节批量及并发，展示行速、字节速率、剩余时间和各表进度。 估时包含有界调度与百万行基准。",
+      "acceptanceCriteria": [
+        "真实 MySQL、PostgreSQL 在高延迟与百万行数据下记录用时、吞吐、峰值内存及批次变化，超出单计划上限能连续完成。",
+        "复合键、宽行、末批及零差异表无遗漏和重复，负载变化时并发有上限，无法估时明确显示。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "C04",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "同步暂停、断线续跑、失败行重试和复核",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 4,
+      "dueDate": "2027-02-19",
+      "description": "扩展已有批次日志为可恢复的多表作业，提供暂停、继续、断线恢复、错误明细、选择失败项重试及完成后核对。 估时包含检查点及提交回执故障注入。",
+      "acceptanceCriteria": [
+        "在提交前后分别断网和重启，先查已提交状态，连接或布局改变时暂停，已完成批次不重复写。",
+        "失败行按表、键和原因定位，重试仅影响所选记录。复核按已选范围对照键、值及计数，区分主动跳过、冲突与未完成。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "C05",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "Doris 表模型识别和写入预检",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 3,
+      "dueDate": "2027-02-22",
+      "description": "对 Unique、Duplicate、Aggregate Key 选择匹配的写入和核对策略，预检分区、分桶、键、类型、精度与导入链路。 估时包含三种模型与跨库元数据。",
+      "acceptanceCriteria": [
+        "真实 Doris 覆盖三种表模型，显示将采用的策略、映射和核对口径，聚合表核对聚合值。",
+        "缺失分区、分桶字段错误、精度损失、FE 或 BE 不通时指出具体原因和修正办法，阻止无效写入。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "C06",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "Doris 大表分片和超时核对",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 5,
+      "dueDate": "2027-02-27",
+      "description": "将整表单批导入改为有界 Stream Load 分片。复用既有批次标签和回执，为每片持久化源范围、摘要及状态。 估时包含稳定切片、标签去重和真实故障验证。",
+      "acceptanceCriteria": [
+        "分别超过 50000 行和 16 MiB 的输入可自动拆分，验证宽行、重复键和分区边界，明确超大单行处理结果。",
+        "真实注入发布超时、丢失回执和重启，先查原标签，状态未知时停止重放。三类模型重跑无重复计数或聚合。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "C07",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "Doris 导入历史、拒绝行诊断和恢复",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 3,
+      "dueDate": "2027-03-02",
+      "description": "按连接、表、批次查找导入历史，展示写入、过滤、未选中及拒绝行明细，支持原标签核对和单独重试失败批次。 估时包含历史持久化与失败批次重放。",
+      "acceptanceCriteria": [
+        "重启后仍能查看标签、摘要、时间及行数，能定位失败行和字段。服务端缺明细时注明可用诊断来源。",
+        "修正数据后产生关联的新批次，成功批次不重放。来源变化时原批次仍可独立查状态。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "D01",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "定时备份规则与自动建立连接",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 4,
+      "dueDate": "2027-03-06",
+      "description": "扩展每日计划为每天、每周、每月和自定义时间。应用运行中可按已保存的直连或 SSH 配置自动连接，归档写到用户本机。 估时包含本地调度、凭据和连接生命周期。",
+      "acceptanceCriteria": [
+        "显示下次运行时间，在测试时钟下覆盖跨月、休眠错过及重复触发，记录执行或错过的原因。",
+        "数据库未打开时通过测试连接生成并验证本机归档，区分临时及复用会话。缺少认证资料、主机身份变化、磁盘满均留下可操作的失败历史。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "D02",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "按份数或天数保留本机备份",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 2,
+      "dueDate": "2027-03-08",
+      "description": "按备份配置选择保留最近若干份或若干天，提供过期清单预览和执行记录。 估时包含归档归属与删除边界测试。",
+      "acceptanceCriteria": [
+        "只处理本配置生成的已确认归档，保留最后一份可用备份，跳过手动文件、正在使用的包及其他连接的备份。",
+        "新备份校验失败不清旧包。实测临界日期、重名目录、路径变化和中途中断重试，逐项报告结果。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "D03",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "本机备份压缩与加密",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 4,
+      "dueDate": "2027-03-12",
+      "description": "提供可选压缩等级和口令加密，在本机完成流式归档、校验与解密恢复，兼容已有未加密备份。 估时包含流式封装、完整性及兼容。",
+      "acceptanceCriteria": [
+        "比较不同压缩等级的耗时与大小，验证大包内存有界，旧包与新包均能校验和试恢复。",
+        "错误口令、篡改或截断在写入目标前失败，日志与清单不保留口令，取消不破坏已完成备份。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "D04",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "从本机备份选择表恢复",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 4,
+      "dueDate": "2027-03-16",
+      "description": "为 MySQL、PostgreSQL 提供归档对象选择、依赖预览和按表恢复。区分支持单表还原的格式与旧包的可行路径。 估时包含对象依赖与两引擎恢复验证。",
+      "acceptanceCriteria": [
+        "在隔离目标实测单表、多表、外键、序列或自增值，核对结构与数据，未选表保持原状。",
+        "依赖缺失、同名冲突、损坏文件或格式受限时提前说明。失败后列明已恢复和待处理对象。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "D05",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "空间构成与每日增长排行",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 3,
+      "dueDate": "2027-03-19",
+      "description": "在已有采样上展示数据、索引、日志、空闲空间构成，按天绘制趋势，按库表增长量和增长率排序。 估时包含多引擎统计口径及历史采样。",
+      "acceptanceCriteria": [
+        "用 MySQL、PostgreSQL 和 Doris 数据验证分区、共享表空间与副本口径，显示采样时间、估算及权限缺口。",
+        "验证跨天增长、负增长、缺失采样和新建表，未知数据不记作零，支持从排行定位对象。"
+      ],
+      "dependsOn": []
+    },
+    {
+      "key": "D06",
+      "parentId": "80e87500-162d-4b0c-bf49-35373c871fff",
+      "title": "定时清理、空间预估与清理前备份",
+      "type": "feature",
+      "status": "backlog",
+      "priority": "P2",
+      "estimate": 4,
+      "dueDate": "2027-03-23",
+      "description": "将现有规则用于定时清理，预估匹配记录及可回收空间，支持清理前自动生成并校验本地备份。 估时包含清理边界与备份失败演练。",
+      "acceptanceCriteria": [
+        "执行前复核目标、条件、分区和规则版本。启用先备份时，备份或校验失败阻止删除，测试并发改动与取消。",
+        "在隔离库实测按时间分批清理与 Doris 分区清理，对比预计值、删除量、库内可用空间及实际磁盘释放量，保留失败原因。"
+      ],
+      "dependsOn": []
+    }
+  ]
+}

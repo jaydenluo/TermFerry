@@ -1,0 +1,34 @@
+.db-saved-connection[data-connected] { color: var(--text-3); }
+.db-saved-connection[data-connected]:where(:hover:not(:disabled)) { background: var(--hover); }
+.db-saved-connection[data-connected][aria-pressed='true'] { background: var(--accent-soft); }
+.db-saved-connection[data-connected='true'] { color: #000; background: #eef3f5; }
+.db-saved-connection[data-connected='true']:where(:hover:not(:disabled)) { background: #e3ecef; }
+.db-saved-connection[data-connected='true'][aria-pressed='true'] { background: #d1eee1; }
+
+.db-engine-icon {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+}
+
+.db-saved-connection[data-connected='true'] .db-engine-icon { color: var(--db-engine-color, #286653); }
+.db-engine-icon[data-engine='clickhouse'] { --db-engine-color: #8e6100; }
+.db-engine-icon[data-engine='doris'] { --db-engine-color: #2652a1; }
+.db-engine-icon[data-engine='duckdb'] { --db-engine-color: #856100; }
+.db-engine-icon[data-engine='mariadb'] { --db-engine-color: #6a4b3a; }
+.db-engine-icon[data-engine='mysql'] { --db-engine-color: #006486; }
+.db-engine-icon[data-engine='oracle'] { --db-engine-color: #b82426; }
+.db-engine-icon[data-engine='postgres'] { --db-engine-color: #336791; }
+.db-engine-icon[data-engine='sqlite'] { --db-engine-color: #1c6997; }
+.db-engine-icon[data-engine='sqlserver'] { --db-engine-color: #ad2738; }
+.db-engine-icon[data-engine='starrocks'] { --db-engine-color: #3554a1; }
+
+.db-engine-symbol {
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  mask-size: contain;
+}
