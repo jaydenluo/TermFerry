@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { Annotation, EditorSelection, EditorState, Transaction } from '@codemirror/state';
@@ -23,7 +24,8 @@ const sqlHighlight = syntaxHighlighting(HighlightStyle.define([
 
 export type SQLExecutionRange = { sql: string; from: number; to: number };
 
-export default function DatabaseSQLEditor({ work, profile, engine, value, catalog, visible, onChange, onRun, onRange }: {
+export default function DatabaseSQLEditor({ children, work, profile, engine, value, catalog, visible, onChange, onRun, onRange }: {
+  children?: ReactNode;
   work: string;
   profile: string;
   engine: string;
@@ -182,14 +184,18 @@ export default function DatabaseSQLEditor({ work, profile, engine, value, catalo
         <span>{option.label}</span>{option.detail && <small>{option.detail}</small>}
       </button>)}
     </div>}
-    <div className="db-sql-tools">
-      <button type="button" className="btn btn-sm" onClick={() => {
-        editor.current?.focus();
-        setMode(mode ? undefined : 'explicit');
-        setSelected(0);
-      }}>{t('SQL 补全')}</button>
-      <button type="button" className="btn btn-sm" disabled={!value.trim()} onClick={() => format(false)}>{t('格式化全文')}</button>
-      <button type="button" className="btn btn-sm" disabled={state?.selection.main.empty !== false} onClick={() => format(true)}>{t('格式化选区')}</button>
+    <div className="db-sql-tools db-data-toolbar">
+      {children}
+      <div className="db-sql-edit-actions">
+        <button type="button" className="btn btn-sm btn-ghost" title={t('SQL 补全') + ' (Ctrl + Space)'} onClick={() => {
+          editor.current?.focus();
+          setMode(mode ? undefined : 'explicit');
+          setSelected(0);
+        }}>{t('SQL 补全')}</button>
+        <button type="button" className="btn btn-sm btn-ghost" disabled={!value.trim()} onClick={() => format(false)}>{t('格式化全文')}</button>
+        {state?.selection.main.empty === false &&
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => format(true)}>{t('格式化选区')}</button>}
+      </div>
     </div>
   </div>;
 }

@@ -45,6 +45,28 @@ export function makeEndpoint(workspaces: ConnectedDatabaseWorkspace[], workspace
   return { workspaceId, connectionId: profile?.profileId ?? '', database: profile?.database ?? '', schema: '', table: '' };
 }
 
+function workspaceLabel(workspaces: ConnectedDatabaseWorkspace[], workspace: ConnectedDatabaseWorkspace) {
+  return workspaces.some(item => item !== workspace && item.name === workspace.name)
+    ? `${workspace.name} · ${workspaces.indexOf(workspace) + 1}` : workspace.name;
+}
+
+export function endpointLabel(workspaces: ConnectedDatabaseWorkspace[], endpoint: Endpoint) {
+  const workspace = workspaces.find(item => item.workspaceId === endpoint.workspaceId);
+  const profile = workspace?.endpoints.find(item => item.profileId === endpoint.connectionId);
+  if (!workspace || !profile) return t('选择数据库连接');
+  const database = endpoint.database.trim() || profile.database;
+  const schema = profile.engine === 'postgres' ? endpoint.schema.trim() : '';
+  return [workspaceLabel(workspaces, workspace), profile.name, [database, schema].filter(Boolean).join('.')].filter(Boolean).join(' / ');
+}
+
+export function DatabaseDirection({ label, source, target }: { label: string; source: string; target: string }) {
+  return <div className="db-compare-flow" role="group" aria-label={label}>
+    <span title={source}>{source}</span>
+    <span aria-hidden="true">→</span>
+    <span title={target}>{target}</span>
+  </div>;
+}
+
 export function parseMappings(text: string): Mapping[] {
   return text.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
     const [source, mappedTarget, ...extra] = line.split('→').map((value) => value.trim());
@@ -240,6 +262,7 @@ export default function DatabaseComparePanel({ workspaces, workspaceId, profileI
           {busy && <button className="btn" type="button" disabled={canceling} onClick={cancel}>
             {t(canceling ? '正在取消…' : '取消比较')}</button>}
           {busy && <span role="status">{t('正在比较…')}</span>}
+          <DatabaseDirection label={t('比较方向')} source={endpointLabel(workspaces, source)} target={endpointLabel(workspaces, target)} />
         </div>
         {error && <p className="alert alert-error" role="alert">{error}</p>}
         {structure && <StructureDifferences key={JSON.stringify([structure.source, structure.target])} result={structure} showEqual={showEqual} onShowEqual={setShowEqual} />}
@@ -292,9 +315,8 @@ export function EndpointPanel({ title, endpoint, workspaces, engine, mode, busy,
   engine?: string; mode: Mode; busy: boolean; hideTable?: boolean; onChange(next: Endpoint): void;
 }) {
   // A profile may be open in several SSH sessions. Never resolve by display name or profile alone.
-  const options = workspaces.flatMap((workspace, index) => {
-    const duplicate = workspaces.some(item => item !== workspace && item.name === workspace.name);
-    const location = duplicate ? `${workspace.name} · ${index + 1}` : workspace.name;
+  const options = workspaces.flatMap(workspace => {
+    const location = workspaceLabel(workspaces, workspace);
     return workspace.endpoints.map(profile => ({
       key: JSON.stringify([workspace.workspaceId, profile.profileId]),
       workspaceId: workspace.workspaceId, profile,
@@ -315,7 +337,7 @@ export function EndpointPanel({ title, endpoint, workspaces, engine, mode, busy,
         {options.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
       </Dropdown>
     </label>
-    <label className="field"><span className="field-label">{t('数据库')}</span><input className="input mono" value={endpoint.database}
+    <label className={engine !== 'postgres' && hideTable ? 'field db-form-wide' : 'field'}><span className="field-label">{t('数据库')}</span><input className="input mono" value={endpoint.database}
       onChange={(event) => update({ database: event.target.value })} /></label>
     {engine === 'postgres' && <label className="field"><span className="field-label">Schema</span><input className="input mono"
       placeholder="public" value={endpoint.schema} onChange={(event) => update({ schema: event.target.value })} /></label>}

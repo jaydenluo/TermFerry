@@ -76,7 +76,7 @@ tf_packages && sh -c "$5"`
 	q := quoteUserCommand
 	command := "sh -c " + q(script) + " termferry " + q(staging) + " " + q(download) + " " +
 		q(checksum) + " " + q(nodeDir) + " " + q(checkCodexNode)
-	if _, err := runCodexInstallCommand(ctx, ws.conn, command, ""); err != nil {
+	if err := runCodexInstaller(ctx, ws.conn, command); err != nil {
 		return fmt.Errorf("Node.js 和 npm 自动安装失败，请检查服务器的下载网络及软件包安装权限: %w", err)
 	}
 	if _, err := runCodexInstallCommand(ctx, ws.conn, check, ""); err != nil {

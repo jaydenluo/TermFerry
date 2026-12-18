@@ -1,5 +1,5 @@
 import { csvText, jsonText, insertText, referenceDDL, type GridTarget } from './databaseGridFormats';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { service } from '../../../wailsjs/go/models';
@@ -9,9 +9,9 @@ import { useToast } from '../../components/Toast';
 import { diagnostic, t } from '../../i18n';
 import { formatDatabaseClipboard, maxPasteBytes, parseDatabaseClipboard } from './databaseClipboard';
 import { rowIdentity, type DraftRows } from './databaseEdits';
-import { ColumnResize, columnWidth, displayOrder, useColumnSizes, useGridLayout, type GridColumns } from './databaseGridLayout';
+import { ColumnResize, columnMeasurer, columnWidth, displayOrder, useColumnSizes, useGridLayout, type GridColumns } from './databaseGridLayout';
 
-export function Grid({ columns, rows, emptyMessage = t('没有返回数据。'), sortedColumn, descending, resultRows = false, cellEditable, cellTitle, cellChanged, cellSelected, cellDeleted, cellMatch, onEditCell, visible = true, sizing }: {
+export function Grid({ columns, rows, emptyMessage = t('没有返回数据。'), sortedColumn, descending, resultRows = false, cellEditable, cellTitle, cellChanged, cellSelected, cellDeleted, cellMatch, onEditCell, visible = true, sizing, keyboardCell }: {
   columns: ReactNode[];
   rows: ReactNode[][];
   emptyMessage?: string;
@@ -27,24 +27,29 @@ export function Grid({ columns, rows, emptyMessage = t('没有返回数据。'),
   onEditCell?(event: MouseEvent<HTMLTableCellElement>, row: number, column: number): void;
   visible?: boolean;
   sizing?: GridColumns;
+  keyboardCell?: GridPosition;
 }) {
   const grid = useRef<HTMLDivElement>(null);
   const sizes = useColumnSizes(grid, sizing);
   // Native autofocus doesn't account for the sticky row gutter, columns or header.
   useLayoutEffect(() => {
     const el = grid.current;
-    const cell = sizing?.editor && el?.querySelector('.db-inline-edit')?.closest('td');
-    if (!el || !sizes || !cell) return;
+    if (!el || (!sizing?.editor && !keyboardCell)) return;
+    const cell = keyboardCell
+      ? el.querySelector('tbody')?.rows[keyboardCell.row]?.cells[keyboardCell.column + 1]
+      : el.querySelector('.db-inline-edit')?.closest('td');
+    if (!cell) return;
     const bounds = el.getBoundingClientRect();
     const rect = cell.getBoundingClientRect();
     const top = bounds.top + (el.querySelector('thead')?.offsetHeight ?? 0);
     if (rect.top < top) el.scrollTop += rect.top - top;
     else if (rect.bottom > bounds.top + el.clientHeight) el.scrollTop += rect.bottom - bounds.top - el.clientHeight;
     if (cell.dataset.pinned) return;
-    const left = bounds.left + sizes.pinnedWidth;
-    if (rect.left < left || rect.width > el.clientWidth - sizes.pinnedWidth) el.scrollLeft += rect.left - left;
+    const pinnedWidth = sizes?.pinnedWidth ?? el.querySelector('th')?.offsetWidth ?? 0;
+    const left = bounds.left + pinnedWidth;
+    if (rect.left < left || rect.width > el.clientWidth - pinnedWidth) el.scrollLeft += rect.left - left;
     else if (rect.right > bounds.left + el.clientWidth) el.scrollLeft += rect.right - bounds.left - el.clientWidth;
-  }, [sizing?.editor, sizes?.pinnedWidth]);
+  }, [sizing?.editor, sizes?.pinnedWidth, keyboardCell]);
   const scroll = useRef({ top: sizing?.scrollTop.current ?? 0, left: 0 });
   useLayoutEffect(() => {
     if (visible && grid.current) {
@@ -116,7 +121,7 @@ export function StructureTables({ structure, target }: { structure: service.Data
 
 type SaveCell = (row: (string | null)[], column: number, value: string | null) => Promise<void>;
 type GridPosition = { row: number; column: number };
-type GridSelection = { anchor: GridPosition; end: GridPosition } | { rows: Set<number>; anchor: number };
+type GridSelection = { anchor: GridPosition; end: GridPosition; keyboard?: boolean } | { rows: Set<number>; anchor: number };
 type SaveRows = (result: service.DatabaseQueryResult, rows: service.DatabaseRowChange[]) => Promise<void>;
 export type AppendPaste = { values: (string | null)[][]; header: boolean; mapping: string[] };
 
@@ -301,6 +306,14 @@ export function ResultGrid({ table, findOpen, onFind, result, onSort, orders = [
     return change ? change.value ?? null : value;
   }));
 
+  useImperativeHandle(preferences?.fitColumns, () => () => {
+    const measure = columnMeasurer(grid.current?.querySelector('table') ?? null);
+    if (!measure || !preferences || !layout) return;
+    const widths = Object.fromEntries(fields.map(({ name }, index) =>
+      [name, measure(name, rows.map(row => row[index]))]));
+    preferences.update({ ...layout, widths });
+  });
+
   const [search, setSearch] = useState('');
   const [position, setPosition] = useState(0);
   const query = findOpen && search.toLowerCase();
@@ -325,7 +338,7 @@ export function ResultGrid({ table, findOpen, onFind, result, onSort, orders = [
   }
 
   const leavingEditor = useRef(false);
-  function finish(direction: number, restoreFocus = true) {
+  function finish(direction: -1 | 0 | 1 | 'down', restoreFocus = true) {
     if (!inline || inline.result !== activeResult.current || !onSave) return;
     const { row, column, isNull, value } = inline;
     const next = isNull ? null : value;
@@ -334,7 +347,14 @@ export function ResultGrid({ table, findOpen, onFind, result, onSort, orders = [
         key: keyFor(rows[row]), changes: [{ column: fields[column].name, before: rows[row][column], value: next }],
       })]).catch(error => toast.error(diagnostic(error)));
     }
-    if (direction) {
+    if (direction === 'down') {
+      for (let i = row + 1; i < rows.length; i++) {
+        if (canEdit(i, column)) {
+          selectRange({ row: i, column }, undefined, true);
+          break;
+        }
+      }
+    } else if (direction) {
       const width = fields.length;
       for (let i = row * width + column + direction; i >= 0 && i < rows.length * width; i += direction) {
         if (canEdit(Math.floor(i / width), i % width)) return begin(Math.floor(i / width), i % width);
@@ -366,7 +386,7 @@ export function ResultGrid({ table, findOpen, onFind, result, onSort, orders = [
           leavingEditor.current = true;
           grid.current?.focus();
           leavingEditor.current = false;
-        } else finish(e.key === 'Tab' ? (e.shiftKey ? -1 : 1) : 0);
+        } else finish(e.key === 'Tab' ? (e.shiftKey ? -1 : 1) : 'down');
       }}>
       <textarea autoFocus rows={2} aria-label={fields[column].name} value={inline.value} readOnly={inline.isNull}
         onChange={e => setInline({ ...inline, value: e.target.value })} />
@@ -375,8 +395,8 @@ export function ResultGrid({ table, findOpen, onFind, result, onSort, orders = [
     </div>;
   }
 
-  function selectRange(anchor: GridPosition, end = anchor) {
-    setSelected({ result, range: { anchor, end } });
+  function selectRange(anchor: GridPosition, end = anchor, keyboard = false) {
+    setSelected({ result, range: { anchor, end, keyboard } });
     onSelectionChange?.(result, []);
   }
 
@@ -517,9 +537,25 @@ export function ResultGrid({ table, findOpen, onFind, result, onSort, orders = [
       }}
       onMouseUp={() => { drag.current = undefined; }}
       onKeyDown={(event) => {
-        if (event.target !== grid.current) return;
+        if (event.target !== grid.current || event.nativeEvent.isComposing) return;
         const modifier = event.metaKey || event.ctrlKey;
         const key = event.key.toLowerCase();
+        if (!modifier && !event.altKey && selection && 'end' in selection) {
+          const { anchor, end } = selection;
+          if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+            event.preventDefault();
+            event.stopPropagation();
+            const row = end.row + (event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0);
+            const column = end.column + (event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0);
+            if (row < 0 || row >= rows.length || column < 0 || column >= fields.length) return;
+            const next = { row, column };
+            selectRange(event.shiftKey ? anchor : next, next, true);
+          } else if (!event.shiftKey && (event.key === 'Enter' || event.key === 'F2') && canEdit(end.row, end.column)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) begin(end.row, end.column);
+          }
+        }
         if (modifier && key === 'f' && onFind) {
           event.preventDefault();
           onFind(true);
@@ -599,6 +635,7 @@ export function ResultGrid({ table, findOpen, onFind, result, onSort, orders = [
       <button className="btn btn-sm btn-ghost" type="button" onClick={() => onFind?.(false)}>{t('关闭')}</button>
     </div>}
     <Grid resultRows visible={visible}
+      keyboardCell={selection && 'end' in selection && selection.keyboard ? selection.end : undefined}
       cellMatch={query ? (row, column) => {
         const index = row * fields.length + column - 1;
         if (column && matches.has(index)) return index === activeHit ? 'active' : 'match';

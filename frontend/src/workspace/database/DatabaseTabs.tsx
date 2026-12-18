@@ -2,7 +2,6 @@ import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffe
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useContextMenu } from '../../components/ContextMenu';
-import { databaseEnvironment } from './DatabaseEnvironment';
 import './DatabaseTabs.css';
 import { t } from '../../i18n';
 
@@ -64,7 +63,6 @@ export type WorkspaceTabItem = {
   profileId: string;
   label: string;
   caption: string;
-  environment?: string;
   active: boolean;
   disabled?: boolean;
   locked?: boolean;
@@ -79,8 +77,8 @@ type Activate = (workspaceId: string, profileId: string) => void;
 
 // Workspace panels keep ownership of editors, requests and confirmations.
 // Only lightweight labels and actions travel to the shared strip.
-export function DatabaseTabsProvider({ slot, enabled = true, onActivate, children }: {
-  slot: HTMLDivElement | null; enabled?: boolean; onActivate: Activate; children: ReactNode;
+export function DatabaseTabsProvider({ slot, enabled = true, onActivate, onToggleMaximize, children }: {
+  slot: HTMLDivElement | null; enabled?: boolean; onActivate: Activate; onToggleMaximize?(): void; children: ReactNode;
 }) {
   const [owners, setOwners] = useState<TabOwner[]>([]);
   const publish = useCallback<Publish>((workspaceId, items) => {
@@ -91,7 +89,7 @@ export function DatabaseTabsProvider({ slot, enabled = true, onActivate, childre
   }, []);
   return <TabRegistry.Provider value={slot ? publish : null}>
     {children}
-    {slot && createPortal(<TabStrip owners={owners} enabled={enabled} onActivate={onActivate} />, slot)}
+    {slot && createPortal(<TabStrip owners={owners} enabled={enabled} onActivate={onActivate} onToggleMaximize={onToggleMaximize} />, slot)}
   </TabRegistry.Provider>;
 }
 
@@ -105,8 +103,8 @@ export function WorkspaceTabs({ workspaceId, items, enabled }: TabOwner & { enab
   return publish ? null : <TabStrip owners={[{ workspaceId, items }]} enabled={enabled} />;
 }
 
-function TabStrip({ owners, enabled, onActivate }: {
-  owners: TabOwner[]; enabled: boolean; onActivate?: Activate;
+function TabStrip({ owners, enabled, onActivate, onToggleMaximize }: {
+  owners: TabOwner[]; enabled: boolean; onActivate?: Activate; onToggleMaximize?(): void;
 }) {
   const menu = useContextMenu();
   const strip = useRef<HTMLDivElement>(null);
@@ -167,14 +165,19 @@ function TabStrip({ owners, enabled, onActivate }: {
   });
 
   if (!tabs.length) return null;
-  return <div ref={strip} className="db-open-tabs" role="group" aria-label={t('已打开的数据库标签')}>
+  return <div ref={strip} className="db-open-tabs" role="group" aria-label={t('已打开的数据库标签')}
+    onDoubleClick={event => {
+      if (event.target === event.currentTarget || (event.target instanceof Element && event.target.closest('.db-open-tab-label'))) {
+        onToggleMaximize?.();
+      }
+    }}>
     {tabs.map((item, index) => {
       const pinned = pins.includes(item.key);
       const togglePin = () => setPins(current => pinned ? current.filter(key => key !== item.key) : [...current, item.key]);
       const eligible = (list: Item[]) => list.filter(tab => !pins.includes(tab.key) && !tab.locked && !tab.disabled);
       const others = eligible(tabs.filter(tab => tab !== item));
       const right = eligible(tabs.slice(index + 1));
-      return <div key={item.key} className="db-open-tab" data-environment={item.environment} data-pinned={pinned} style={{ borderTopColor: databaseEnvironment(item.environment)?.color }}
+      return <div key={item.key} className="db-open-tab" data-pinned={pinned}
         draggable onDragStart={event => {
           drag.current = item.key;
           event.dataTransfer.setData('application/x-termferry-tab', item.key);
@@ -193,7 +196,8 @@ function TabStrip({ owners, enabled, onActivate }: {
         onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
         onAuxClick={event => { if (event.button === 1) { event.preventDefault(); void close([item]); } }}
         onContextMenu={event => menu(event, item.label, [
-          [{ label: t(pinned ? '取消固定' : '固定标签'), run: togglePin }],
+          [...(onToggleMaximize ? [{ label: t('放大或恢复工作区'), run: onToggleMaximize }] : []),
+            { label: t(pinned ? '取消固定' : '固定标签'), run: togglePin }],
           [{ label: t('关闭标签'), disabled: !eligible([item]).length, run: () => close([item]) },
             { label: t('关闭其他标签'), disabled: !others.length, run: () => close(others, true) },
             { label: t('关闭右侧标签'), disabled: !right.length, run: () => close(right, true) },

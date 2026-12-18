@@ -467,7 +467,8 @@ function LiveContainers({ workspaceId, statusTarget }: {
               return <tr key={container.id}>
                 <td><button type="button" className="container-name" title={container.name}
                   onClick={() => setSelected(container)}>{container.name}</button>
-                  <div className="docker-container-image" title={container.image}>{container.image}</div></td>
+                  <div className="docker-container-image" title={container.image}>{container.image}</div>
+                </td>
                 {sort !== 'name' && <td title={container.project || undefined}>{container.project || '—'}</td>}
                 <td title={health ? status + ' · ' + health : status}>
                   <div className="docker-container-state" data-state={container.state}>
@@ -791,7 +792,8 @@ function ConnectedContainerView({ serverId, tab, onConnect, statusTarget, operat
         <p>{t("连接服务器后可查看 Docker 容器。")}</p>
         <button type="button" className="btn btn-primary" onClick={onConnect}>{t("马上连接")}</button>
       </div>
-      : tab === 'list' ? <LiveContainers key={workspaceId} workspaceId={workspaceId} statusTarget={statusTarget} />
+      : tab === 'list' ? <LiveContainers key={workspaceId} workspaceId={workspaceId} statusTarget={statusTarget}
+        />
       : <ContainerCharts key={workspaceId} workspaceId={workspaceId} serverId={serverId} statusTarget={statusTarget}
         operation={operation} onConfigure={onConfigure} />}
   </>;

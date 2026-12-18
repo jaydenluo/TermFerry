@@ -65,7 +65,7 @@ function initialize(window) {
 
 test('table layout, scrolling and visual cell coordinates across frozen columns', async t => {
   const { databases, assets, preview, save } = fixture(t);
-  const browser = await require('playwright').chromium.launch();
+  const browser = await require('playwright')[process.env.TERMFERRY_LAYOUT === 'webkit' ? 'webkit' : 'chromium'].launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport:{width:960,height:640} });
   page.setDefaultTimeout(5000);
@@ -133,6 +133,20 @@ test('table layout, scrolling and visual cell coordinates across frozen columns'
     assert.equal(head.y,(await grid.boundingBox()).y);
   }
   assert.equal((await header('tag').boundingBox()).x,left);
+  await cell(10,0).click();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await cell(10,1).getAttribute('data-selected'),'true');
+  assert.ok((await cell(10,1).boundingBox()).x >= left + resized);
+  for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowRight');
+  for (let i = 0; i < 18; i++) await page.keyboard.press('ArrowDown');
+  assert.equal(await cell(28,9).getAttribute('data-selected'),'true');
+  const bounds = await grid.boundingBox(), target = await cell(28,9).boundingBox();
+  assert.ok(target.x + target.width <= bounds.x + bounds.width + 1);
+  assert.ok(target.y + target.height <= bounds.y + bounds.height + 1);
+  await page.keyboard.press('F2');
+  await page.locator('td textarea[aria-label=e]').fill('discard');
+  await page.keyboard.press('Escape');
+  assert.equal(await cell(28,9).textContent(),'e');
   await grid.evaluate(el => el.scrollTo(40,0));
   const start = await cell(0,0).boundingBox(), end = await cell(1,1).boundingBox();
   await page.mouse.move(start.x+15,start.y+10);
@@ -147,6 +161,8 @@ test('table layout, scrolling and visual cell coordinates across frozen columns'
   await page.keyboard.press('Tab');
   await page.locator('td textarea[aria-label=note]').fill('new-note');
   await page.keyboard.press('Enter');
+  assert.equal(await cell(2,1).getAttribute('data-selected'),'true');
+  assert.equal(databases.get('alpha').prepare('SELECT note FROM items WHERE id=2').get().note,'note2');
   await button('统一提交').click();
   await page.waitForFunction(() => !document.querySelector('td[data-changed]'));
   assert.deepEqual({...databases.get('alpha').prepare('SELECT tag,note FROM items WHERE id=2').get()},
@@ -168,6 +184,21 @@ test('table layout, scrolling and visual cell coordinates across frozen columns'
   await open();
   assert.equal(await width('tag'),initial);
   assert.equal((await order())[0],'note');
+  const resetDetail = await width('detail');
+  await button('自动适配列宽').click();
+  const fitted = await width('detail');
+  assert.ok(fitted > resetDetail);
+  await handle('detail').dblclick();
+  assert.equal(await width('detail'), fitted);
+  await pin('tag');
+  await cell(0,1).dblclick();
+  await page.locator('td textarea').fill('暂存的长内容'.repeat(12));
+  await page.keyboard.press('Enter');
+  await button('自动适配列宽').click();
+  assert.equal((await order())[0], 'tag');
+  assert.ok(await width('note') > fitted);
+  assert.equal(await width('detail'), fitted);
+  await button('重置列布局').click();
   await pin('tag');
   databases.get('alpha').exec('ALTER TABLE items DROP COLUMN tag');
   await open();

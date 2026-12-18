@@ -76,6 +76,7 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
   const [comparisonHandoff, setComparisonHandoff] = useState<DatabaseCompareHandoff>();
   const [toolOwners, setToolOwners] = useState<Partial<Record<Tool, string>>>({});
   const [openTools, setOpenTools] = useState<Tool[]>([]);
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [showJobs, setShowJobs] = useState(false);
   const [running, setRunning] = useState<Record<string, boolean>>({});
   const reportTool = useCallback((tool: string, busy: boolean) => {
@@ -314,10 +315,23 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
     return true;
   }
 
+  function rememberTableView(id: string, view: 'data' | 'structure') {
+    try {
+      const key = 'termferry.database-table-view.' + id;
+      if (view === 'structure') localStorage.setItem(key, view);
+      else localStorage.removeItem(key);
+    } catch { /* The tab still keeps its view for this session. */ }
+    setTabs(current => current.map(tab => tab.id === id && tab.kind === 'table' ? { ...tab, view } : tab));
+  }
+
   function openTable(target: TableTarget) {
     const id = JSON.stringify([target.connectionId, target.database, target.schema, target.table]);
+    let view: 'data' | 'structure' = 'data';
+    try {
+      if (localStorage.getItem('termferry.database-table-view.' + id) === 'structure') view = 'structure';
+    } catch { /* Open data by default. */ }
     setTabs((current) => current.some((tab) => tab.id === id)
-      ? current : [...current, { ...target, id, kind: 'table', view: 'data' }]);
+      ? current : [...current, { ...target, id, kind: 'table', view }]);
     activateTab(target.connectionId, id);
   }
 
@@ -463,7 +477,7 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
     const label = databaseTabLabel(tab, profile?.name ?? '');
     const suffix = activities.get(tab.id) === 'draft' ? ' •' : activities.has(tab.id) ? ' …' : query?.transaction ? ' · ' + t(query.transaction.state === 'unknown' ? '未知' : '事务') : query?.sql ? ' •' : '';
     return {
-      id: tab.id, profileId: tab.connectionId, label, environment: profile?.environment,
+      id: tab.id, profileId: tab.connectionId, label,
       caption: [profile?.name, tab.kind === 'table' ? tab.table : t('查询 {0}', tab.number)].filter(Boolean).join(' / ') + suffix,
       active: visible && active && mode === 'browse' && !discovering && activeTabId === tab.id,
       disabled: busy, locked: query?.transaction?.state === 'busy' || query?.transaction?.state === 'starting',
@@ -476,7 +490,6 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
     tabItems.push({
       id: 'tool:' + tool, profileId: owner?.id ?? selectedId, label: [serverName, t(toolLabels[tool])].join(' / '),
       caption: t(toolLabels[tool]) + (running[tool] ? ' …' : ''), locked: running[tool], active: visible && active && mode === tool,
-      environment: owner?.environment,
       activate: async () => { if (owner) select(owner.id); setMode(tool); return true; },
       close: async () => {
         setOpenTools(current => current.filter(item => item !== tool));
@@ -491,9 +504,10 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
     currentSession?.info.version, selected && connectionTarget(selected)].filter(Boolean).join(' · ');
   return <section className="db-workspace" hidden={!visible} aria-label={t('数据库')}>
     <header className="db-workspace-head db-compact-head">
+      <div className="db-toolbar-slot" ref={setToolbar} />
       <div className="db-mode-switch" role="group" aria-label={t('数据库视图')}>
-        <button className="btn btn-sm btn-ghost" type="button" aria-pressed={mode === 'browse'}
-          onClick={() => setMode('browse')}>{t('浏览数据库')}</button>
+        {mode !== 'browse' && <button className="btn btn-sm btn-ghost" type="button"
+          onClick={() => setMode('browse')}>{t('浏览数据库')}</button>}
         <Dropdown inline aria-label={t('工具')} value="browse" onValueChange={(value) => openTool(value as Tool)}>
           <option value="browse" disabled>{t('工具')}</option>
           <option value="group-transfer" disabled>{t('比较与迁移')}</option>
@@ -509,11 +523,10 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
           <option value="space">{t('空间统计')}</option>
           <option value="cleanup">{t('历史数据清理')}</option>
         </Dropdown>
-        <button type="button" className="btn btn-sm btn-ghost" aria-expanded={showJobs}
-          onClick={() => setShowJobs(value => !value)}>{t('任务中心')} · {openTools.filter(tool => running[tool]).length}</button>
+        {!!openTools.length && <button type="button" className="btn btn-sm btn-ghost" aria-expanded={showJobs}
+          onClick={() => setShowJobs(value => !value)}>{t('任务中心')}{openTools.some(tool => running[tool]) && ' · ' + openTools.filter(tool => running[tool]).length}</button>}
       </div>
-      {showJobs && <div className="db-tool-jobs">
-        {!openTools.length && <span>{t('暂无已打开的工具')}</span>}
+      {showJobs && !!openTools.length && <div className="db-tool-jobs">
         {openTools.map(tool => <button key={tool} type="button" className="btn btn-sm btn-ghost"
           onClick={() => { const owner = toolProfile(tool).profile; if (owner) select(owner.id); setMode(tool); setShowJobs(false); }}>
           {t(toolLabels[tool])} · {t(running[tool] ? '运行中' : '空闲')}
@@ -615,7 +628,7 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
           const shown = !discovering && selectedId === profile.id;
           return <DatabasePolicy.Provider key={JSON.stringify([workspaceId, profile.id, liveSessions[profile.id].version])}
             value={{ readOnly: !!profile.readOnly, confirmWrites: !!profile.confirmWrites }}>
-            <DatabaseExplorer
+            <DatabaseExplorer toolbar={toolbar}
             workspaceId={workspaceId} connection={liveSessions[profile.id].info} profileId={profile.id} engine={profile.engine}
             profileName={profile.name}
             shown={shown} visible={shown && visible && active && mode === 'browse'}
@@ -624,8 +637,7 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
             drafts={sqlDrafts.filter(({ connectionId }) => connectionId === profile.id)}
             onOpenTable={openTable} onOpenQuery={(database, schema, draft, sql) => openQuery(profile.id, database, schema, draft, sql)}
             onShowObjects={() => activateTab(profile.id)}
-            onTableView={(id, view) => setTabs((current) => current.map((tab) =>
-              tab.id === id && tab.kind === 'table' ? { ...tab, view } : tab))}
+            onTableView={rememberTableView}
             onTransactionChange={updateTransaction}
             onSQLChange={(id, sql) => setTabs((current) => current.map((tab) =>
               tab.id === id && tab.kind === 'query' ? { ...tab, sql } : tab))} />

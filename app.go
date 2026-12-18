@@ -28,6 +28,7 @@ type App struct {
 	authReplies      sync.Map
 	connectionTests  sync.Map
 	rsyncInstalls    sync.Map
+	codexInstalls    sync.Map
 	dockerQueries    sync.Map
 	databaseRequests sync.Map
 	transfers        workspaceTransferQueue
@@ -324,6 +325,7 @@ func (a *App) OpenWorkspaceSession(serverID, password string) (*service.Workspac
 
 // CloseWorkspace 关闭工作台连接。
 func (a *App) CloseWorkspace(workspaceID string) error {
+	a.CancelCodexInstallation(workspaceID)
 	return a.svc.CloseWorkspace(workspaceID)
 }
 

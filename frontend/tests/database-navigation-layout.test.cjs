@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { buildSync } = require('esbuild');
-const { chromium } = require('playwright');
+const { chromium, webkit } = require('playwright');
 
 test('tools and bottom TLS dropdown remain reachable in normal and narrow windows', async (t) => {
   const assets = buildSync({
@@ -27,7 +27,7 @@ test('tools and bottom TLS dropdown remain reachable in normal and narrow window
     ` },
     bundle: true, write: false, outdir: 'out', jsx: 'automatic', loader: { '.svg': 'dataurl' },
   }).outputFiles;
-  const browser = await chromium.launch();
+  const browser = await (process.env.TERMFERRY_LAYOUT === 'webkit' ? webkit : chromium).launch();
   t.after(() => browser.close());
   for (const viewport of [{ width: 1100, height: 750 }, { width: 420, height: 560 }]) {
     const page = await browser.newPage({ viewport });
@@ -46,7 +46,22 @@ test('tools and bottom TLS dropdown remain reachable in normal and narrow window
       const next = page.locator(dialog ? '.db-profile-dialog .modal-footer' : '.db-workspace-body');
       const [a, b, c] = await Promise.all([trigger.boundingBox(), list.boundingBox(), next.boundingBox()]);
       assert.ok(a.y + a.height <= b.y + 1 && b.y + b.height <= c.y + 1);
-      if (!dialog) assert.ok(await list.evaluate((el) => el.scrollHeight > el.clientHeight));
+      if (!dialog) {
+        const items = list.locator('[role=option]:not([aria-disabled])');
+        const first = await items.first().boundingBox();
+        const second = await items.nth(1).boundingBox();
+        assert.ok(first.y === second.y && first.x + first.width <= second.x);
+        assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth));
+        if (viewport.width === 420) {
+          await page.setViewportSize({ width: 420, height: 340 });
+          assert.ok(await list.evaluate(el => el.scrollHeight > el.clientHeight));
+          await items.last().click({ trial: true });
+          await page.setViewportSize(viewport);
+        }
+      } else {
+        const safety = await page.locator('.db-profile-safety').boundingBox();
+        assert.ok(b.y + b.height <= safety.y + 1);
+      }
       await trigger.click({ trial: true });
       await list.getByRole('option').last().click({ trial: true });
       await page.keyboard.press('Escape');

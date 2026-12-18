@@ -1,8 +1,8 @@
 import { allowDatabaseClose } from './DatabaseActivity';
-import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useImperativeHandle, useEffect, useRef, useState } from 'react';
 import { DeleteSavedDatabaseProfile, DisconnectSavedDatabaseProfile, ListSavedDatabaseProfiles } from '../../../wailsjs/go/main/App';
 import type { service } from '../../../wailsjs/go/models';
-import ActionMenu from '../../components/ActionMenu';
 import Dropdown from '../../components/Dropdown';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { useContextMenu } from '../../components/ContextMenu';
@@ -19,8 +19,10 @@ import type { GroupSettings } from './DatabaseDirectoryState';
 import { databaseEnvironment } from './DatabaseEnvironment';
 import './DatabaseDirectory.css';
 
-export default function DatabaseDirectory({ servers, active, revision, selectedId, connectedIds, connectionStates,
+export default function DatabaseDirectory({ startSlot, revealSelection, servers, active, revision, selectedId, connectedIds, connectionStates,
   onSelect, onDiscover, onSave, onConnectionChanged, connectionServers, onShowServers, onCatalogSlot }: {
+  startSlot?: HTMLDivElement | null;
+  revealSelection?: React.Ref<() => void>;
   servers: ServerWithKeys[];
   active: boolean;
   revision: number;
@@ -43,6 +45,31 @@ export default function DatabaseDirectory({ servers, active, revision, selectedI
   const [recentOnly, setRecentOnly] = useState(false);
   const [dropTarget, setDropTarget] = useState<string>();
   const dragging = useRef('');
+  const [discover, setDiscover] = useState(false);
+  const discoveryButton = useRef<HTMLButtonElement>(null);
+  const discoveryList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!active) setDiscover(false);
+    if (!active || !discover) return;
+    function outside(event: Event) {
+      if (event.target instanceof Node && !discoveryList.current?.contains(event.target) &&
+          !discoveryButton.current?.contains(event.target)) setDiscover(false);
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setDiscover(false);
+        discoveryButton.current?.focus();
+      }
+    }
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [active, discover]);
   const tree = useRef<HTMLDivElement>(null);
   const [groups, setGroups] = useState(readGroups);
   const [query, setQuery] = useState('');
@@ -176,26 +203,67 @@ export default function DatabaseDirectory({ servers, active, revision, selectedI
     }
   }
   const selected = profiles.find(({ id }) => id === selectedId);
+  useImperativeHandle(revealSelection, () => () => {
+    if (!selected) return;
+    setDiscover(false);
+    const filteredOut = searching && !matches.has(selected.id);
+    if (filteredOut) {
+      setQuery('');
+      setRecentOnly(false);
+    }
+    const expand = searching && !filteredOut ? setCollapsedMatches : setCollapsed;
+    const key = grouping + '/' + groupBy(selected);
+    expand(previous => {
+      if (!previous.has(key)) return previous;
+      const next = new Set(previous);
+      next.delete(key);
+      return next;
+    });
+  });
+  function newConnection() {
+    setDraft(newDatabaseProfile(undefined, true));
+  }
+
+  function discoverFromStart() {
+    setDiscover(true);
+    discoveryButton.current?.focus();
+    discoveryButton.current?.scrollIntoView({ block: 'nearest' });
+  }
+
   const targetServers = [...servers].sort((a, b) => sortNames(a.alias, b.alias));
 
   return <aside id="database-connection-directory" className="db-directory" hidden={!active} aria-label={t('数据库连接目录')}>
+    {active && startSlot && createPortal(<>
+      <h2>{t('连接数据库')}</h2>
+      {!!profiles.length && <p>{t('双击目录中的连接即可打开。')}</p>}
+      <div className="db-start-actions">
+        <button className="btn btn-primary" type="button" onClick={newConnection}>{t('新建连接')}</button>
+        <button className="btn btn-ghost" type="button" onClick={discoverFromStart}>{t('从服务器发现')}</button>
+      </div>
+    </>, startSlot)}
     <header className="db-directory-head">
       <h1>{t('数据库连接')}</h1>
       <div className="db-directory-actions">
         <button className="btn btn-ghost db-directory-icon" type="button" aria-label={t('新建连接')} title={t('新建连接')}
-          onClick={() => setDraft(newDatabaseProfile(undefined, true))}>
+          onClick={newConnection}>
           <DirectoryIcon path="M8 3v10M3 8h10" />
         </button>
-        <ActionMenu label={t('发现数据库')} icon={<DirectoryIcon path="M4 1.5H1.5V4m10.5-2.5h2.5V4M1.5 12v2.5H4m10.5-2.5v2.5H12M4.5 5.25a3.5 1.5 0 1 0 7 0 3.5 1.5 0 1 0-7 0Zm0 0v5.5a3.5 1.5 0 0 0 7 0v-5.5M4.5 8a3.5 1.5 0 0 0 7 0" />}>
-          {targetServers.map(({ id, alias }) => <button key={id} type="button" title={alias} onClick={() => onDiscover(id)}>{alias}</button>)}
-          {!targetServers.length && <button type="button" onClick={onShowServers}>{t('打开服务器列表')}</button>}
-        </ActionMenu>
+        <button type="button" className="btn btn-ghost db-directory-icon" ref={discoveryButton}
+          aria-label={t('发现数据库')} title={t('发现数据库')} aria-expanded={discover}
+          onClick={() => setDiscover(value => !value)}>
+          <DirectoryIcon path="M4 1.5H1.5V4m10.5-2.5h2.5V4M1.5 12v2.5H4m10.5-2.5v2.5H12M4.5 5.25a3.5 1.5 0 1 0 7 0 3.5 1.5 0 1 0-7 0Zm0 0v5.5a3.5 1.5 0 0 0 7 0v-5.5M4.5 8a3.5 1.5 0 0 0 7 0" />
+        </button>
         <button className="btn btn-ghost db-directory-icon" type="button" onClick={() => setReload((value) => value + 1)}
           disabled={loading} title={t('刷新连接')} aria-label={t('刷新连接')}>
           <DirectoryIcon path="M13 6A5.3 5.3 0 1 0 13 10m0-7v3h-3" />
         </button>
       </div>
     </header>
+    {discover && <div className="db-discovery-list" role="group" aria-label={t('选择服务器')} ref={discoveryList}>
+      {targetServers.map(({ id, alias }) => <button key={id} type="button" title={alias}
+        onClick={() => { setDiscover(false); onDiscover(id); }}>{alias}</button>)}
+      {!targetServers.length && <button type="button" onClick={onShowServers}>{t('打开服务器列表')}</button>}
+    </div>}
     <div className="db-directory-controls">
       <div className="db-directory-mode" role="group" aria-label={t('数据库分组方式')}>
         <button type="button" aria-pressed={grouping === 'server'} onClick={() => changeGrouping('server')}>{t('按服务器')}</button>
@@ -211,6 +279,16 @@ export default function DatabaseDirectory({ servers, active, revision, selectedI
       <input type="search" className="input" value={query} aria-label={t('搜索数据库连接')} placeholder={t('搜索数据库连接')}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            setQuery('');
+            setRecentOnly(false);
+            setCollapsedMatches(new Set());
+          }
+          if (event.key === 'Enter' && query.trim() && matches.size === 1) {
+            const match = profiles.find(profile => matches.has(profile.id));
+            if (match && match.id !== pendingProfileId) onSelect(match);
+          }
           if (event.key === 'ArrowDown') {
             event.preventDefault();
             tree.current?.querySelector<HTMLElement>('details:not([hidden]) > summary')?.focus();
@@ -330,7 +408,14 @@ export default function DatabaseDirectory({ servers, active, revision, selectedI
           </details>;
         })}
         {!loading && !error && (searching ? !matches.size : !profiles.length) &&
-          <p className="db-directory-message" role="status">{t(recentOnly && !terms.length ? '暂无最近使用的连接。' : searching ? '没有匹配的数据库连接。' : '还没有保存的数据库连接。')}</p>}
+          <div className="db-directory-message" role="status">
+            {t(recentOnly && !terms.length ? '暂无最近使用的连接。' : searching ? '没有匹配的数据库连接。' : '还没有保存的数据库连接。')}
+            {searching && <button type="button" className="db-clear-search" onClick={() => {
+              setQuery('');
+              setRecentOnly(false);
+              setCollapsedMatches(new Set());
+            }}>{t('清除筛选')}</button>}
+          </div>}
       </div>
       {grouping === 'custom' && selected && (!searching || matches.has(selected.id)) && <label className="db-directory-move">
         <span>{t('连接分组')}</span>

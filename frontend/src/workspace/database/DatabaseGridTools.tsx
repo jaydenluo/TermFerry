@@ -11,6 +11,7 @@ const paths = {
   pin: 'M5 2h6l-1 5 3 3H3l3-3zM8 10v5',
   unpin: 'M2 2l12 12M7 2h4l-1 4M6 7l-3 3h6M8 10v5',
   reset: 'M2 3h12v10H2zM6 3v10M10 3v10',
+  fit: 'M2 5V2h3M11 2h3v3M14 11v3h-3M5 14H2v-3M5 8h6M8 5v6',
   paste: 'M6 3H3v11h10V3h-3M6 2h4v3H6zM6 8h4M6 11h3',
   undo: 'M5 3 2 6l3 3M2 6h7a4 4 0 0 1 0 8',
   import: 'M2 10v4h12v-4M8 2v8M4 6l4 4 4-4',

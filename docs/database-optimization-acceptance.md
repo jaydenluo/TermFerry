@@ -131,3 +131,39 @@
 - npm --prefix frontend run test:database 通过 31 项。database-app.test.cjs 使用模拟桥接在 Chromium 和 WebKit 验证双服务器同名表切换、独立页面、关闭单个连接。共享 SSH 的两种释放顺序由组件测试覆盖。
 - 隔离 sshd 环境实测 TestDatabaseIndependentTunnel、TestDatabaseWorkspaceTransports 和 TestDatabaseDiscoveryOverSSH 通过。MySQL、PostgreSQL 在两种 SSH 连接上分别验证 TCP、Docker、Unix Socket。独立通道不开放文件管理。
 - TestDatabaseCreateTableIntegration 在临时 MySQL 和 PostgreSQL 实例通过。TestDatabaseReadOnlyTargets 通过。新建表限这两种引擎。参考 DDL 仅含字段和主键。工具任务中心按当前工作区显示，暂未覆盖真实 Windows 客户端、Excel 和两台生产服务器联调。
+
+### 2026-12-17 数据库界面精简
+
+- App.tsx、DatabaseDirectory.tsx/.css、DatabaseDirectoryContext.ts、DatabaseExplorer.tsx、DatabaseWorkspace.tsx、DatabaseTabs.css、DatabaseGridTools.css、DatabaseEngineIcon.css、locales/en.json 调整目录收起、双击复位、快捷找表、内联发现列表、工具栏和任务入口。
+- database-app.test.cjs、database-tabs.test.cjs、database-sql-editor.test.cjs 覆盖目录收起与恢复、保留当前表、对象页导入导出状态及等待长 SQL 高亮。前端生产构建和数据库 31 项测试通过，另跑 WebKit 7 项通过。模拟桥接检查 1240 和 680 像素窗口中的发现列表间距及关闭操作。
+- 本轮未在原生 Wails 客户端验证系统快捷键。构建仍提示部分分块超过 500 kB。Windows 和 Excel 实机验收待办保持不变。
+
+### 数据库选中样式
+
+- 调整目录分组、连接、表、对象筛选与视图切换的选中色，移除数据标签的背景与顶部横线。连接的环境标识仍在目录和状态栏显示。
+- 变更涉及数据库目录、引擎图标、表格工具和工作区样式，以及标签渲染与 database-app.test.cjs。生产构建通过，Chromium 和 WebKit 各通过两项测试，覆盖浅色和深色主题的选中色、透明背景和标签顶部边框。原生客户端显示待验证。
+
+### 数据库目录控件布局
+
+- DatabaseExplorer.tsx、DatabaseDirectory.css 和 DatabaseGridTools.css 将库名改为轻量切换入口，并合并对象范围、搜索和刷新。对象搜索按需展开，按 Esc 清除并收起。
+- database-app.test.cjs 和 database-tabs.test.cjs 验证搜索焦点、快捷键、常规与窄窗口的列表展开、滚动及选项点击。前端生产构建和数据库 31 项测试通过，WebKit 另通过 5 项。原生客户端显示待验证。
+
+### 数据库常用操作与布局复查
+
+- App.tsx、数据库目录及英文翻译增加起始页新建与发现入口、无结果清除操作。DatabaseProfileForm.tsx、DatabaseProfileSafety.css 与 DatabaseWorkspace.css 重排连接参数、环境与保护选项。
+- DatabaseExplorer.tsx、DatabaseSQLEditor.tsx、DatabaseTabs.css 按选择和结果展示行操作与导出，合并 SQL 执行及编辑工具，按用途平铺工具列表。
+- database-app.test.cjs、database-navigation-layout.test.cjs 和 database-tabs.test.cjs 更新相应检查。生产构建通过，数据库全套 31 项串行通过。并行执行时 SQLite 多标签用例曾超过 15 秒，单独运行通过。WebKit 另有 6 项分次通过，覆盖目录、起始页、工具和弹窗布局。界面截图采用模拟数据，原生 Wails 显示尚待实机验收。
+
+### 数据库工作流第二轮
+
+- 起始页提供新建连接与服务器发现按钮。连接弹窗将连接参数按填写顺序排列，凭据导入放到标题栏，环境和写入保护集中到末尾。
+- 表格只在有选中行时显示复制与删除操作。SQL 执行、结果上限、补全和格式化集中到编辑器下方，窄窗口自动换行。比较和同步页显示源端到目标端的执行方向。
+- 数据库全套 31 项测试通过，生产构建通过。构建仍提示入口分块超过 500 kB。SQLite 多标签测试并行运行时曾超时，串行运行通过。截图使用模拟数据，原生 Wails 客户端待验收。
+
+### 数据库工作流第三轮
+
+- App.tsx、DatabaseTabs.tsx、DatabaseDirectory.css、DatabaseWorkspace.tsx 支持双击标签放大和恢复工作区。恢复原有目录折叠状态，起始页仍可新建连接或发现数据库。按连接、库、Schema 和表分别记住数据或结构视图。
+- DatabaseExplorer.tsx、DatabaseGridTools.tsx、DatabaseResultGrid.tsx、databaseGridLayout.tsx 支持按当前页内容一键适配列宽，单列和整表使用同一套字体测量并计入已暂存内容。方向键移动，按住 Shift 扩选，F2 或回车编辑，Tab 切换字段，回车暂存并移至下一可编辑行。统一提交才写入。
+- DatabaseComparePanel.tsx、DatabaseComparePanel.css、DatabaseSyncPanel.tsx 在操作区和确认时显示当前会话的源端与目标端，区分同名服务器。支持手动同名填入，已有目标表保留。读取作业按需展开。英文文案同步至 en.json。
+- database-app.test.cjs、database-column-layout.test.cjs、database-inline.test.cjs、database-compare-panel.test.cjs 覆盖页面重载、布局恢复、冻结列滚动、跨列选择、键盘暂存和同步确认。npm --prefix frontend run build 通过，入口分块仍有超过 500 kB 的提示。npm --prefix frontend run test:database 通过 31 项。WebKit 模式复跑 app、column-layout、navigation-layout、backup-restore-layout、directory 和 backup-schedule 共 10 项通过。常规窗口、窄窗口和弹窗底部下拉检查通过。
+- 表格写入使用隔离 SQLite。界面和同步方向验证使用模拟 Wails 接口。原生 Wails 显示与真实 SSH 跨库同步仍需实机验收。

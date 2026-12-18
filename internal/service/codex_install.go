@@ -58,16 +58,15 @@ func (s *Service) InstallCodex(ctx context.Context, workspaceID, method, baseURL
 	nodePath := codexNodePath(ws.sftp.HomeDir())
 	binary := path.Join(installPrefix, "bin", "codex")
 	q := quoteUserCommand
-	// Serialize installers that target the same remote configuration directory.
-	lock := path.Join(configDir, ".termferry-install-lock")
-	_, err = runCodexInstallCommand(ctx, ws.conn, "umask 077; mkdir -p "+q(configDir)+" && mkdir "+q(lock), "")
+	release, err := acquireCodexConfigLock(ctx, ws.conn, configDir)
 	if err != nil {
-		return "", fmt.Errorf("无法锁定 Codex 配置目录，请检查权限或等待另一项安装结束")
+		return "", err
 	}
+	defer release()
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, _ = runCodexInstallCommand(cleanup, ws.conn, "rmdir "+q(lock)+"; rm -rf "+q(staging), "")
+		_, _ = runCodexInstallCommand(cleanup, ws.conn, "rm -rf "+q(staging), "")
 	}()
 	if _, err := runCodexInstallCommand(ctx, ws.conn, "umask 077; mkdir "+q(staging), ""); err != nil {
 		return "", fmt.Errorf("无法创建临时配置目录")
@@ -88,8 +87,8 @@ func (s *Service) InstallCodex(ctx context.Context, workspaceID, method, baseURL
 				return "", err
 			}
 			progress("通过 npm 安装 Codex…")
-			if _, err := runCodexInstallCommand(ctx, ws.conn, nodePath+"npm install --global --prefix "+q(installPrefix)+" --registry https://registry.npmjs.org @openai/codex", ""); err != nil {
-				return "", fmt.Errorf("npm 安装失败，请检查服务器访问 npm 仓库的网络和当前用户目录权限")
+			if err := runCodexInstaller(ctx, ws.conn, nodePath+"npm install --global --prefix "+q(installPrefix)+" --registry https://registry.npmjs.org --fetch-retries=1 --fetch-timeout=45000 @openai/codex"); err != nil {
+				return "", fmt.Errorf("npm 安装失败，请检查服务器访问 npm 仓库的网络和当前用户目录权限: %w", err)
 			}
 			if err := linkCodexNodeLauncher(ctx, ws, installPrefix, staging, binary); err != nil {
 				return "", err
@@ -143,7 +142,7 @@ func (s *Service) InstallCodex(ctx context.Context, workspaceID, method, baseURL
 		return "", fmt.Errorf("生成 Codex 配置失败")
 	}
 	stagedConfig := path.Join(staging, "config.toml")
-	if err := ws.sftp.WriteFile(stagedConfig, content, false); err != nil {
+	if _, err := runCodexInstallCommand(ctx, ws.conn, "umask 077; cat > "+q(stagedConfig), string(content)); err != nil {
 		return "", fmt.Errorf("上传 Codex 配置失败: %w", err)
 	}
 	login := nodePath + "env CODEX_HOME=" + q(staging) + " " + q(binary) + " login "
@@ -167,7 +166,13 @@ if ! mv "$2/config.toml" config.toml; then
   if [ -f "$3/auth.json" ]; then mv "$3/auth.json" auth.json; else rm -f auth.json; fi
   exit 1
 fi`
-	if _, err := runCodexInstallCommand(ctx, ws.conn, "sh -c "+q(script)+" termferry "+q(configDir)+" "+q(staging)+" "+q(backup), ""); err != nil {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	// Let the final config/auth replacement finish together once it starts.
+	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if _, err := runCodexInstallCommand(commit, ws.conn, "sh -c "+q(script)+" termferry "+q(configDir)+" "+q(staging)+" "+q(backup), ""); err != nil {
 		return "", fmt.Errorf("保存 Codex 配置失败，请检查配置目录权限")
 	}
 	return strings.TrimSpace(version), nil
@@ -189,6 +194,9 @@ func codexConfigDir(ctx context.Context, ws *workspace) (string, error) {
 }
 
 func runCodexInstallCommand(ctx context.Context, conn *ssh.Client, command, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	session, err := conn.NewSession()
 	if err != nil {
 		return "", err
@@ -199,6 +207,63 @@ func runCodexInstallCommand(ctx context.Context, conn *ssh.Client, command, inpu
 	defer stop()
 	output, err := session.Output(command)
 	return string(output), errors.Join(err, ctx.Err())
+}
+
+// Keep the installer in its own process group. EOF on the SSH input asks
+// the watcher to terminate that group, including download subprocesses.
+const codexInstallerSupervisor = `
+command -v setsid >/dev/null 2>&1 || { echo 'setsid is required for cancellable installation' >&2; exit 1; }
+exec 3<&0
+setsid sh -c "$1" </dev/null 3<&- &
+installer=$!
+(
+  IFS= read -r unused <&3 || :
+  trap '' TERM
+  if ! kill -TERM "-$installer" 2>/dev/null; then
+    kill -TERM "$installer" 2>/dev/null || :
+  fi
+  sleep 2
+  kill -KILL "-$installer" 2>/dev/null || :
+) &
+watcher=$!
+wait "$installer"
+result=$?
+kill -TERM "$watcher" 2>/dev/null || :
+wait "$watcher" 2>/dev/null || :
+exit "$result"
+`
+
+func runCodexInstaller(ctx context.Context, conn *ssh.Client, command string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	session, err := conn.NewSession()
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	input, err := session.StdinPipe()
+	if err != nil {
+		return err
+	}
+	q := quoteUserCommand
+	done := make(chan error, 1)
+	go func() {
+		done <- session.Run("sh -c " + q(codexInstallerSupervisor) + " termferry " + q(command))
+	}()
+	select {
+	case err := <-done:
+		return errors.Join(err, ctx.Err())
+	case <-ctx.Done():
+		go func() { _ = input.Close() }()
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		}
+		return ctx.Err()
+	}
 }
 
 func findCodex(ctx context.Context, ws *workspace) (string, error) {
@@ -341,7 +406,7 @@ func installCodexOfficial(ctx context.Context, ws *workspace, configDir, staging
 			content, err := io.ReadAll(io.LimitReader(response.Body, 1024*1024))
 			_ = response.Body.Close()
 			if err == nil && response.StatusCode == http.StatusOK && strings.HasPrefix(string(content), "#!") {
-				if err := ws.sftp.WriteFile(path.Join(staging, "install.sh"), content, false); err != nil {
+				if _, err := runCodexInstallCommand(ctx, ws.conn, "umask 077; cat > "+installer, string(content)); err != nil {
 					return fmt.Errorf("上传官方安装脚本失败: %w", err)
 				}
 				goto downloaded
@@ -351,8 +416,8 @@ func installCodexOfficial(ctx context.Context, ws *workspace, configDir, staging
 	}
 downloaded:
 	command := "env CODEX_NON_INTERACTIVE=1 CODEX_HOME=" + q(configDir) + " CODEX_INSTALL_DIR=" + q(binDir) + " sh " + installer
-	if _, err := runCodexInstallCommand(ctx, ws.conn, command, "n\n"); err != nil {
-		return fmt.Errorf("官方安装脚本执行失败，请检查服务器到官方发布源的网络和系统依赖")
+	if err := runCodexInstaller(ctx, ws.conn, "printf 'n\\n' | "+command); err != nil {
+		return fmt.Errorf("官方安装脚本执行失败，请检查服务器到官方发布源的网络和系统依赖: %w", err)
 	}
 	return nil
 }

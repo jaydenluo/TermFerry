@@ -1,5 +1,11 @@
 {
-  "双击左侧连接，或使用目录上方的按钮新建连接、发现数据库。": "Double-click a connection or use the toolbar to add or discover databases.",
+  "放大或恢复工作区": "Maximize or restore workspace",
+  "恢复工作区布局": "Restore workspace layout",
+  "展开连接目录": "Show connections",
+  "收起连接目录": "Hide connections",
+  "拖动调整宽度，双击恢复默认": "Drag to resize, double-click to reset",
+  "双击目录中的连接即可打开。": "Double-click a saved connection to open it.",
+  "从服务器发现": "Discover on server",
   "已连接 {0} 分钟": "Connected for {0} min",
   "任务中心": "Jobs",
   "备份与维护": "Backup and maintenance",
@@ -771,6 +777,8 @@
   "跳过整个目录": "Skip the whole folder",
   "目录内向右同步": "Sync folder contents to the right",
   "同步方向": "Sync direction",
+  "双击、Enter 或 F2 编辑 · Enter 暂存并下移 · Tab 切换字段 · Shift+Enter 换行 · Esc 取消": "Double-click, Enter or F2 to edit · Enter to stage and move down · Tab to switch fields · Shift+Enter for a new line · Esc to cancel",
+  "自动适配列宽": "Fit columns to content",
   "同步方向为{0}，点击切换到{1}": "Sync direction: {0}. Click to switch to {1}.",
   "向左": "Left",
   "向右": "Right",
@@ -1053,6 +1061,8 @@
   "后台安装": "Install in background",
   "停止安装": "Stop installation",
   "正在停止安装…": "Stopping installation…",
+  "Codex 安装中…": "Installing Codex…",
+  "已停止 Codex 安装": "Codex installation stopped",
   "安装并配置": "Install and configure",
   "安装方式": "Installation method",
   "八进制权限": "Octal permissions",
@@ -1977,7 +1987,8 @@
   "待执行 SQL": "Deployment SQL",
   "复制 SQL": "Copy SQL",
   "部署脚本支持为现有表添加兼容的可空字段。": "Deployment SQL adds compatible nullable columns to existing tables.",
-  "将选中的 {0} 张表同步到「{1}」。每张表独立提交。": "Sync {0} selected tables to “{1}”. Each table commits independently.",
+  "同名填入": "Use source name",
+  "同步 {0} 张表，每张表独立提交。": "Sync {0} tables. Each table commits independently.",
   "源表": "Source table",
   "目标表": "Target table",
   "键与字段映射": "Key and column mapping",
@@ -2109,5 +2120,6 @@
   "请选择新的 .sqlite3 文件": "Choose a new .sqlite3 file.",
   "请将数据库恢复到备份包之外": "Choose a destination outside the backup directory.",
   "备份包已变化，请重新校验": "Backup changed. Verify it again.",
-  "目标文件或日志已存在，请选择新文件": "The file or its journal already exists. Choose a new file."
+  "目标文件或日志已存在，请选择新文件": "The file or its journal already exists. Choose a new file.",
+  "比较方向": "Comparison direction"
 }

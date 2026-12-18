@@ -1,3 +1,4 @@
+.app-layout[data-database-maximized=true] > .app-sidebar { display: none; }
 .workspace-area.database-page-layout:not([hidden]) {
   display: grid;
   grid-template-columns: var(--db-directory-width) 6px minmax(0, 1fr);
@@ -37,7 +38,7 @@
   border-radius: 6px;
 }
 .db-directory-mode button { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; border-radius: 4px; background: transparent; color: var(--text-2); padding: 5px 2px; cursor: pointer; }
-.db-directory-mode button[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); }
+.db-directory-mode button[aria-pressed='true'] { color: var(--accent); }
 .db-directory-actions { flex-shrink: 0; }
 .db-directory .db-directory-icon, .db-directory .db-directory-actions summary.btn {
   display: inline-grid;
@@ -49,10 +50,7 @@
   padding: 0;
   border-radius: 6px;
 }
-.db-directory-actions .action-menu-icon { margin: 0; }
 .db-directory .db-directory-actions summary.btn { border-color: var(--border); color: var(--text-2); }
-.db-directory-actions .action-menu-icon .action-menu-items { left: auto; right: -30px; width: 192px; max-height: min(360px, 65vh); overflow: auto; }
-.db-directory-actions .action-menu-items button { overflow: hidden; text-overflow: ellipsis; }
 .db-directory-actions summary span { display: grid; place-items: center; }
 .db-directory-body { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .db-directory-tree { flex: 1; overflow: auto; min-height: 0; padding: 5px 6px 9px; }
@@ -108,7 +106,7 @@
 .db-directory-entry-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .db-directory-entry-title { font-size: 12px; font-weight: 600; }
 .db-directory-search .db-directory-icon { flex: none; }
-.db-directory-search .db-directory-icon[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.db-directory-search .db-directory-icon[aria-pressed="true"] { color: var(--accent); }
 .db-directory-tree > details[data-drop-target="true"] > summary { background: var(--accent-soft); outline: 1px solid var(--accent); }
 .db-directory-badges { display: inline-flex; gap: 4px; align-items: center; }
 .db-directory-badges svg { width: 13px; height: 13px; }
@@ -131,6 +129,58 @@
   .db-directory-tree { flex: 1 0 auto; overflow: visible; }
   .db-directory-move { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
 }
-.db-directory-catalog { padding: 1px 4px 5px 12px; }
-
 .workspace-area > .ws-pane[hidden] { display: none; }
+.database-page-layout[data-directory-collapsed=true]:not([hidden]) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.database-page-layout[data-directory-collapsed=true] > :is(.db-directory, .db-directory-divider) { display: none; }
+.db-tab-row { display: flex; align-items: center; background: var(--panel-2); min-height: 34px; border-bottom: 1px solid var(--border); }
+.db-tab-row .db-global-tabs { flex: 1; min-width: 0; }
+.db-tab-row .db-open-tabs { border-bottom: 0; padding: 2px 4px; }
+.db-tree-toggle, .db-discovery-list button {
+  display: grid; align-items: center; color: var(--text-2); background: transparent;
+  border: 0; border-radius: 4px; cursor: pointer; font: inherit;
+}
+.db-tree-toggle { place-items: center; width: 28px; height: 28px; margin-left: 5px; }
+.db-tree-toggle:hover, .db-discovery-list button:hover, .db-directory .db-directory-icon:hover { background: var(--hover); color: var(--text); }
+.db-directory .db-directory-icon { border-color: transparent; }
+.db-directory .db-directory-icon[aria-expanded=true] { background: var(--accent-soft); color: var(--accent); }
+.db-discovery-list { flex: none; max-height: min(170px, 24vh); overflow: auto; padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.db-discovery-list button { display: block; width: 100%; text-align: left; padding: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-directory .db-directory-head { padding: 5px 8px 4px 12px; }
+.db-directory-head h1 { font-size: 13px; }
+.db-directory .db-directory-controls { padding: 4px 9px 0; }
+.db-directory .db-directory-search { padding: 6px 9px; }
+.db-directory .db-directory-mode { border: 0; padding: 0; }
+.db-directory .db-directory-mode button { padding-block: 4px; }
+.db-directory-catalog .db-catalog-fields { display: grid; gap: 2px; padding: 2px 0 4px; }
+.db-directory-catalog { margin: 3px 0 6px 16px; border-left: 1px solid var(--border); padding: 0 4px 0 10px; }
+.db-directory-catalog .db-catalog-fields .dropdown-control, .db-directory .input { min-height: 27px; height: 27px; font-size: 12px; }
+.db-directory-catalog .dropdown-control {
+  padding-inline-start: 4px;
+  border-color: transparent;
+  background: transparent;
+  font-family: var(--mono);
+}
+.db-directory-catalog .dropdown-control:is(:hover, [aria-expanded=true]) { background: var(--hover); }
+.db-directory-catalog .dropdown-arrow { border-inline-width: 3px; border-top-width: 4px; }
+.db-catalog-toolbar, .db-catalog-actions { display: flex; align-items: center; }
+.db-catalog-toolbar { justify-content: space-between; gap: 3px; flex-wrap: wrap; }
+.db-catalog-toolbar .db-catalog-views button { flex: none; padding-inline: 4px; }
+.db-directory-catalog .db-catalog-search { display: block; min-width: 0; margin: 2px 0 0; }
+.db-directory-catalog .db-catalog-search[hidden] { display: none; }
+.db-directory-catalog .db-object-list { padding: 0; }
+.db-directory-catalog .db-object-list summary { font-size: 12px; }
+@media (max-width: 700px) {
+  .db-directory { overflow-y: auto; }
+  .db-directory .db-directory-body { flex: none; overflow: visible; }
+  .db-discovery-list { max-height: 72px; }
+}
+
+.db-start { display: grid; justify-items: center; gap: 12px; }
+.db-start p { margin: 0; }
+.db-start-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
+.db-clear-search { padding: 4px; border: 0; background: transparent; color: var(--accent); font: inherit; cursor: pointer; }
+.db-directory .db-directory-icon { background: transparent; }
+.db-directory .db-directory-icon:hover { background: var(--hover); }

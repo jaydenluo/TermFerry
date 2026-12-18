@@ -3,8 +3,12 @@
 .db-sync-settings { margin-top: 8px; }
 .db-compare-header { display: flex; position: sticky; top: 0; z-index: 2; background: var(--panel); border-bottom: 1px solid var(--border); }
 .db-compare-content { padding: 11px 12px 18px; }
+.db-compare-flow { display: flex; flex: 1 1 300px; min-width: 0; align-items: center; gap: 8px; color: var(--text-2); font-size: 12px; }
+.db-compare-flow span[title] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.db-compare-flow span:last-child { color: var(--text); font-weight: 550; }
+.db-compare-flow span:nth-child(2) { color: var(--accent); font-size: 14px; }
 .db-compare-endpoints { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.db-compare-endpoint { padding: 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-2); }
+.db-compare-endpoint { min-width: 0; padding: 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-2); }
 .db-compare-endpoint legend { padding: 0 4px; color: var(--text-2); font-weight: 620; }
 .db-compare-endpoint .input { width: 100%; }
 .db-compare-options { margin-top: 9px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 5px; }
@@ -29,9 +33,29 @@
   .db-compare-endpoints { grid-template-columns: minmax(0, 1fr); }
 }
 
-.db-sync-mappings { display: grid; gap: 8px; min-width: 0; margin: 10px 0; }
+.db-form-grid.db-sync-mode { display: flex; flex-wrap: wrap; gap: 6px 16px; min-width: 0; margin-top: 10px; }
+.db-sync-mode .field { flex: 1 1 200px; }
+.db-sync-changes { display: flex; flex-wrap: wrap; align-self: end; gap: 0 12px; }
+.db-sync-mappings { display: grid; gap: 8px; min-width: 0; margin: 10px 0; padding: 8px; border: 1px solid var(--border); border-radius: 5px; }
+.db-sync-mappings legend { padding: 0 4px; color: var(--text-2); font-weight: 550; }
 .db-sync-mappings > button { justify-self: start; }
 .db-sync-mapping { display: grid; gap: 6px; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: end; }
+.db-sync-mapping-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.db-sync-mapping .field { min-width: 0; }
+.db-sync-mapping .input { width: 100%; }
+@supports (grid-template-columns: subgrid) {
+  @media (min-width: 591px) {
+    .db-sync-mappings { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
+    .db-sync-mappings > * { grid-column: 1 / -1; }
+    .db-sync-mapping { grid-template-columns: subgrid; }
+  }
+}
+@media (max-width: 590px) {
+  .db-sync-mapping { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .db-sync-mapping-actions { grid-column: 1 / -1; }
+  .db-sync-mapping-actions:empty { display: none; }
+  .db-compare-flow span[title] { white-space: normal; overflow-wrap: anywhere; }
+}
 .db-difference-workbench { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(0, 2fr); gap: 12px; }
 .db-difference-tree { max-height: 340px; overflow: auto; border-inline-end: 1px solid var(--border); }
 .db-difference-tree summary { font-weight: 600; }

@@ -200,6 +200,8 @@ export default function RemoteWorkspace({
   const [filePaneCollapsed, setFilePaneCollapsed] = useState(false);
   const workspace = useRef<HTMLDivElement>(null);
   const [codexInstallOpen, setCodexInstallOpen] = useState(false);
+  const [codexDialogWorkspace, setCodexDialogWorkspace] = useState<string>();
+  const [codexInstallingWorkspace, setCodexInstallingWorkspace] = useState<string>();
   const [dockerInstallOpen, setDockerInstallOpen] = useState(false);
   const filePane = useRef<HTMLElement>(null);
   const filePaneId = React.useId();
@@ -1007,7 +1009,10 @@ export default function RemoteWorkspace({
             ? renderTabs(fileTabs, false, t("文件标签"))
             : renderTabs(tabs, true)}
           <div className="ws-command-tools">
-            <button type="button" className="btn btn-ghost btn-sm" disabled={!connected} onClick={() => setCodexInstallOpen(true)}>{t("安装 Codex")}</button>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={!connected} onClick={() => {
+              setCodexDialogWorkspace(info.workspaceId);
+              setCodexInstallOpen(true);
+            }}>{codexInstallingWorkspace === info.workspaceId ? t("Codex 安装中…") : t("安装 Codex")}</button>
             <button type="button" className="btn btn-ghost btn-sm" disabled={!connected} onClick={() => setDockerInstallOpen(true)}>{t("安装 Docker")}</button>
             <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenContainers}>{t("查看容器")}</button>
           </div>
@@ -1306,7 +1311,10 @@ export default function RemoteWorkspace({
           <SponsorCard page={workspaceActive ? 'workspace' : undefined} />
         </aside>
       )}
-      {codexInstallOpen && <CodexInstallDialog info={info} onClose={() => setCodexInstallOpen(false)} />}
+      {codexDialogWorkspace === info.workspaceId && <CodexInstallDialog key={info.workspaceId} info={info}
+        open={workspaceActive && codexInstallOpen} onClose={() => setCodexInstallOpen(false)}
+        onInstallingChange={(installing) => setCodexInstallingWorkspace((current) =>
+          installing ? info.workspaceId : current === info.workspaceId ? undefined : current)} />}
       {dockerInstallOpen && <DockerInstallDialog info={info} onClose={() => setDockerInstallOpen(false)} />}
       {closingFile && (
         <dialog ref={closeDialog} className="file-action-dialog" aria-label={t("未保存的修改")}

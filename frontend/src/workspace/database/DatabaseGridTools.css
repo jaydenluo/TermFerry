@@ -1,17 +1,17 @@
-.db-explorer .db-grid-tool {
+:is(.db-explorer, .db-toolbar-slot, .db-catalog-toolbar) .db-grid-tool {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex: none;
   min-width: 27px; height: 27px; padding: 0 6px; border: 0; border-radius: 4px;
   background: transparent; color: var(--text-2); font: inherit; cursor: pointer;
 }
-.db-explorer .db-grid-tool:disabled { opacity: .45; cursor: default; }
-.db-explorer .db-grid-tool:hover:enabled, .db-explorer .db-grid-tool[aria-expanded=true],
-.db-catalog-views button[aria-pressed=true], .db-structure-tabs button[aria-pressed=true] {
+:is(.db-explorer, .db-toolbar-slot, .db-catalog-toolbar) .db-grid-tool:disabled { opacity: .45; cursor: default; }
+:is(.db-explorer, .db-toolbar-slot, .db-catalog-toolbar) .db-grid-tool:hover:enabled, :is(.db-explorer, .db-toolbar-slot) .db-grid-tool[aria-expanded=true] {
   color: var(--accent); background: var(--accent-soft);
 }
-.db-explorer .db-grid-tool[data-danger]:enabled { color: var(--danger); }
+.db-catalog-toolbar .db-grid-tool[aria-expanded=true] { color: var(--accent); }
+:is(.db-explorer, .db-toolbar-slot) .db-grid-tool[data-danger]:enabled { color: var(--danger); }
 .db-explorer .db-data-tools { gap: 3px; padding: 4px 7px; font-size: 12px; }
 .db-data-tools .db-grid-tool + .db-grid-tool[data-group-start] { margin-left: 8px; }
-.db-explorer .db-view-tabs { align-items: center; gap: 3px; }
+:is(.db-explorer, .db-toolbar-slot) .db-view-tabs { align-items: center; gap: 3px; }
 .db-grid-footer .db-page-info { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; font-variant-numeric: tabular-nums; }
 .db-page-info strong { color: var(--accent); }
 .db-grid-footer .db-row-limit { flex-shrink: 0; }
@@ -22,6 +22,7 @@
   color: var(--text-2); font: inherit; cursor: pointer;
 }
 .db-catalog-views button:hover, .db-structure-tabs button:hover { background: var(--hover); }
+.db-catalog-views button[aria-pressed=true], .db-structure-tabs button[aria-pressed=true] { color: var(--accent); }
 .db-structure-tabs { margin: 6px 0; }
 .db-catalog-views button { flex: 1; font-size: 12px; }
 .db-object-row:not(:hover,:focus-within) .db-favorite[aria-pressed=false] { opacity: 0; }

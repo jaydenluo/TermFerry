@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path"
-	"time"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -20,15 +19,11 @@ func (s *Service) SetCodexCopyPatch(ctx context.Context, workspaceID string, ena
 		return err
 	}
 	q := quoteUserCommand
-	lock := path.Join(dir, ".termferry-install-lock")
-	if _, err := runCodexInstallCommand(ctx, ws.conn, "umask 077; mkdir -p "+q(dir)+" && mkdir "+q(lock), ""); err != nil {
-		return fmt.Errorf("无法锁定 Codex 配置目录，请检查权限或等待另一项安装结束")
+	release, err := acquireCodexConfigLock(ctx, ws.conn, dir)
+	if err != nil {
+		return err
 	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_, _ = runCodexInstallCommand(cleanup, ws.conn, "rmdir "+q(lock), "")
-	}()
+	defer release()
 
 	config, settings, err := readCodexCopyConfig(ctx, ws, dir)
 	if err != nil {

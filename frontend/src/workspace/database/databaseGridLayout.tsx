@@ -30,6 +30,7 @@ export function useGridLayout(engine: string, target: TableTarget, columns?: { n
   const [layout, setLayout] = useState(() => readLayout(key));
   const [failed, setFailed] = useState(false);
   const scrollTop = useRef(0);
+  const fitColumns = useRef<() => void>(null);
   useLayoutEffect(() => { scrollTop.current = 0; }, [columns]);
   function update(next: GridLayout) {
     setLayout(next);
@@ -49,7 +50,7 @@ export function useGridLayout(engine: string, target: TableTarget, columns?: { n
       update({ frozen, widths: Object.fromEntries(widths) });
     }
   }, [columns]);
-  return { layout, failed, update, scrollTop, reset: () => update(empty) };
+  return { layout, failed, update, scrollTop, fitColumns, reset: () => update(empty) };
 }
 
 export function displayOrder(columns: { name: string }[], frozen: string[]) {
@@ -94,6 +95,27 @@ export function columnWidth(layout: GridLayout, name: string) {
   return Object.hasOwn(layout.widths, name) ? layout.widths[name] : 140;
 }
 
+// Measure the rendered grid fonts once per fit, including room for sort and pin controls.
+export function columnMeasurer(table: HTMLTableElement | null) {
+  const header = table?.querySelector('.db-column-sort');
+  if (!table || !header) return;
+  const context = document.createElement('canvas').getContext('2d');
+  if (!context) return;
+  const headerFont = getComputedStyle(header).font;
+  const cellFont = getComputedStyle(table).font;
+  return (name: string, values: (string | null)[]) => {
+    context.font = headerFont;
+    let size = context.measureText(name).width + 60;
+    context.font = cellFont;
+    for (const value of values) {
+      const text = value === null ? 'NULL' : value === '' ? '""' : value;
+      size = Math.max(size, context.measureText(text.replace(/\s+/g, ' ')).width + 20);
+      if (size >= maxWidth) break;
+    }
+    return clamp(Math.ceil(size));
+  };
+}
+
 export function ColumnResize({ name, width, values, onResize, visible }: {
   name: string; visible: boolean; width: number; values: () => (string | null)[]; onResize(width: number): void;
 }) {
@@ -107,19 +129,8 @@ export function ColumnResize({ name, width, values, onResize, visible }: {
     if (!visible) cancel();
   }, [visible]);
   function fit(handle: HTMLElement) {
-    const cell = handle.closest('th')!;
-    const context = document.createElement('canvas').getContext('2d');
-    if (!context) return;
-    const header = getComputedStyle(cell);
-    context.font = header.font;
-    let size = context.measureText(name).width + 60;
-    context.font = getComputedStyle(cell.closest('table')!).font;
-    for (const value of values()) {
-      const text = value === null ? 'NULL' : value === '' ? '""' : value;
-      size = Math.max(size, context.measureText(text.replace(/\s+/g, ' ')).width + 20);
-      if (size >= maxWidth) break;
-    }
-    onResize(clamp(Math.ceil(size)));
+    const measure = columnMeasurer(handle.closest('table'));
+    if (measure) onResize(measure(name, values()));
   }
   return <><span className="db-column-resize" role="separator" tabIndex={0} aria-orientation="vertical"
     title={t('拖动调整列宽，双击适配当前页内容')} aria-label={t('调整 {0} 列宽', name)}

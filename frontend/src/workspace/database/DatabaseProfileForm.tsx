@@ -276,7 +276,13 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
     if (!busy) onCancel();
   }}>
     <form ref={form} className="db-profile-form" onSubmit={submit}>
-      <header className="modal-head"><h2 className="modal-title" id={titleID}>{initial.id ? t('编辑数据库连接') : t('新建数据库连接')}</h2></header>
+      <header className="modal-head">
+        <h2 className="modal-title" id={titleID}>{initial.id ? t('编辑数据库连接') : t('新建数据库连接')}</h2>
+        {!local && <div className="db-import-credentials">
+          <input ref={credentialsFile} type="file" accept=".json,application/json" hidden onChange={(event) => void importCredentials(event)} />
+          <button className="btn btn-ghost btn-sm" type="button" disabled={!!busy} onClick={() => credentialsFile.current?.click()}>{t('导入本机凭据文件')}</button>
+        </div>}
+      </header>
       <div className="modal-body">
       <fieldset disabled={!!busy} className="db-form-grid">
         {!local && <div className="field db-form-wide">
@@ -320,22 +326,6 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
               tlsMode: engine === 'sqlserver' ? 'verify-full' : engine === 'clickhouse' ? 'disabled' : profile.tlsMode });
           }}>{Object.entries(databaseEngines).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Dropdown>
         </label>
-        <div className="db-form-wide db-profile-safety">
-          <span className="field-label">{t('连接环境')}</span>
-          <div className="db-environments" role="group" aria-label={t('连接环境')}>
-            {[{ id: '', label: '未设置', color: '' }, ...databaseEnvironments].map(({ id, label, color }) =>
-              <button key={id} type="button" aria-pressed={(profile.environment ?? '') === id}
-                onClick={() => update({ environment: id, confirmWrites: id === 'production' || profile.confirmWrites })}>
-                {color && <i aria-hidden="true" style={{ background: color }} />}{t(label)}
-              </button>)}
-          </div>
-          <div className="db-write-options">
-            <label><input type="checkbox" checked={!!profile.readOnly}
-              onChange={event => update({ readOnly: event.target.checked })} />{t('只读连接')}</label>
-            <label><input type="checkbox" disabled={!!profile.readOnly} checked={!!profile.confirmWrites}
-              onChange={event => update({ confirmWrites: event.target.checked })} />{t('写入前确认')}</label>
-          </div>
-        </div>
         {local ? <div className="db-backup-path db-form-wide">
           <label className="field"><span className="field-label">{t('本机 {0} 文件', databaseEngines[profile.engine])}</span>
             <input className="input mono" required value={profile.localPath} onChange={(event) => update({ localPath: event.target.value })} />
@@ -408,10 +398,6 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
         <label className="field"><span className="field-label">{t('数据库用户名')}</span>
           <input className="input" required autoComplete="off" value={profile.username} onChange={(event) => update({ username: event.target.value })} />
         </label>
-        <label className="field"><span className="field-label">{t(profile.engine === 'oracle' ? 'Oracle 服务名' : '初始数据库')}</span>
-          <input className="input" value={profile.database} placeholder={profile.engine === 'postgres' ? 'postgres' : ''} required={profile.engine === 'oracle'}
-            onChange={(event) => update({ database: event.target.value })} />
-        </label>
         <div className="field">
           <label className="field-label" htmlFor={passwordInputID}>{t('数据库密码')}</label>
           <div className="pw-field">
@@ -427,10 +413,10 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
             <DatabasePasswordToggle inputId={passwordInputID} visible={showPassword} onToggle={() => void togglePassword()} />
           </div>
         </div>
-        <div className="db-import-credentials">
-          <input ref={credentialsFile} type="file" accept=".json,application/json" hidden onChange={(event) => void importCredentials(event)} />
-          <button className="btn btn-sm" type="button" onClick={() => credentialsFile.current?.click()}>{t('导入本机凭据文件')}</button>
-        </div>
+        <label className="field"><span className="field-label">{t(profile.engine === 'oracle' ? 'Oracle 服务名' : '初始数据库')}</span>
+          <input className="input" value={profile.database} placeholder={profile.engine === 'postgres' ? 'postgres' : ''} required={profile.engine === 'oracle'}
+            onChange={(event) => update({ database: event.target.value })} />
+        </label>
         {profile.transport !== 'unix' && <>
           <label className="field"><span className="field-label">TLS</span>
             <Dropdown inline aria-label="TLS" value={profile.tlsMode} onValueChange={(tlsMode) => {
@@ -462,6 +448,22 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
           </label>
         </>}
         </>}
+        <div className="db-form-wide db-profile-safety">
+          <span className="field-label">{t('连接环境')}</span>
+          <div className="db-environments" role="group" aria-label={t('连接环境')}>
+            {[{ id: '', label: '未设置', color: '' }, ...databaseEnvironments].map(({ id, label, color }) =>
+              <button key={id} type="button" aria-pressed={(profile.environment ?? '') === id}
+                onClick={() => update({ environment: id, confirmWrites: id === 'production' || profile.confirmWrites })}>
+                {color && <i aria-hidden="true" style={{ background: color }} />}{t(label)}
+              </button>)}
+          </div>
+          <div className="db-write-options">
+            <label><input type="checkbox" checked={!!profile.readOnly}
+              onChange={event => update({ readOnly: event.target.checked })} />{t('只读连接')}</label>
+            <label><input type="checkbox" disabled={!!profile.readOnly} checked={!!profile.confirmWrites}
+              onChange={event => update({ confirmWrites: event.target.checked })} />{t('写入前确认')}</label>
+          </div>
+        </div>
       </fieldset>
       {error && <p className="alert alert-error" role="alert">{error}</p>}
       {result && <p className="db-status db-status-ok" role="status">
@@ -469,11 +471,11 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
       </p>}
       </div>
       <footer className="modal-footer db-form-actions">
-        <button className="btn btn-ghost" type="button" disabled={!!busy} onClick={onCancel}>{t('取消')}</button>
-        <button className="btn" type="button" disabled={!!busy || !liveWorkspaceId}
+        <button className="btn btn-ghost db-test-connection" type="button" disabled={!!busy || !liveWorkspaceId}
           title={!liveWorkspaceId ? t('连接 SSH 后可测试数据库') : undefined} onClick={() => void perform('test')}>
           {busy === 'test' ? t('正在测试…') : t('测试连接')}
         </button>
+        <button className="btn btn-ghost" type="button" disabled={!!busy} onClick={onCancel}>{t('取消')}</button>
         <button className="btn" type="submit" disabled={!!busy || needsServer && servers?.length === 0}>{t('保存')}</button>
         <button className="btn btn-primary" type="button" disabled={!!busy || needsServer && servers?.length === 0} onClick={() => void perform('save', true)}>
           {busy === 'save' ? t('正在保存…') : t('保存并连接')}

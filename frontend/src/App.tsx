@@ -1,3 +1,4 @@
+import { RevealDatabaseDirectory } from './workspace/database/DatabaseDirectoryContext';
 import { DatabaseTabsProvider } from './workspace/database/DatabaseTabs';
 import { DatabaseTunnel } from './workspace/database/DatabaseTunnel';
 import { diagnostic, applyLanguage, currentLanguage, readLanguagePreference, saveLanguagePreference, t } from './i18n';
@@ -59,6 +60,7 @@ const recentServersKey = 'termferry.recent-servers';
 const recentServersLimit = 24;
 const selectedServerKey = 'termferry.selected-server';
 const workspaceSidebarVisibilityKey = 'termferry.workspace-sidebar-open';
+const databaseDirectoryCollapsedKey = 'termferry.database-directory-collapsed';
 const databaseDirectoryWidthKey = 'termferry.database-directory-width';
 const defaultDatabaseDirectoryWidth = 240;
 const minDatabaseDirectoryWidth = 215;
@@ -364,6 +366,22 @@ function Inner() {
   const [databaseHosts, setDatabaseHosts] = useState<{ id: number; serverId: string; shared?: string }[]>([]);
   const [tunnelIds, setTunnelIds] = useState<Record<number, string | undefined>>({});
   const [connectionStates, setConnectionStates] = useState<Record<string, 'connecting' | 'failed'>>({});
+  const [directoryCollapsed, setDirectoryCollapsed] = useState(() => {
+    try { return localStorage.getItem(databaseDirectoryCollapsedKey) === 'true'; }
+    catch { return false; }
+  });
+  const [databaseMaximized, setDatabaseMaximized] = useState(false);
+  useEffect(() => {
+    try { localStorage.setItem(databaseDirectoryCollapsedKey, String(directoryCollapsed)); }
+    catch { /* Keep the current layout in memory. */ }
+  }, [directoryCollapsed]);
+  const revealSelection = useRef<(() => void) | null>(null);
+  const revealDirectory = useCallback(() => {
+    setDatabaseMaximized(false);
+    setDirectoryCollapsed(false);
+    revealSelection.current?.();
+  }, []);
+  const [databaseStartSlot, setDatabaseStartSlot] = useState<HTMLDivElement | null>(null);
   const [databaseTabSlot, setDatabaseTabSlot] = useState<HTMLDivElement | null>(null);
   const [databasePageTarget, setDatabasePageTarget] = useState<{ tabId: number; request?: DatabasePageRequest }>();
   const connectionState = useCallback((id: string, state?: 'connecting' | 'failed') => {
@@ -535,6 +553,12 @@ function Inner() {
   }, [databasePage]);
   const databasePageTab = databaseHosts.find(({ id }) => id === databasePageTarget?.tabId);
   const showDirectDatabase = databasePage && databasePageTarget?.tabId === 0;
+  const hasDatabasePane = databasePage && (!!databasePageTab || showDirectDatabase);
+  const maximized = databaseMaximized && hasDatabasePane;
+  useEffect(() => {
+    if (!hasDatabasePane) setDatabaseMaximized(false);
+  }, [hasDatabasePane]);
+  const toggleMaximized = () => setDatabaseMaximized(value => !value);
   function releaseDatabaseHost(id: number) {
     setDatabaseHosts(current => current.filter(host => host.id !== id));
     setDatabasePageTarget(target => target?.tabId === id ? undefined : target);
@@ -621,7 +645,7 @@ function Inner() {
         <div className="workspace-titlebar-drag" onDoubleClick={WindowToggleMaximise} />
         {windowsTitleBar && <WindowsTitleBarControls />}
       </header>
-      <div className="app-layout">
+      <div className="app-layout" data-database-maximized={maximized}>
         <Sidebar
           view={view === 'containers' ? 'workspace' : view}
           version={info?.version}
@@ -631,10 +655,10 @@ function Inner() {
         />
         <main className="app-content" data-no-drag>
           {(view === 'workspace' || databasePage || databaseHosts.length > 0 || databaseWorkspaces[0] || databasePageTarget?.tabId === 0 || workspaceTabs.length > 0) && (
-            <div ref={databaseLayoutRef} className={`workspace-area${databasePage ? ' database-page-layout' : ''}`}
+            <div ref={databaseLayoutRef} data-directory-collapsed={hasDatabasePane && (directoryCollapsed || maximized)} className={`workspace-area${databasePage ? ' database-page-layout' : ''}`}
               style={databasePage ? { '--db-directory-width': `${directoryWidth}px` } as React.CSSProperties : undefined}
               hidden={view !== 'workspace' && !databasePage}>
-              <DatabaseDirectory active={databasePage} servers={servers} selectedId={databaseDirectorySelection}
+              <DatabaseDirectory startSlot={databaseStartSlot} revealSelection={revealSelection} active={databasePage} servers={servers} selectedId={databaseDirectorySelection}
                 connectionStates={connectionStates} connectedIds={connectedDatabaseIds} revision={databaseProfileRevision} onCatalogSlot={setDatabaseCatalogSlot}
                 onSelect={(profile) => openDatabasePageTarget(profile.serverId, { profileId: profile.id })}
                 onDiscover={(serverId) => openDatabasePageTarget(serverId, { action: 'discover' })}
@@ -650,6 +674,8 @@ function Inner() {
                 onSave={saveDirectoryDatabaseProfile}
                 onShowServers={() => setView('servers')} />
               {databasePage && <div className="db-directory-divider" role="separator" tabIndex={0}
+                onDoubleClick={() => saveDatabaseDirectoryWidth(resizeDatabaseDirectory(defaultDatabaseDirectoryWidth))}
+                title={t('拖动调整宽度，双击恢复默认')}
                 aria-label={t('调整数据库连接目录宽度')} aria-orientation="vertical" aria-controls="database-connection-directory"
                 aria-valuemin={minDatabaseDirectoryWidth} aria-valuemax={directoryWidthLimit} aria-valuenow={directoryWidth}
                 onPointerDown={(event) => {
@@ -676,12 +702,28 @@ function Inner() {
                   const width = resizeDatabaseDirectory(directoryWidth + (event.key === 'ArrowLeft' ? -16 : 16));
                   saveDatabaseDirectoryWidth(width);
                 }} />}
-              <DatabaseTabsProvider slot={databaseTabSlot} enabled={databasePage} onActivate={activateDatabaseTab}>
+              <RevealDatabaseDirectory.Provider value={revealDirectory}>
+              <DatabaseTabsProvider slot={databaseTabSlot} enabled={databasePage} onActivate={activateDatabaseTab} onToggleMaximize={toggleMaximized}>
               <div className="ws-pane" hidden={!databasePage}>
-              <div ref={setDatabaseTabSlot} className="db-global-tabs" />
-              {databasePage && !databasePageTab && !showDirectDatabase && <div className="db-empty">
-                <h2>{t('选择数据库连接')}</h2>
-                <p>{t('双击左侧连接，或使用目录上方的按钮新建连接、发现数据库。')}</p>
+              {hasDatabasePane && <div className="db-tab-row">
+                <button type="button" className="db-tree-toggle" aria-expanded={!directoryCollapsed && !maximized}
+                  aria-controls="database-connection-directory"
+                  aria-label={t(maximized ? '恢复工作区布局' : directoryCollapsed ? '展开连接目录' : '收起连接目录')}
+                  title={t(maximized ? '恢复工作区布局' : directoryCollapsed ? '展开连接目录' : '收起连接目录')}
+                  onClick={() => maximized ? setDatabaseMaximized(false) : setDirectoryCollapsed(value => !value)}>
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+                    {maximized ? <path d="M5 2h9v9h-3M2 5h9v9H2Z" /> : <>
+                    <rect x="1.5" y="2" width="13" height="12" rx="2" />
+                    <path d="M6 2v12" />
+                    {!directoryCollapsed && <path d="M3.5 4v8" strokeWidth="2" />}
+                    </>}
+                  </svg>
+                </button>
+                <div ref={setDatabaseTabSlot} className="db-global-tabs"
+                  onDoubleClick={event => { if (event.target === event.currentTarget && hasDatabasePane) toggleMaximized(); }} />
+              </div>}
+              {databasePage && !hasDatabasePane && <div className="db-empty">
+                <div ref={setDatabaseStartSlot} className="db-start" />
               </div>}
               {(showDirectDatabase || databaseWorkspaces[0]) && <div className="ws-pane" hidden={!showDirectDatabase}>
                 <React.Suspense fallback={null}>
@@ -729,6 +771,7 @@ function Inner() {
               })}
               </div>
               </DatabaseTabsProvider>
+              </RevealDatabaseDirectory.Provider>
               {!databasePage && workspaceTabs.length === 0 && (
                 <section className="workspace-start" aria-labelledby="recent-connections-title">
                   <h1 id="recent-connections-title">{t("最近连接")}</h1>

@@ -47,6 +47,7 @@ test('comparison retains selections through sync handoff and renders live progre
       const changed = fingerprint !== input.comparisonFingerprint;
       const excluded = changed ? [] : [...input.excludedDifferenceIds];
       job = { id: fingerprint, status: 'ready', mode: 'difference', summary, keyColumns, columnMappings, comparison: input.comparison,
+        source: input.comparison.source, target: { ...input.comparison.target, schema: 'resolved' },
         comparisonFingerprint: fingerprint, comparisonChanged: changed, planned: counts(excluded), pending: counts(excluded),
         selection: { selected: !changed, excluded, revision: 1 },
         progress: { phase: 'ready', completedRows: 0, totalRows: 53, totalBatches: 3 },
@@ -76,12 +77,12 @@ test('comparison retains selections through sync handoff and renders live progre
       import Sync from '../src/workspace/database/DatabaseSyncPanel';
       window.IS_REACT_ACT_ENVIRONMENT = true;
       window.flush = act;
-      const workspaces = ['origin', 'destination'].map((workspaceId) => ({ workspaceId, name: workspaceId,
-        endpoints: [{ profileId: workspaceId, name: workspaceId, engine: 'postgres', database: workspaceId }] }));
+      const workspaces = ['origin', 'destination'].map((workspaceId) => ({ workspaceId, name: 'East',
+        endpoints: [{ profileId: 'origin', name: 'Sales', engine: 'postgres', database: workspaceId }] }));
       function Fixture() {
         const [handoff, setHandoff] = useState();
         return <ConfirmationProvider><Compare workspaces={workspaces} workspaceId="origin" profileId="origin" onSync={setHandoff} />
-          <Sync workspaces={workspaces} workspaceId="origin" profileId="origin" visible={!!handoff} handoff={handoff} /></ConfirmationProvider>;
+          <Sync workspaces={workspaces} workspaceId="origin" profileId="origin" visible handoff={handoff} /></ConfirmationProvider>;
       }
       window.renderFixture = () => act(async () => createRoot(document.getElementById('root')).render(<Fixture />));
     ` }, bundle: true, write: false, jsx: 'automatic', loader: { '.css': 'empty' },
@@ -104,6 +105,17 @@ test('comparison retains selections through sync handoff and renders live progre
   const field = (root, name) => [...root.querySelectorAll('label.field')]
     .find((label) => label.querySelector('.field-label')?.textContent === name).querySelector('input,textarea');
   const firstCheck = (root) => root.querySelector('.db-difference-item input');
+  const route = root => [...root.querySelectorAll('.db-compare-actions .db-compare-flow span[title]')].map(item => item.title);
+  await fill(field(sync, '源表'), 'orders');
+  await click(sync, '同名填入');
+  assert.equal(field(sync, '目标表').value, 'orders');
+  await fill(field(sync, '目标表'), 'custom');
+  await fill(field(sync, '源表'), 'different');
+  assert.equal(button(sync, '同名填入'), undefined);
+  assert.equal(field(sync, '目标表').value, 'custom');
+  await fill(field(compare, 'Schema'), 'store');
+  const expectedRoute = ['East · 1 / Sales / origin.store', 'East · 2 / Sales / destination'];
+  assert.deepEqual(route(compare), expectedRoute);
   await click(compare, '数据比较');
   await fill(field(compare, '表名映射'), 'orders → orders_copy');
   await fill(field(compare, '数据字段映射'), 'id\npayload → text');
@@ -125,8 +137,10 @@ test('comparison retains selections through sync handoff and renders live progre
   assert.ok(requests.every(({ type }) => type === 'compare'));
 
   await click(compare, '进入同步预览');
+  assert.deepEqual(route(sync), expectedRoute);
   assert.equal(field(sync, '数据字段映射').value, 'id\npayload → text');
   await click(sync, '预览同步');
+  assert.deepEqual(route(sync), [expectedRoute[0], expectedRoute[1] + '.resolved']);
   const preview = requests.find(({ type }) => type === 'preview').input;
   assert.deepEqual([...preview.excludedDifferenceIds], ['insert-0', 'insert-50']);
   assert.equal(preview.comparisonFingerprint, 'first-snapshot');
@@ -155,6 +169,9 @@ test('comparison retains selections through sync handoff and renders live progre
   progress = { phase: 'checking', totalRows: 53, completedRows: 0, totalBatches: 3,
     checkedBatches: 1, concurrency: 1, rowsPerSecond: 0, bytesPerSecond: 0 };
   await click(sync, '开始同步');
+  const confirmation = doc.querySelector('dialog p').textContent;
+  assert.ok(confirmation.includes(expectedRoute.join(' → ') + '.resolved'));
+  assert.match(confirmation, /orders → orders_copy/);
   await click(doc, [...doc.querySelectorAll('button')].find((item) => item.textContent === '开始同步' && !item.disabled));
   assert.equal(typeof finishRun, 'function');
   await window.flush(async () => new Promise((resolve) => setTimeout(resolve, 600)));

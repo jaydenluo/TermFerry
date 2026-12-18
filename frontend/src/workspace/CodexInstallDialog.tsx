@@ -1,6 +1,6 @@
 import { diagnostic, t } from '../i18n';
 import { useEffect, useId, useRef, useState } from 'react';
-import { CanDownloadCodexInstaller, DeleteCodexAPIKey, GetCodexInstallation, InstallCodex, ReadCodexAPIKey, RemoveCodex, RepairCodexCommand, SetCodexCopyPatch, SaveCodexAPIKey } from '../../wailsjs/go/main/App';
+import { CanDownloadCodexInstaller, CancelCodexInstallation, DeleteCodexAPIKey, GetCodexInstallation, InstallCodex, ReadCodexAPIKey, RemoveCodex, RepairCodexCommand, SetCodexCopyPatch, SaveCodexAPIKey } from '../../wailsjs/go/main/App';
 import { BrowserOpenURL, EventsOn } from '../../wailsjs/runtime/runtime';
 import type { WorkspaceInfo } from '../types';
 
@@ -17,7 +17,12 @@ function readAddressHistory(): string[] {
   }
 }
 
-export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceInfo; onClose(): void }) {
+export default function CodexInstallDialog({ info, open, onClose, onInstallingChange }: {
+  info: WorkspaceInfo;
+  open: boolean;
+  onClose(): void;
+  onInstallingChange(installing: boolean): void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [installation, setInstallation] = useState<Awaited<ReturnType<typeof GetCodexInstallation>>>();
   const version = installation?.version;
@@ -38,6 +43,9 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
   const [changingKey, setChangingKey] = useState(false);
   const [confirmingRemoval, setConfirmingRemoval] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const canClose = !busy || installing;
   const [stage, setStage] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -79,7 +87,12 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
   }
 
   useEffect(() => {
-    dialog.current?.showModal();
+    const element = dialog.current;
+    if (open && element && !element.open) element.showModal();
+    else if (!open && element?.open) element.close();
+  }, [open]);
+
+  useEffect(() => {
     loadKey(readAddressHistory()[0] ?? defaultAddress);
     let active = true;
     GetCodexInstallation(info.workspaceId).then((installed) => {
@@ -110,6 +123,8 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
     setShowAPIKey(false);
     setStage(version ? t("正在更新 API Key…") : t("正在准备安装…"));
     setBusy(true);
+    setInstalling(!version);
+    if (!version) onInstallingChange(true);
     try {
       const address = baseURL.trim().replace(/\/+$/, '');
       const key = apiKey.trim();
@@ -127,7 +142,10 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
         }
       }
     } catch (failure) {
-      setError(diagnostic(failure));
+      if ((failure instanceof Error ? failure.message : String(failure)) === "已停止 Codex 安装") {
+        setNotice(t("已停止 Codex 安装"));
+      }
+      else setError(diagnostic(failure));
       try {
         const installed = await GetCodexInstallation(info.workspaceId);
         if (installed.version) {
@@ -137,7 +155,21 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
       } catch { /* Keep the installation error visible. */ }
     } finally {
       setStage('');
+      setInstalling(false);
+      setStopping(false);
+      if (!version) onInstallingChange(false);
       setBusy(false);
+    }
+  }
+
+  async function stopInstallation() {
+    if (stopping) return;
+    setStopping(true);
+    try {
+      if (!await CancelCodexInstallation(info.workspaceId)) setStopping(false);
+    } catch (failure) {
+      setError(diagnostic(failure));
+      setStopping(false);
     }
   }
 
@@ -204,13 +236,15 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
     <dialog ref={dialog} className="file-action-dialog codex-install-dialog" aria-label={t("安装 Codex")}
       onCancel={(event) => {
         event.preventDefault();
-        if (busy) return;
+        if (!canClose) return;
         if (confirmingRemoval) setConfirmingRemoval(false);
         else onClose();
       }}>
       <header className="modal-head">
         <h2 className="modal-title">{t("安装 Codex")}</h2>
-        <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={onClose}>{t("关闭")}</button>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={!canClose} onClick={onClose}>
+          {installing ? t("后台安装") : t("关闭")}
+        </button>
       </header>
       <div className="modal-body codex-install-body">
         <div className="codex-install-target">
@@ -347,6 +381,11 @@ export default function CodexInstallDialog({ info, onClose }: { info: WorkspaceI
           </form>
         )}
         {stage && <p className="hint" role="status">{stage}</p>}
+        {installing && <div className="page-actions">
+          <button type="button" className="btn btn-danger-ghost" disabled={stopping} onClick={() => void stopInstallation()}>
+            {stopping ? t("正在停止安装…") : t("停止安装")}
+          </button>
+        </div>}
         {notice && <p role="status">{notice}</p>}
         {error && <p className="alert alert-error" role="alert">{error}</p>}
       </div>

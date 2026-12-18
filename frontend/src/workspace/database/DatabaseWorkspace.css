@@ -74,7 +74,7 @@
 .db-saved-profile .db-profile-name { grid-area: 1 / 2; }
 .db-profile-connected { grid-area: 1 / 3; width: 5px; height: 5px; }
 .db-profile:not(.db-saved-connection):hover:not(:disabled), .db-object:hover { background: var(--hover); }
-.db-profile:not(.db-saved-connection)[aria-pressed='true'], .db-object[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); }
+.db-profile:not(.db-saved-connection)[aria-pressed='true'], .db-object[aria-pressed='true'] { color: var(--accent); }
 .db-refresh-profiles { margin: 6px 8px; align-self: flex-start; }
 .db-workspace-content, .db-explorer-main, .db-result-pane {
   display: flex;
@@ -98,7 +98,6 @@
 .db-open-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 8px; }
 .db-open-tab-close { flex: none; padding: 0 8px; }
 .db-open-tab button:hover { background: var(--hover); }
-.db-open-tab:has([aria-pressed='true']) { background: var(--accent-soft); }
 .db-open-tab-label[aria-pressed='true'] { color: var(--accent); }
 .db-sql-drafts { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 9px; max-height: 120px; overflow: auto; }
 .db-mode-switch { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px; }
@@ -152,7 +151,7 @@
   cursor: pointer;
 }
 .db-transport-option input:enabled + span:hover { background: var(--hover); }
-.db-transport-option input:checked + span { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.db-transport-option input:checked + span { color: var(--accent); font-weight: 600; }
 .db-transport-option input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: -2px; }
 .db-transport-option input:disabled + span { cursor: default; opacity: .6; }
 .db-transport-heading { display: flex; align-items: center; gap: 4px; }
@@ -204,7 +203,10 @@
 .db-status-ok { color: var(--ok); }
 .db-open-form { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; margin: 20px 13px; }
 .db-open-saved { align-self: center; color: var(--text-2); font-size: 12px; }
-.db-import-credentials { align-self: end; }
+.db-profile-form .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.db-import-credentials .btn { background: transparent; border-color: transparent; color: var(--text-2); }
+.db-import-credentials .btn:hover { color: var(--accent); }
+.db-test-connection { margin-inline-end: auto; }
 .db-explorer { grid-template-columns: minmax(128px, 172px) minmax(0, 1fr); }
 .db-catalog-fields { display: grid; gap: 8px; padding: 10px 8px 5px; }
 .db-catalog-fields .field-label { color: var(--text-3); font-size: 11px; }
@@ -220,13 +222,12 @@
   padding: 0 11px;
   height: 33px;
   border: 0;
-  border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--text-3);
   font: inherit;
   cursor: pointer;
 }
-.db-view-tabs button[aria-pressed='true'] { border-bottom-color: var(--accent); color: var(--accent); }
+.db-view-tabs button[aria-pressed='true'] { color: var(--accent); }
 .db-result-pane { flex: 1; }
 .db-result-pane[hidden] { display: none; }
 .db-data-toolbar { padding: 7px 9px; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
@@ -371,7 +372,21 @@
 .db-sql-editor .cm-scroller { font-family: inherit; }
 .db-sql-editor .cm-gutters { color: var(--text-3); background: var(--console); border-color: var(--border); }
 .db-sql-editor .cm-cursor { border-left-color: var(--text); }
-.db-sql-tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 9px 0; }
+.db-sql-tools, .db-transaction-tools { gap: 4px 8px; padding: 5px 9px; }
+.db-sql-edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-inline-start: auto; }
+.db-transaction-tools { font-size: 12px; overflow-wrap: anywhere; }
+.db-transaction-tools .db-query-status:first-child { font-family: var(--mono); color: var(--text-2); }
+.db-sql-tools .btn-ghost, .db-transaction-tools .btn-ghost, .db-grid-footer .btn-ghost {
+  background: transparent; border-color: transparent; color: var(--text-2);
+}
+.db-sql-tools .btn-ghost:enabled:hover, .db-transaction-tools .btn-ghost:enabled:hover, .db-grid-footer .btn-ghost:enabled:hover {
+  color: var(--accent); background: var(--hover);
+}
+@container (max-width: 560px) {
+  .db-sql-edit-actions { margin-inline-start: 0; }
+  .db-sql-tools { gap: 4px; }
+  .db-sql-tools .btn { padding-inline: 6px; }
+}
 .db-sql-suggestions {
   position: relative;
   display: grid;
@@ -524,7 +539,8 @@
 .db-result-pane:has(.db-query-options) { overflow-y: auto; }
 
 .db-query-results { flex: none; display: flex; flex-wrap: wrap; gap: 5px; max-height: min(20vh, 9rem); overflow: auto; padding: 6px 9px; border-bottom: 1px solid var(--border); }
-.db-query-results button[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); }
+.db-query-results button[aria-pressed] { border-color: transparent; background: transparent; }
+.db-query-results button[aria-pressed='true'] { color: var(--accent); }
 .db-explain-plan { padding: 10px; overflow: auto; }
 .db-explain-scans { width: 100%; border-collapse: collapse; text-align: left; }
 .db-explain-scans th, .db-explain-scans td { padding: 6px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }

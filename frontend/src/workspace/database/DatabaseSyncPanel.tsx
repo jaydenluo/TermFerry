@@ -7,7 +7,7 @@ import Dropdown from '../../components/Dropdown';
 import { diagnostic, t } from '../../i18n';
 import { DatabaseRowDifferences, DifferenceCounts, differenceChangedMessage, differenceKinds } from './DatabaseRowDifferences';
 import type { DatabaseCompareHandoff } from './DatabaseComparePanel';
-import { EndpointPanel, makeEndpoint, MappingInput, parseMappings } from './DatabaseComparePanel';
+import { DatabaseDirection, endpointLabel, EndpointPanel, makeEndpoint, MappingInput, parseMappings } from './DatabaseComparePanel';
 import { DatabaseMappingActions, DatabaseMappingNotes, mappingText, useDatabaseMapping } from './DatabaseMappingActions';
 import type { ConnectedDatabaseWorkspace } from './types';
 
@@ -82,11 +82,21 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
   const formBusy = busy || mapping.busy || importing;
   useToolActivity('sync', formBusy, source, target);
   const supported = !!sourceProfile && !!targetProfile && sourceProfile.engine === targetProfile.engine && ['mysql', 'postgres'].includes(sourceProfile.engine);
-  const duplicateTargets = new Set(mappings.map(({ target }) => target.trim())).size !== mappings.length;
+  const targetTables = mappings.map(({ target }) => target.trim()).filter(Boolean);
+  const duplicateTargets = new Set(targetTables).size !== targetTables.length;
   const completeTables = !duplicateTargets && mappings.every((row) => row.source.trim() && row.target.trim() && (!sameEndpoint || row.source.trim() !== row.target.trim()));
   const canPreview = supported && completeTables && mappings.every((row) =>
     !row.stamp || mode === 'schema' || (!!row.fields.trim() && (mode !== 'difference' || !!row.keys.trim())));
   const selected = results.filter((row) => !row.stale && row.selected && row.job && runnable(row.job) && hasPending(row.job));
+
+  // A saved job may have reconnected in a new session. Use the active session and
+  // the database/schema resolved during preview, including connection defaults.
+  function direction(job?: SyncJob) {
+    const from = endpointLabel(workspaces, job?.source ? { ...job.source, workspaceId: source.workspaceId } : source);
+    const to = endpointLabel(workspaces, job?.target ? { ...job.target, workspaceId: target.workspaceId } : target);
+    return { from, to, text: `${from} → ${to}` };
+  }
+  const route = direction(selected[0]?.job);
 
   const selectionTotals = selected.reduce((total, row) => {
     const counts = pending(row.job!);
@@ -251,7 +261,7 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
     if (!active) return;
     try {
       if (retryIds && !await confirm({ title: t('重试所选失败行'),
-        message: targetProfile.name + ' · ' + row.mapping.target + ' · ' + t('仅重试所选的 {0} 行', retryIds.length),
+        message: direction(row.job).text + '\n' + row.mapping.target + ' · ' + t('仅重试所选的 {0} 行', retryIds.length),
         actionLabel: t('重试所选失败行'), danger: row.job.delete })) return;
       if (batch.current === active) await runBatch(active, [row], true, retryIds ? { retryIds } : { reviewOnly: true });
     } finally {
@@ -269,16 +279,16 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
     try {
       if (interrupted?.job?.retryIds) {
         const accepted = await confirm({ title: t('重试所选失败行'),
-          message: targetProfile.name + ' · ' + interrupted.mapping.target + ' · ' +
+          message: direction(interrupted.job).text + '\n' + interrupted.mapping.target + ' · ' +
             t('继续时仅核对并重试上次所选的 {0} 行', interrupted.job.retryIds.length),
           actionLabel: t('继续同步'), danger: interrupted.job.delete });
         if (accepted && batch.current === active) await runBatch(active, [interrupted], true);
         return;
       }
-      const lines = [t('将选中的 {0} 张表同步到「{1}」。每张表独立提交。', selected.length, targetProfile.name)];
+      const lines = [route.text, t('同步 {0} 张表，每张表独立提交。', selected.length)];
       for (const { mapping, job } of selected) {
         const { inserts, updates, deletes, ddl } = pending(job!);
-        lines.push(mapping.target + ' · ' + t('新增 {0}、更新 {1}、删除 {2}、结构变更 {3}', inserts, updates, deletes, ddl));
+        lines.push(mapping.source.trim() + ' → ' + mapping.target.trim() + ' · ' + t('新增 {0}、更新 {1}、删除 {2}、结构变更 {3}', inserts, updates, deletes, ddl));
       }
       if (selected.some(({ job }) => job?.failures?.length && !job.retryIds?.length)) {
         lines.push(t('继续同步将执行全部待处理行。只重试部分失败行时，请在对应表内勾选。'));
@@ -351,16 +361,16 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
           <EndpointPanel hideTable title={t('目标端')} endpoint={target} workspaces={workspaces} engine={targetProfile?.engine} mode="data" busy={formBusy}
             onChange={(next) => changeScope(() => setTarget(next))} />
         </div>
-        <fieldset className="db-form-grid db-sync-settings" disabled={formBusy}>
+        <fieldset className="db-form-grid db-sync-settings db-sync-mode" disabled={formBusy}>
           <label className="field"><span className="field-label">{t('同步方式')}</span>
             <Dropdown inline disabled={formBusy} aria-label={t('同步方式')} value={mode} onValueChange={(value) => changeScope(() => setMode(value as SyncMode))}>
               {Object.entries(modes).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
             </Dropdown>
           </label>
-          {mode === 'difference' && <>
+          {mode === 'difference' && <div className="db-sync-changes">
             <label className="db-form-check"><input type="checkbox" checked={update} onChange={(event) => { setUpdate(event.target.checked); invalidatePreview(); }} />{t('更新目标端变化的行')}</label>
             <label className="db-form-check"><input type="checkbox" checked={remove} onChange={(event) => { setRemove(event.target.checked); invalidatePreview(); }} />{t('删除仅存在于目标端的行')}</label>
-          </>}
+          </div>}
         </fieldset>
         <DatabaseMappingActions mapping={mapping} disabled={busy || !supported} canSave={canPreview}
           onAction={(action) => void mapping.run(action, () => {
@@ -382,8 +392,13 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
               onChange={(event) => changeMapping(row.id, { source: event.target.value })} /></label>
             <label className="field"><span className="field-label">{t('目标表')}</span><input className="input mono" required value={row.target}
               onChange={(event) => changeMapping(row.id, { target: event.target.value })} /></label>
-            <button type="button" className="btn btn-sm" disabled={mappings.length === 1}
-              onClick={() => { setMappings(mappings.filter(({ id }) => id !== row.id)); reset(); }}>{t('移除')}</button>
+            <div className="db-sync-mapping-actions">
+              {!sameEndpoint && row.source.trim() && !row.target.trim() &&
+                <button type="button" className="btn btn-sm btn-ghost"
+                  onClick={() => changeMapping(row.id, { target: row.source.trim() })}>{t('同名填入')}</button>}
+              {mappings.length > 1 && <button type="button" className="btn btn-sm"
+                onClick={() => { setMappings(mappings.filter(({ id }) => id !== row.id)); reset(); }}>{t('移除')}</button>}
+            </div>
             <DatabaseMappingNotes notes={row.notes} />
             {mode !== 'schema' && <details className="db-compare-options db-form-wide">
               <summary>{t('键与字段映射')}</summary>
@@ -408,6 +423,7 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
               if (batch.current === active) setError(diagnostic(failure));
             });
           }}>{t(batch.current.applying ? '暂停同步' : '取消作业')}</button>}
+          <DatabaseDirection label={t('同步方向')} source={route.from} target={route.to} />
         </div>
       </form>
       {error && <p className="alert alert-error" role="alert">{error}</p>}
@@ -419,11 +435,14 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
           onStale={() => updateResult(row.mapping.id, { stale: true, selected: false })}
           onChange={(checked, excluded) => void saveSelection(row, checked, excluded)} />)}
       </section>}
-      <div className="db-compare-actions">
-        <label className="field"><span className="field-label">{t('同步作业 ID')}</span><input className="input mono" disabled={formBusy} value={resumeId}
-          onChange={(event) => setResumeId(event.target.value)} /></label>
-        <button className="btn" type="button" disabled={formBusy || !resumeId.trim()} onClick={() => void loadPrevious()}>{t('读取已保存的作业')}</button>
-      </div>
+      <details className="db-compare-options">
+        <summary>{t('读取已保存的作业')}</summary>
+        <div className="db-compare-actions">
+          <label className="field"><span className="field-label">{t('同步作业 ID')}</span><input className="input mono" disabled={formBusy} value={resumeId}
+            onChange={(event) => setResumeId(event.target.value)} /></label>
+          <button className="btn" type="button" disabled={formBusy || !resumeId.trim()} onClick={() => void loadPrevious()}>{t('读取')}</button>
+        </div>
+      </details>
     </div>
   </section>;
 }

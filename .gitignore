@@ -22,3 +22,12 @@ keys/
 
 # 含本地凭据的辅助脚本
 /install_codex.sh
+
+# 本地 Vibe Plan 运行状态与生成物
+.vibe/
+MY-README.md
+docs/database-workspace-optimization-vibeplan.json.receipt.json
+docs/database-workspace-vibeplan.json.receipt.json
+docs/termferry-csdn.md
+docs/termferry-douyin*.mp4
+docs/termferry-promo*.png

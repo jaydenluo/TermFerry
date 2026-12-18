@@ -271,7 +271,7 @@ FROM line 2$tag$ AS literal FROM public.items WHERE public_field='fixture' -- ke
   assert.equal(await sql(), '');
   await page.locator(`.db-open-tab-label[title="${title}"]`).click();
   assert.ok((await sql()).length > 300_000);
-  assert.ok(await editor.locator('.cm-line span').count() > 0);
+  await editor.locator('.cm-line span').first().waitFor({state:'attached'});
   await openQuery();
   const txLabel = await page.locator('.db-open-tab-label').last().getAttribute('title');
   await edit('INSERT INTO public.tx_items VALUES (1, 10)');

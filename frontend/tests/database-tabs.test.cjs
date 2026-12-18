@@ -136,8 +136,9 @@ test('shared database workspace keeps each tab isolated using live SQLite data',
   const alphaTable = () => tab('Alpha / main / main.items');
 
   async function checkNavigation() {
+    if (!find('.db-catalog-search input')) await click(button('打开表'));
     const search = await waitFor(() => find('.db-catalog-search input'));
-    assert.match(find('.db-location').textContent, /Alpha.*main/);
+    assert.match(find('.db-catalog-fields .dropdown-control').textContent, /main/);
     assert.equal(find('[data-group="FUNCTION"]'), undefined);
     const views = find('[data-group="VIEW"]');
     if (!views.open) await click(views.querySelector('summary'));
@@ -190,7 +191,9 @@ test('shared database workspace keeps each tab isolated using live SQLite data',
   assert.ok(button('清除筛选'));
 
   await checkNavigation();
-  assert.ok(button('导入').disabled && button('导出').disabled);
+  assert.ok(tableGrid()); // Finding a table keeps the active data view until a selection is made.
+  await click(button("对象"));
+  assert.ok(!button('导入') && !button('导出'));
   await click(alphaTable());
   assert.ok(button('导入').disabled); // SQLite table import is unsupported.
   await click(button('导出'));

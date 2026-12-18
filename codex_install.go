@@ -68,9 +68,30 @@ func (a *App) RepairCodexCommand(workspaceID string) (string, error) {
 func (a *App) InstallCodex(workspaceID, method, baseURL, apiKey, model string) (string, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, 8*time.Minute)
 	defer cancel()
-	return a.svc.InstallCodex(ctx, workspaceID, method, baseURL, apiKey, model, func(stage string) {
+	if _, running := a.codexInstalls.LoadOrStore(workspaceID, context.CancelFunc(cancel)); running {
+		return "", errors.New("此工作台已有 Codex 安装任务")
+	}
+	defer a.codexInstalls.Delete(workspaceID)
+	version, err := a.svc.InstallCodex(ctx, workspaceID, method, baseURL, apiKey, model, func(stage string) {
 		wailsruntime.EventsEmit(a.ctx, "codex:install:"+workspaceID, stage)
 	})
+	if err != nil {
+		switch ctx.Err() {
+		case context.Canceled:
+			return "", errors.New("已停止 Codex 安装")
+		case context.DeadlineExceeded:
+			return "", errors.New("Codex 安装超时，请检查服务器下载网络后重试")
+		}
+	}
+	return version, err
+}
+
+func (a *App) CancelCodexInstallation(workspaceID string) bool {
+	cancel, running := a.codexInstalls.Load(workspaceID)
+	if running {
+		cancel.(context.CancelFunc)()
+	}
+	return running
 }
 
 func (a *App) RemoveCodex(workspaceID string) error {
