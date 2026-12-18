@@ -58,7 +58,7 @@ jobs:
             }
           "
       - name: Install Wails
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
       - name: Build macOS disk image
         if: runner.os == 'macOS'
         shell: bash
@@ -107,7 +107,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git curl gcc libc6-dev pkg-config \
+          apt-get install -y --no-install-recommends ca-certificates git curl gcc g++ libc6-dev pkg-config \
             libgtk-3-dev libwebkit2gtk-4.1-dev jq rpm desktop-file-utils zstd
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -131,7 +131,7 @@ jobs:
             fs.writeFileSync(file, JSON.stringify(images));
           "
       - name: Install Wails
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
       - name: Build Debian and RPM packages
         run: bash scripts/build-linux.sh release-assets
       - uses: actions/upload-artifact@v4
