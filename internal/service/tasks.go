@@ -18,7 +18,7 @@ import (
 type ProvisionInput struct {
 	ServerID string `json:"serverId"`
 	KeyID    string `json:"keyId"`
-	// Password 首次连接用的密码（可用钥匙串中的）
+	// Password 首次连接用的密码（可用本地凭据库中的）
 	Password string `json:"password"`
 	// DisablePasswordLogin 验证通过后关闭密码登录
 	DisablePasswordLogin bool `json:"disablePasswordLogin"`
@@ -53,7 +53,7 @@ func (s *Service) Provision(in ProvisionInput) (*ProvisionResult, error) {
 	}
 
 	// 1) 建立连接
-	// 凭据优先级：本次输入的密码 → 已绑定的主密钥 → 钥匙串里保存的密码。
+	// 凭据优先级：本次输入的密码 → 已绑定的主密钥 → 本地凭据库里保存的密码。
 	// 这样「添加服务器时勾了记住密码」或「之前已经开通过密钥登录」的场景
 	// 都不需要再输入一次密码。
 	target, err := s.connectionTarget(srv, nil)
@@ -556,39 +556,55 @@ func boolStr(b bool) string {
 
 // RecentLogs 返回最近的执行日志。
 func (s *Service) RecentLogs(limit int) ([]model.LogEntry, error) {
-	return s.logs.Recent(limit)
+	logs, err := s.logs.Recent(limit)
+	for i := range logs {
+		entry := &logs[i]
+		entry.TaskID, entry.ServerID = SanitizeText(entry.TaskID), SanitizeText(entry.ServerID)
+		entry.Server, entry.Message = SanitizeText(entry.Server), SanitizeText(entry.Message)
+	}
+	return logs, err
 }
 
 // RecentAudit 返回最近的审计记录。
 func (s *Service) RecentAudit(limit int) ([]model.AuditLog, error) {
-	return s.auditRepo.List(limit)
+	logs, err := s.auditRepo.List(limit)
+	for i := range logs {
+		entry := &logs[i]
+		entry.ServerID, entry.ServerName = SanitizeText(entry.ServerID), SanitizeText(entry.ServerName)
+		entry.Message, entry.Detail = SanitizeText(entry.Message), sanitizeAuditDetail(entry.Detail)
+	}
+	return logs, err
 }
 
-// VaultAvailable 检测系统钥匙串是否可用。
+// ClearHistory removes persisted audit and execution history together.
+func (s *Service) ClearHistory() error {
+	return s.db.ClearOperationalHistory()
+}
+
+// VaultAvailable 检测本地凭据库是否可用。
 func (s *Service) VaultAvailable() bool {
-	return vaultAvailable()
+	return s.credentials.Available()
 }
 
-// SavePassword 把密码存入系统钥匙串。
+// SavePassword 把密码存入本地凭据库。
 func (s *Service) SavePassword(serverID, password string) error {
 	return s.vault.Store(serverID, password)
 }
 
-// ForgetPassword 从系统钥匙串删除密码。
+// ForgetPassword 从本地凭据库删除密码。
 func (s *Service) ForgetPassword(serverID string) error {
 	return s.vault.Delete(serverID)
 }
 
-// HasPassword 判断钥匙串中是否保存了密码。
+// HasPassword 判断本地凭据库中是否保存了密码。
 func (s *Service) HasPassword(serverID string) bool {
 	return s.vault.Has(serverID)
 }
 
-// RevealPassword 读取钥匙串中保存的密码明文。
+// RevealPassword 读取本地凭据库中保存的密码明文。
 //
 // 仅供本机管理界面「查看/复制已保存的密码」使用：
-// 密码本来就存在本机钥匙串里，这个接口不扩大暴露面，
-// 但调用方（前端）应默认以掩码显示，用户主动点击才展示明文。
+// 前端默认以掩码显示，用户主动点击才展示明文。
 func (s *Service) RevealPassword(serverID string) (string, error) {
 	return s.vault.Retrieve(serverID)
 }

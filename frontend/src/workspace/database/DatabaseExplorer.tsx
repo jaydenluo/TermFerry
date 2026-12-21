@@ -1,3 +1,5 @@
+import { useAIReferences } from '../AIWorkspace';
+import type { AIReference } from '../AIWorkspace';
 import { RevealDatabaseDirectory } from './DatabaseDirectoryContext';
 import DatabaseCreateTable from './DatabaseCreateTable';
 import { GridTool } from './DatabaseGridTools';
@@ -13,6 +15,8 @@ import {
 import { service } from '../../../wailsjs/go/models';
 import DatabaseFilters, { applyFilters, editFilters, hasOversizedList } from './DatabaseFilters';
 import Dropdown from '../../components/Dropdown';
+import { TreeCaretIcon } from '../../components/FileIcons';
+import ActionMenu from '../../components/ActionMenu';
 import { copyMenuText, pasteMenuText } from '../../components/ContextMenu';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { useToast } from '../../components/Toast';
@@ -41,6 +45,18 @@ function TransferButtons({ active, onImport, onExport, exportOnly }: { active?: 
 
 const schemaEngines = ['postgres', 'sqlserver', 'oracle', 'duckdb'];
 const sqlEngines = ['mysql', 'postgres', 'mariadb', 'sqlite', 'sqlserver'];
+
+function CatalogTreeIcon({ kind }: { kind: string }) {
+  return <span aria-hidden="true" className="db-catalog-kind-icon" data-kind={kind.toLowerCase()}>
+    {kind === 'database' ? <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor">
+      <ellipse cx="8" cy="3" rx="6.2" ry="2.5" /><path d="M1.8 5v3.3c0 3.2 12.4 3.2 12.4 0V5c-2.7 2.2-9.7 2.2-12.4 0M1.8 10v3c0 3.2 12.4 3.2 12.4 0v-3c-2.7 2.2-9.7 2.2-12.4 0" />
+    </svg> : kind === 'schema' ? <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor">
+      <rect x="5" y="1" width="6" height="4" rx="1" /><path d="M7.5 5h1v3h5v2h-1V9H3.5v1h-1V8h5Z" /><rect x="0.5" y="10" width="5" height="5" rx="1" /><rect x="5.5" y="10" width="5" height="5" rx="1" /><rect x="10.5" y="10" width="5" height="5" rx="1" />
+    </svg> : kind === 'backup' ? <svg viewBox="0 0 16 16" width="15" height="15" stroke="currentColor" strokeWidth="1.5" fill="none"><path d="M2 7a6 6 0 1 1 2 6M2 2v5h5M8 4v4l3 2" /></svg> :
+    kind === 'FUNCTION' || kind === 'PROCEDURE' ? <span className="db-catalog-function">ƒx</span> :
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><rect x="1" y="1" width="14" height="14" rx="2" /><path d="M1 5h14M1 9h14M6 5v10M11 5v10" stroke="var(--panel)" strokeWidth="1" opacity=".65" /></svg>}
+  </span>;
+}
 
 function useDatabaseResource<T>(workspaceId: string, load: (requestId: string) => Promise<T>, enabled = true) {
   const [result, setResult] = useState<{ load: typeof load; revision: number; data?: T; error?: string }>();
@@ -76,12 +92,14 @@ function readFavorites(key: string): string[] {
   } catch { return []; }
 }
 
-export default function DatabaseExplorer({ toolbar, workspaceId, connection, profileId, profileName, engine, directory, shown, visible,
-  tabs, activeTab, drafts, onOpenTable, onOpenQuery, onShowObjects, onTableView, onSQLChange, onTransactionChange }: {
+export default function DatabaseExplorer({ toolbar, workspaceId, connection, profileId, profileName, account, serverId, engine, directory, shown, visible,
+  tabs, activeTab, drafts, onOpenTable, onOpenQuery, onOpenBackup, onShowObjects, onTableView, onSQLChange, onTransactionChange }: {
   workspaceId: string;
   connection: service.DatabaseConnectionInfo;
   profileId: string;
   profileName: string;
+  account: string;
+  serverId: string;
   engine: string;
   directory?: HTMLDivElement | null;
   toolbar?: HTMLDivElement | null;
@@ -92,6 +110,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
   drafts: QueryTab[];
   onOpenTable(target: TableTarget): void;
   onOpenQuery(database: string, schema: string, draft?: QueryTab, sql?: string): void;
+  onOpenBackup?(database: string): void;
   onShowObjects(): void;
   onTableView(id: string, view: TableTab['view']): void;
   onSQLChange(id: string, sql: string): void;
@@ -101,6 +120,8 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
   const [creating, setCreating] = useState(false);
   const [database, setDatabase] = useState(connection.database ?? '');
   const [schema, setSchema] = useState('');
+  const [closedDatabase, setClosedDatabase] = useState<string>();
+  const [closedSchema, setClosedSchema] = useState<string>();
   const [filter, setFilter] = useState('');
   const [showCatalogSearch, setShowCatalogSearch] = useState(false);
   const catalogSearchId = useId();
@@ -121,15 +142,25 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
       window.removeEventListener('storage', refresh);
     };
   }, [favoriteKey]);
-  const [showDrafts, setShowDrafts] = useState(false);
   const [showSQLLibrary, setShowSQLLibrary] = useState(false);
   useEffect(() => { if (!shown || !visible) setShowSQLLibrary(false); }, [shown, visible]);
   const [transferSlot, setTransferSlot] = useState<HTMLSpanElement | null>(null);
   const selected = tabs.find(({ id }) => id === activeTab);
+  useAIReferences(database ? [{
+    id: JSON.stringify([workspaceId, profileId, 'database', database, schema]), kind: 'database',
+    name: database, source: profileName, workspaceId, detail: schema,
+    grant: { kind: 'database', workspaceId, connectionId: profileId, database, schema,
+      serverId, account, resourceId: [profileId, database, schema || database].join('/') },
+  }, ...tabs.flatMap((tab): AIReference[] => tab.kind === 'table' ? [{
+    id: JSON.stringify([workspaceId, profileId, 'catalog-table', tab.database, tab.schema, tab.table]), kind: 'table', name: [tab.schema, tab.table].filter(Boolean).join('.'),
+    source: profileName + ' · ' + tab.database, workspaceId,
+  }] : [])] : []);
   useLayoutEffect(() => {
     if (!selected) return;
     setDatabase(selected.database);
     setSchema(selected.schema ?? '');
+    setClosedDatabase(undefined);
+    setClosedSchema(undefined);
   }, [selected?.id]);
   useEffect(() => {
     if (selected?.kind !== 'table') return;
@@ -165,6 +196,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
   const visibleRoutines = ready && catalogView === 'all' ? (routines ?? []).filter((item) =>
     item.name.toLowerCase().includes(filter.trim().toLowerCase())) : [];
   const isView = (item: service.DatabaseCatalogTable) => item.kind.toLowerCase().includes('view');
+  const isMaterialized = (item: service.DatabaseCatalogTable) => item.kind.toUpperCase() === 'MATERIALIZED VIEW';
   const currentTable = selected?.kind === 'table' && selected.database === currentDatabase
     ? tables.find((table) => table.name === selected.table && table.schema === selected.schema) : undefined;
   const identity = (table: service.DatabaseCatalogTable) => JSON.stringify([currentDatabase, table.schema, table.name]);
@@ -174,9 +206,15 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
     .sort((a, b) => catalogView === 'recent' ? recent.indexOf(identity(a)) - recent.indexOf(identity(b))
       : Number(isFavorite(b)) - Number(isFavorite(a)));
 
+  useAIReferences(ready ? tables.map((table): AIReference => ({
+    id: JSON.stringify([workspaceId, profileId, 'catalog-table', currentDatabase, table.schema, table.name]),
+    kind: 'table', name: [table.schema, table.name].filter(Boolean).join('.'),
+    source: profileName + ' · ' + currentDatabase, workspaceId,
+  })) : []);
   const groups = [
     { kind: 'TABLE', title: t('表'), objects: visibleTables.filter((item) => !isView(item)) },
-    { kind: 'VIEW', title: t('视图'), objects: visibleTables.filter(isView) },
+    { kind: 'VIEW', title: t('视图'), objects: visibleTables.filter(item => isView(item) && !isMaterialized(item)) },
+    { kind: 'MATERIALIZED VIEW', title: t('物化视图'), objects: visibleTables.filter(isMaterialized) },
     ...(['mysql', 'mariadb', 'postgres', 'sqlserver', 'oracle'].includes(engine) ? [
       { kind: 'FUNCTION', title: t('函数'), objects: visibleRoutines.filter((item) => item.kind === 'FUNCTION') },
       { kind: 'PROCEDURE', title: t('存储过程'), objects: visibleRoutines.filter((item) => item.kind === 'PROCEDURE') },
@@ -194,7 +232,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
   }
   const favoritesFilter = <div className="db-catalog-views" role="group" aria-label={t('对象范围')}>
     {(['all', 'favorites', 'recent'] as const).map((mode, index) => <button key={mode} type="button"
-      aria-pressed={catalogView === mode} onClick={() => setCatalogView(mode)}>{[t('全部'), t('收藏'), t('最近')][index]}</button>)}
+      aria-pressed={catalogView === mode} onClick={() => { setCatalogView(mode); setClosedDatabase(undefined); setClosedSchema(undefined); }}>{[t('全部'), t('收藏'), t('最近')][index]}</button>)}
   </div>;
   const objectList = useRef<HTMLDivElement>(null);
   function highlight(name: string) {
@@ -224,6 +262,8 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
     if (name !== currentDatabase && tabs.some((tab) => tab.kind === "query" && tab.transaction && tab.database === currentDatabase) && !await confirm({
       title: t("切换数据库"), message: t("当前库有未结束或状态未知的事务。事务仍保留在原查询标签，切换数据库不会提交。"), actionLabel: t("切换"),
     })) return;
+    setClosedDatabase(undefined);
+    setClosedSchema(undefined);
     if (name !== currentDatabase) {
       setDatabase(name);
       setSchema('');
@@ -236,12 +276,15 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
   }
 
   function chooseSchema(name: string) {
+    setClosedSchema(undefined);
     if (name === currentSchema) return;
     setSchema(name);
     onShowObjects();
   }
 
   const focusCatalogSearch = useCallback(() => {
+    setClosedDatabase(undefined);
+    setClosedSchema(undefined);
     setShowCatalogSearch(true);
     const input = search.current;
     input?.focus();
@@ -254,22 +297,21 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
     document.getElementById(catalogSearchId + '-toggle')?.focus();
   }
 
-  const schemaDropdown = <Dropdown inline aria-label="Schema" value={currentSchema} onValueChange={chooseSchema}>
+  const schemaDropdown = <Dropdown aria-label="Schema" value={currentSchema} onValueChange={chooseSchema}>
     {schemas.map((name) => <option key={name} value={name}>{name || t('选择 Schema')}</option>)}
   </Dropdown>;
 
-  const catalogPanel = <aside className="db-catalog" aria-label={t('库表导航')}>
-      <div className="db-catalog-fields">
-        <span className="db-location" hidden={!!directory}>{[profileName, currentDatabase, currentSchema !== currentDatabase && currentSchema].filter(Boolean).join(' / ')}</span>
-        <label className="field"><span className="field-label" hidden={!!directory}>{t('数据库')}</span>
-          <Dropdown inline aria-label={t('数据库')} value={currentDatabase} onValueChange={chooseDatabase}>
+  const catalogFields = <div className="db-catalog-fields">
+        {!directory && <>
+        <span className="db-location">{[profileName, currentDatabase, currentSchema !== currentDatabase && currentSchema].filter(Boolean).join(' / ')}</span>
+        <label className="field"><span className="field-label">{t('数据库')}</span>
+          <Dropdown aria-label={t('数据库')} value={currentDatabase} onValueChange={chooseDatabase}>
             {!currentDatabase && <option value="">{t('选择数据库')}</option>}
             {databases.map((name) => <option key={name} value={name}>{name}</option>)}
           </Dropdown>
         </label>
-        {schemaEngines.includes(engine) && <label className="field"><span className="field-label">Schema</span>
-          {schemaDropdown}
-        </label>}
+        {schemaEngines.includes(engine) && <label className="field"><span className="field-label">Schema</span>{schemaDropdown}</label>}
+        </>}
         {directory && <div className="db-catalog-toolbar">
           {favoritesFilter}
           <div className="db-catalog-actions">
@@ -298,7 +340,8 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
             onClick={catalog.refresh} disabled={catalog.busy}>↻</button>}
         </div>
         {!directory && favoritesFilter}
-      </div>
+      </div>;
+  const catalogObjects = <>
       {catalog.error && <p className="alert alert-error" role="alert">{catalog.error}</p>}
       {catalog.busy ? <p className="db-message" role="status">{t('正在读取库表…')}</p>
         : !catalog.error && !visibleTables.length && !visibleRoutines.length && <p className="db-message" role="status">{emptyCatalogMessage}</p>}
@@ -309,9 +352,10 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
           focusObject(e.key === 'ArrowDown' ? 1 : -1);
         }
       }}>
-        {groups.filter(group => group.objects.length > 0).map(({ kind, title, objects }) => <details key={JSON.stringify([currentDatabase, currentSchema, kind])}
-          ref={kind === 'TABLE' ? tableGroup : undefined} data-group={kind} open={!!filter.trim() || catalogView !== 'all' || kind === 'TABLE' || kind === 'VIEW' && !tables.some((item) => !isView(item))}>
-          <summary>{title} ({objects.length})</summary>
+        {groups.filter(group => group.objects.length > 0 || (directory && ready && catalogView === 'all' && !filter.trim() &&
+          (group.kind !== 'MATERIALIZED VIEW' || engine === 'postgres'))).map(({ kind, title, objects }) => <details key={JSON.stringify([currentDatabase, currentSchema, kind])}
+          ref={kind === 'TABLE' ? tableGroup : undefined} data-group={kind} open={!!filter.trim() || catalogView !== 'all' || !directory && kind === 'VIEW' && !tables.some((item) => !isView(item))}>
+          <summary>{directory && <CatalogTreeIcon kind={kind} />}<span>{title} ({objects.length})</span></summary>
           {objects.map((item) => kind === 'FUNCTION' || kind === 'PROCEDURE'
             ? <div className="db-routine" key={identity(item)}>{item.name}</div>
             : <div key={identity(item)} className="db-object-row">
@@ -322,7 +366,49 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
             </div>)}
         </details>)}
       </div>
-    </aside>;
+      {directory && ready && <div className="db-catalog-utilities">
+        {sqlEngines.includes(engine) && <button type="button" className="db-catalog-node" onClick={() => setShowSQLLibrary(true)}
+          title={t('SQL 历史与收藏')}><span/><CatalogTreeIcon kind="query" /><span>{t('查询')}</span></button>}
+        {onOpenBackup && ['mysql', 'postgres', 'doris', 'sqlite'].includes(engine) && <button type="button" className="db-catalog-node"
+          onClick={() => onOpenBackup(currentDatabase)} title={t('备份与恢复')}><span/><CatalogTreeIcon kind="backup" /><span>{t('备份')}</span></button>}
+      </div>}
+    </>;
+
+  const databaseOpen = closedDatabase !== currentDatabase;
+  const schemaOpen = closedSchema !== currentSchema;
+  const hasSchemas = schemaEngines.includes(engine);
+  const catalogPanel = <aside className="db-catalog" aria-label={t('库表导航')}>
+    {catalogFields}
+    {directory ? <div className="db-catalog-tree">
+      {databases.map(name => {
+        const active = name === currentDatabase;
+        const expanded = active && databaseOpen;
+        return <div key={name} className="db-catalog-database">
+          <button type="button" className="db-catalog-node" aria-expanded={expanded} aria-label={t('数据库') + ' ' + name}
+            aria-current={active || undefined} title={name}
+            onClick={() => active ? setClosedDatabase(expanded ? name : undefined) : void chooseDatabase(name)}>
+            <TreeCaretIcon open={expanded} /><CatalogTreeIcon kind="database" /><span>{name}</span>
+          </button>
+          {expanded && <div className="db-catalog-children">
+            {hasSchemas && schemas.some(Boolean) ? schemas.filter(Boolean).map(name => {
+              const active = name === currentSchema;
+              const expanded = active && schemaOpen;
+              return <div key={name}>
+                <button type="button" className="db-catalog-node" aria-expanded={expanded} aria-label={'Schema ' + name}
+                  aria-current={active || undefined} title={name}
+                  onClick={() => active ? setClosedSchema(expanded ? name : undefined) : chooseSchema(name)}>
+                  <TreeCaretIcon open={expanded} /><CatalogTreeIcon kind="schema" /><span>{name}</span>
+                </button>
+                {expanded && <div className="db-catalog-children">{catalogObjects}</div>}
+              </div>;
+            }) : catalogObjects}
+          </div>}
+        </div>;
+      })}
+      {!databases.length && catalogObjects}
+    </div> : catalogObjects}
+  </aside>;
+
 
   const revealDirectory = useContext(RevealDatabaseDirectory);
   const findTable = useCallback(() => {
@@ -358,8 +444,12 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
           {!readOnly && ['mysql', 'postgres'].includes(engine) && <GridTool icon="add" text label={t('新建表')}
             disabled={!ready || !currentDatabase} onClick={() => setCreating(true)} />}
           <span ref={setTransferSlot} style={{ display: 'contents' }} />
-          {!!drafts.length && <button type="button" aria-expanded={showDrafts}
-            onClick={() => setShowDrafts(!showDrafts)}>{t('恢复 SQL 草稿')}</button>}
+          {!!drafts.length && <ActionMenu label={t('恢复 SQL 草稿')}>
+            {drafts.map(draft => <button key={draft.id} type="button"
+              onClick={() => onOpenQuery(draft.database, draft.schema ?? '', draft)}>
+              {databaseTabLabel(draft, '')}
+            </button>)}
+          </ActionMenu>}
         </div>
       </div>
   );
@@ -383,12 +473,6 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
           setShowSQLLibrary(false);
           onOpenQuery(record.database, record.schema, undefined, record.sql);
         }} />}
-      {showDrafts && !!drafts.length && <div className="db-sql-drafts" role="group" aria-label={t('已保留的 SQL 草稿')}>
-        {drafts.map((draft) => <button key={draft.id} type="button" className="btn btn-sm" onClick={() => {
-          setShowDrafts(false);
-          onOpenQuery(draft.database, draft.schema ?? '', draft);
-        }}>{databaseTabLabel(draft, '')}</button>)}
-      </div>}
       {favoriteError && <p className="alert alert-error" role="alert">{favoriteError}</p>}
       {view === 'objects' ? <div className="db-grid-output">
         {catalog.error ? <p className="alert alert-error db-result-message" role="alert">{catalog.error}</p>
@@ -396,7 +480,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
           : <Grid columns={[t('名称'), t('类型'), 'Schema', t('收藏')]} emptyMessage={emptyCatalogMessage}
             rows={[...visibleTables.map((table) => [<button type="button" className="db-list-object" onClick={event => { if (!event.detail) chooseObject(table); }} onDoubleClick={() => chooseObject(table)}>
               <span className="db-object-icon" data-kind={table.kind} aria-hidden="true" />{table.name}
-            </button>, t(table.kind.toLowerCase().includes('view') ? '视图' : '表'), table.schema || '—', favoriteButton(table)]),
+            </button>, t(isMaterialized(table) ? '物化视图' : isView(table) ? '视图' : '表'), table.schema || '—', favoriteButton(table)]),
               ...visibleRoutines.map((item) => [item.name, t(item.kind === 'FUNCTION' ? '函数' : '存储过程'), item.schema, '—'])]} />}
       </div> : null}
       <TransferSlot.Provider value={transferSlot}>{tabs.map((tab) => {
@@ -406,7 +490,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
           {tab.kind === 'table' ? <DatabaseTable engine={engine} workspaceId={workspaceId} table={tab}
             view={tab.view} visible={visible && shown} />
             : <SQLQuery key={JSON.stringify([workspaceId, profileId, tab.database, tab.schema, engine])} workspaceId={workspaceId} database={tab.database} schema={tab.schema ?? ''} engine={engine}
-              profileId={profileId} sql={tab.sql} visible={visible && shown} transaction={tab.transaction}
+              profileId={profileId} sql={tab.sql} visible={visible && shown} includeAIReference={shown} transaction={tab.transaction}
               onTransactionChange={(transaction) => onTransactionChange(tab.id, transaction)}
               catalogRevision={catalog.revision} onSQLChange={(sql) => onSQLChange(tab.id, sql)} />}
           </div>
@@ -448,7 +532,7 @@ function TablePreview({ engine, workspaceId, table, structure, shown, visible }:
   shown: boolean;
 }) {
   const confirm = useConfirmation();
-  const { readOnly, confirmWrites } = useDatabasePolicy();
+  const { readOnly } = useDatabasePolicy();
   const [findOpen, setFindOpen] = useState(false);
   const [visited, setVisited] = useState(shown);
   useEffect(() => { if (shown) setVisited(true); }, [shown]);
@@ -710,11 +794,6 @@ function TablePreview({ engine, workspaceId, table, structure, shown, visible }:
     setFailureField('');
     try {
       const rows = [...drafts.values()];
-      const deletes = rows.filter(row => row.operation === 'delete').length;
-      if (confirmWrites && (deletes || rows.length > 1) && !await confirm({
-        title: t('确认提交修改'), danger: !!deletes, actionLabel: t('提交'),
-        message: t('将向 {0} 提交 {1} 行修改，其中删除 {2} 行。', [database, schema, name].filter(Boolean).join('.'), rows.length, deletes),
-      })) return;
       if (!writes.current.has(requestId)) return;
       const input = service.DatabaseBatchEditInput.createFrom({
         connectionId, database, schema, table: name, rows,
@@ -830,10 +909,7 @@ function TablePreview({ engine, workspaceId, table, structure, shown, visible }:
         { value: 'selected', label: t('选中行'), data: !page.busy && page.data && !page.data.truncated && selectedRows?.result === page.data && selectedRows.indexes.length
           ? { columns: page.data.columns, rows: selectedRows.indexes.map(index => page.data!.rows[index]) } : undefined },
       ]} />}
-    {transfer === 'import' && (!readOnly || transferBusy) && <DatabaseImport onBusyChange={setTransferBusy} confirmApply={confirmWrites ? count => confirm({
-      title: t('确认导入'), actionLabel: t('确认导入'), danger: true,
-      message: t('将向数据库 {0} 导入 {1} 行或语句。', database, count),
-    }) : undefined} workspaceId={workspaceId} visible={visible} target={table} engine={engine} onImported={page.refresh} />}
+    {transfer === 'import' && (!readOnly || transferBusy) && <DatabaseImport onBusyChange={setTransferBusy} workspaceId={workspaceId} visible={visible} target={table} engine={engine} onImported={page.refresh} />}
 
     {failure && <p role="alert" className="alert alert-error db-result-message">{failure}</p>}
     {needsReconciliation && <div className="db-result-message">
@@ -857,7 +933,7 @@ function TablePreview({ engine, workspaceId, table, structure, shown, visible }:
       <div className="db-paste-mapping">
         {appendPaste.mapping.map((column, index) => <label className="field" key={index}>
           <span className="field-label">{t('第 {0} 列', index + 1)}{appendPaste.header && ` · ${String(appendPaste.values[0][index] ?? 'NULL')}`}</span>
-          <Dropdown inline disabled={saving || page.busy} aria-label={t('第 {0} 列映射', index + 1)} value={column} onValueChange={(value) => {
+          <Dropdown disabled={saving || page.busy} aria-label={t('第 {0} 列映射', index + 1)} value={column} onValueChange={(value) => {
             setAppendPaste((current) => current && { ...current, mapping: current.mapping.map((item, i) => i === index ? value : item) });
             setFailure('');
             setFailureField('');
@@ -881,7 +957,7 @@ function TablePreview({ engine, workspaceId, table, structure, shown, visible }:
         const required = (page.data!.editing!.requiredColumns ?? []).includes(column);
         return <label className="field" key={column}><span className="field-label">{column}{required ? ' *' : ''}{field?.default !== undefined ? ` · ${t('默认值')} ${field.default}` : ''}</span>
           <div className="db-insert-value">
-            <Dropdown inline aria-label={t('字段 {0} 的写入方式', column)} value={value === undefined ? 'default' : value === null ? 'null' : 'value'}
+            <Dropdown aria-label={t('字段 {0} 的写入方式', column)} value={value === undefined ? 'default' : value === null ? 'null' : 'value'}
               onValueChange={(mode) => setInsertValues((current) => ({ ...current, [column]: mode === 'default' ? undefined : mode === 'null' ? null : current[column] ?? '' }))}>
               <option value="value">{t('值')}</option>{!required && <option value="null">NULL</option>}<option value="default">{t('默认值')}</option>
             </Dropdown>
@@ -907,13 +983,13 @@ function TablePreview({ engine, workspaceId, table, structure, shown, visible }:
       <fieldset><legend>{t('排序顺序')}</legend>
         {draftSorts.map((sort, index) => <div className="db-query-option" key={index}>
           <span>{index + 1}</span>
-          <Dropdown inline aria-label={t('排序字段')} value={sort.column} onValueChange={(column) =>
+          <Dropdown aria-label={t('排序字段')} value={sort.column} onValueChange={(column) =>
             setDraftSorts(draftSorts.map((item, i) => i === index ? { ...item, column } : item))}>
             <option value="">{t('选择字段')}</option>
             {availableColumns.map(({ name }) => <option key={name} value={name}
               disabled={draftSorts.some((other, i) => i !== index && other.column === name)}>{name}</option>)}
           </Dropdown>
-          <Dropdown inline aria-label={t('排序方向')} value={sort.descending ? 'desc' : 'asc'} onValueChange={(value) =>
+          <Dropdown aria-label={t('排序方向')} value={sort.descending ? 'desc' : 'asc'} onValueChange={(value) =>
             setDraftSorts(draftSorts.map((item, i) => i === index ? { ...item, descending: value === 'desc' } : item))}>
             <option value="asc">{t('升序')}</option><option value="desc">{t('降序')}</option>
           </Dropdown>
@@ -953,7 +1029,7 @@ function TablePreview({ engine, workspaceId, table, structure, shown, visible }:
             {t(!readOnly && page.data.editing ? '可编辑' : '只读模式')}</span>
         </>}
       </span>
-      <label className="db-row-limit">{t('每页')} <Dropdown inline aria-label={t('每页')} value={String(limit)} onValueChange={(value) => {
+      <label className="db-row-limit">{t('每页')} <Dropdown aria-label={t('每页')} value={String(limit)} onValueChange={(value) => {
         setOffsets([0]);
         setLimit(Number(value));
       }}><option value="25">25</option><option value="50">50</option><option value="100">100</option></Dropdown></label>
@@ -965,7 +1041,7 @@ function TablePreview({ engine, workspaceId, table, structure, shown, visible }:
   </div>;
 }
 
-function SQLQuery({ workspaceId, database, schema, engine, profileId, sql, onSQLChange, visible, catalogRevision, transaction, onTransactionChange }: {
+function SQLQuery({ workspaceId, database, schema, engine, profileId, sql, onSQLChange, visible, includeAIReference, catalogRevision, transaction, onTransactionChange }: {
   workspaceId: string;
   database: string;
   schema: string;
@@ -974,6 +1050,7 @@ function SQLQuery({ workspaceId, database, schema, engine, profileId, sql, onSQL
   sql: string;
   onSQLChange(sql: string): void;
   visible: boolean;
+  includeAIReference: boolean;
   catalogRevision: number;
   transaction?: QueryTransaction;
   onTransactionChange(transaction?: QueryTransaction): void;
@@ -989,7 +1066,7 @@ function SQLQuery({ workspaceId, database, schema, engine, profileId, sql, onSQL
   const range = useRef<SQLExecutionRange>({ sql, from: 0, to: 0 });
   const toast = useToast();
   const confirm = useConfirmation();
-  const { readOnly, confirmWrites } = useDatabasePolicy();
+  const { readOnly } = useDatabasePolicy();
   const [findOpen, setFindOpen] = useState(false);
   const supportsWrite = ["mysql", "mariadb", "postgres"].includes(engine);
   const entry = results[active];
@@ -1058,9 +1135,6 @@ function SQLQuery({ workspaceId, database, schema, engine, profileId, sql, onSQL
   async function control(action: "begin" | "commit" | "rollback" | "abandon") {
     if (exportBusy || running.current || (action !== "begin" && !transaction)) return;
     if ((action === 'begin' || action === 'commit') && readOnly) return;
-    if (action === 'commit' && confirmWrites && !await confirm({
-      title: t('提交事务'), actionLabel: t('提交'), message: t('将提交当前事务对数据库 {0} 的修改。', database),
-    })) return;
     const id = transaction?.id ?? crypto.randomUUID();
     const current = { id: crypto.randomUUID(), cancelled: false };
     running.current = current;
@@ -1116,14 +1190,14 @@ function SQLQuery({ workspaceId, database, schema, engine, profileId, sql, onSQL
   return <div className="db-result-pane">
     {visible && (canExport || showExport) && <TransferButtons active={showExport ? 'export' : undefined} onExport={toggleExport} exportOnly />}
     <DatabaseSQLEditor work={workspaceId} profile={profileId} engine={engine} value={sql} catalog={metadata}
-      visible={visible} onChange={onSQLChange} onRange={(value) => { range.current = value; }} onRun={() => void run()}>
+      visible={visible} includeAIReference={includeAIReference} aiSource={profileId + ' · ' + database} onChange={onSQLChange} onRange={(value) => { range.current = value; }} onRun={() => void run()}>
       <button className="btn btn-primary btn-sm" type="button" disabled={exportBusy || !sql.trim() || !!request || (!!transaction && transaction.state !== "active")} title={t('执行选区或光标所在语句') + ' (⌘/Ctrl + Enter)'} onClick={() => void run()}>{t(transaction ? '执行 SQL' : '执行查询')}</button>
       {['mysql', 'mariadb', 'postgres'].includes(engine) && <button className="btn btn-ghost btn-sm" type="button" disabled={exportBusy || !sql.trim() || !!request || !!transaction}
         onClick={() => void run(true)}>{t('执行计划预览')}</button>}
       {request && <button className="btn btn-sm" type="button" disabled={cancelRequested} onClick={cancel}>
         {cancelRequested ? t('正在取消…') : t('取消查询')}
       </button>}
-      <label className="db-row-limit">{t('结果行数上限')} <Dropdown inline aria-label={t('结果行数上限')} value={String(limit)} onValueChange={(value) => setLimit(Number(value))}>
+      <label className="db-row-limit">{t('结果行数上限')} <Dropdown aria-label={t('结果行数上限')} value={String(limit)} onValueChange={(value) => setLimit(Number(value))}>
         <option value="25">25</option><option value="50">50</option><option value="100">100</option>
       </Dropdown></label>
       {request && <span className="db-query-status" role="status">{t('正在查询…')}</span>}

@@ -1,3 +1,4 @@
+const { assertAnchoredPopup } = require('./anchored-popup.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { buildSync } = require('esbuild');
@@ -78,24 +79,24 @@ test('database directory navigation, groups, recent connections and profile prot
   for (const viewport of [{width:1000,height:750}, {width:420,height:560}]) {
     await page.setViewportSize(viewport);
     const trigger = page.locator('[role=combobox][aria-label="TLS"]');
+    await trigger.scrollIntoViewIfNeeded();
+    const footer = page.locator('.modal-footer');
+    const before = await footer.boundingBox();
     await trigger.click();
-    const list = page.locator('.dropdown-options-inline');
+    const list = page.locator('.dropdown-options');
     await list.waitFor();
-    const [a,b,c] = await Promise.all([trigger.boundingBox(), list.boundingBox(), page.locator('.modal-footer').boundingBox()]);
-    assert.ok(a.y + a.height <= b.y + 1 && b.y + b.height <= c.y + 1);
-    await trigger.click({trial:true});
+    await assertAnchoredPopup(trigger, list, footer, before);
     await list.getByRole('option').last().click({trial:true});
     await page.keyboard.press('Escape');
     await list.waitFor({state:'hidden'});
   }
   await button('生产').click();
-  assert.ok(await page.getByLabel('写入前确认').isChecked());
+  assert.equal(await page.getByLabel('写入前确认').count(), 0);
   await page.getByRole('checkbox', {name:'只读连接'}).check();
-  assert.ok(await page.getByLabel('写入前确认').isDisabled());
   await button('保存').click();
   await page.waitForFunction(() => !!window.updated);
   const profile = await page.evaluate(() => window.updated);
   assert.equal(profile.environment, 'production');
-  assert.equal(profile.confirmWrites, true);
+  assert.equal(profile.confirmWrites, undefined);
   assert.equal(profile.readOnly, true);
 });

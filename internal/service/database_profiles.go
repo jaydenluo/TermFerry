@@ -37,7 +37,6 @@ const (
 type DatabaseProfile struct {
 	Environment      string `json:"environment,omitempty"`
 	ReadOnly         bool   `json:"readOnly,omitempty"`
-	ConfirmWrites    bool   `json:"confirmWrites,omitempty"`
 	ID               string `json:"id"`
 	ServerID         string `json:"serverId"`
 	Name             string `json:"name"`
@@ -87,7 +86,7 @@ func normalizeDatabaseProfile(profile DatabaseProfile) (DatabaseProfile, error) 
 		if profile.Engine == DatabaseSQLite {
 			database = "main"
 		}
-		return DatabaseProfile{ID: profile.ID, Environment: profile.Environment, ReadOnly: profile.ReadOnly, ConfirmWrites: profile.ConfirmWrites, ServerID: profile.ServerID, Engine: profile.Engine,
+		return DatabaseProfile{ID: profile.ID, Environment: profile.Environment, ReadOnly: profile.ReadOnly, ServerID: profile.ServerID, Engine: profile.Engine,
 			Transport: "local", LocalPath: filepath.Clean(profile.LocalPath), Name: profile.Name, Database: database, TLSMode: "disabled"}, nil
 	}
 	profile.LocalPath = ""
@@ -372,9 +371,7 @@ func (s *Service) saveDatabaseProfile(previousServerID, serverID string, input D
 		}
 	}
 	password := input.Password
-	if !input.RememberPassword {
-		password = ""
-	} else if password == "" && sameDatabaseCredentialTarget(previous, profile) {
+	if input.RememberPassword && password == "" && sameDatabaseCredentialTarget(previous, profile) {
 		password, err = s.databasePassword(context.Background(), previous, "")
 		if err != nil {
 			return DatabaseProfile{}, err
@@ -388,11 +385,11 @@ func (s *Service) saveDatabaseProfile(previousServerID, serverID string, input D
 		return DatabaseProfile{}, err
 	}
 	if previous.ID == "" {
-		_, err = s.db.SQL().Exec("INSERT INTO database_profiles (id,server_id,profile,password) VALUES (?,NULLIF(?, ''),?,?)",
-			profile.ID, profile.ServerID, encoded, password)
+		_, err = s.db.SQL().Exec("INSERT INTO database_profiles (id,server_id,profile,password) VALUES (?,NULLIF(?, ''),?,coalesce(?, ''))",
+			profile.ID, profile.ServerID, encoded, s.credentials.SealDatabasePassword(profile.ID, password))
 	} else {
-		_, err = s.db.SQL().Exec("UPDATE database_profiles SET server_id=NULLIF(?, ''), profile=?, password=? WHERE id=? AND server_id IS NULLIF(?, '')",
-			profile.ServerID, encoded, password, profile.ID, previousServerID)
+		_, err = s.db.SQL().Exec("UPDATE database_profiles SET server_id=NULLIF(?, ''), profile=?, password=coalesce(?, '') WHERE id=? AND server_id IS NULLIF(?, '')",
+			profile.ServerID, encoded, s.credentials.SealDatabasePassword(profile.ID, password), profile.ID, previousServerID)
 	}
 	if err != nil {
 		return DatabaseProfile{}, err
@@ -410,7 +407,7 @@ func (s *Service) rememberDatabasePassword(connected DatabaseProfile, password s
 	if err != nil || !sameDatabaseCredentialTarget(current, connected) {
 		return fmt.Errorf("数据库连接设置已更改，请重新连接")
 	}
-	if _, err := s.db.SQL().Exec("UPDATE database_profiles SET password=? WHERE server_id IS NULLIF(?, '') AND id=?", password, current.ServerID, current.ID); err != nil {
+	if _, err := s.db.SQL().Exec("UPDATE database_profiles SET password=coalesce(?, '') WHERE server_id IS NULLIF(?, '') AND id=?", s.credentials.SealDatabasePassword(current.ID, password), current.ServerID, current.ID); err != nil {
 		return fmt.Errorf("无法将数据库密码保存到本机")
 	}
 	return nil
@@ -451,11 +448,11 @@ func (s *Service) databasePassword(ctx context.Context, profile DatabaseProfile,
 	if err := ctx.Err(); err != nil || password != "" || !profile.HasPassword {
 		return password, err
 	}
-	var secret string
+	var secret []byte
 	if err := s.db.SQL().QueryRowContext(ctx, "SELECT password FROM database_profiles WHERE server_id IS NULLIF(?, '') AND id=?", profile.ServerID, profile.ID).Scan(&secret); err != nil {
 		return "", fmt.Errorf("无法读取本机保存的数据库密码")
 	}
-	return secret, nil
+	return s.credentials.OpenDatabasePassword(profile.ID, secret)
 }
 
 func (s *Service) GetSavedDatabasePassword(workspaceID, profileID string) (string, error) {
@@ -505,7 +502,7 @@ func (s *Service) prepareDatabaseProfileImport(existing, importing []model.Serve
 		if err != nil {
 			return err
 		}
-		records = append(records, store.DatabaseProfileRecord{ID: profile.ID, ServerID: profile.ServerID, JSON: encoded, Password: password})
+		records = append(records, store.DatabaseProfileRecord{ID: profile.ID, ServerID: profile.ServerID, JSON: encoded, EncryptedPassword: s.credentials.SealDatabasePassword(profile.ID, password)})
 		profilesByServer[profile.ServerID] = append(profilesByServer[profile.ServerID], profile)
 		return nil
 	}

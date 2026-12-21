@@ -4,6 +4,7 @@ import { DayPicker, useDayPicker } from 'react-day-picker';
 import type { DropdownProps } from 'react-day-picker';
 import 'react-day-picker/style.css';
 import Dropdown from './Dropdown';
+import { useAnchoredPopup } from './useAnchoredPopup';
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
 const monthLabel = (date: Date) => currentLanguage() === 'zh-CN'
@@ -65,31 +66,16 @@ export default function ExpiryDateField({ value, onChange }: {
   const startMonth = new Date(1900, 0);
   if (selected && selected < startMonth) startMonth.setFullYear(selected.getFullYear());
 
+  useAnchoredPopup(open, field, calendar, { minWidth: 312, maxHeight: 420 });
+
   useLayoutEffect(() => {
     const anchor = field.current;
-    const popup = calendar.current;
-    if (!open || !anchor || !popup) return;
-    const margin = 8;
-    const placeCalendar = () => {
-      const { left, top, bottom } = anchor.getBoundingClientRect();
-      const { offsetWidth: width, offsetHeight: height } = popup;
-      const fitsBelow = bottom + margin + height <= window.innerHeight - margin;
-      const preferredTop = fitsBelow ? bottom + margin : top - margin - height;
-      popup.style.top = Math.max(margin, Math.min(preferredTop, window.innerHeight - height - margin)) + 'px';
-      popup.style.left = Math.max(margin, Math.min(left, window.innerWidth - width - margin)) + 'px';
-    };
+    if (!open || !anchor) return;
     const dismissOutside = (event: PointerEvent) => {
-      if (!anchor.contains(event.target as Node)) setOpen(false);
+      if (event.target instanceof Node && !anchor.contains(event.target)) setOpen(false);
     };
-    placeCalendar();
-    window.addEventListener('resize', placeCalendar);
-    window.addEventListener('scroll', placeCalendar, true);
     document.addEventListener('pointerdown', dismissOutside);
-    return () => {
-      window.removeEventListener('resize', placeCalendar);
-      window.removeEventListener('scroll', placeCalendar, true);
-      document.removeEventListener('pointerdown', dismissOutside);
-    };
+    return () => document.removeEventListener('pointerdown', dismissOutside);
   }, [open]);
 
   const close = () => {
@@ -128,7 +114,7 @@ export default function ExpiryDateField({ value, onChange }: {
           aria-haspopup="dialog" aria-controls={open ? 'server-expiry-calendar' : undefined}
           aria-label={t("选择到期日期")} onClick={() => setOpen(!open)}>{t("日历")}</button>
         {open && (
-          <div className="expiry-calendar" ref={calendar} id="server-expiry-calendar"
+          <div className="expiry-calendar anchored-popup" ref={calendar} id="server-expiry-calendar"
             role="dialog" aria-label={t("选择到期日期")}>
             <DayPicker mode="single" required selected={selected} defaultMonth={selected}
               onSelect={choose} autoFocus fixedWeeks showOutsideDays

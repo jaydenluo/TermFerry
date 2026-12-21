@@ -167,7 +167,7 @@ test('Doris verifies A, switches to B, and can verify A by its original label', 
 
   const connection = target.querySelector('[role=combobox][aria-label="数据库连接"]');
   await act(() => connection.click());
-  const list = target.querySelector('.dropdown-options-inline[role=listbox]');
+  const list = target.querySelector('.dropdown-options[role=listbox]');
   assert.ok(list);
   await act(() => [...list.querySelectorAll('[role=option]')].find((el) => el.textContent.startsWith('Doris 2 · ')).click());
   assert.equal(result('A'), false);

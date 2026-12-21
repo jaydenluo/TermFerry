@@ -1,5 +1,6 @@
+const { assertAnchoredPopup } = require('./anchored-popup.cjs');
 // Run with PostgreSQL tools on PATH, Playwright available to Node, and
-// TERMFERRY_TAB_TEST_BINARY pointing to a binary from go test -c .
+// TERMFERRY_TAB_TEST_BINARY pointing to a binary from go test -c ./internal/desktop/database
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
@@ -135,23 +136,21 @@ test('SQL completion and formatting with an isolated PostgreSQL instance', { tim
   const sql = () => page.evaluate(() => window.editor().state.doc.toString());
   const complete = () => editor.press('Control+Space');
   const openQuery = () => button('新建查询').click();
-  const choose = async (label, value) => {
-    await page.getByRole('combobox', { name: label, exact: true }).click();
-    await page.getByRole('option', { name: value, exact: true }).click();
+  const chooseCatalogNode = async (name) => {
+    const node = button(name);
+    await node.click();
+    await node.and(page.locator('[aria-expanded="true"]')).waitFor();
   };
 
   await button('连接数据库').click();
   await page.getByRole('button', { name: 'items', exact: true }).first().waitFor();
   await openQuery();
   await edit('SELECT * FROM it');
+  const runBefore = await button('执行查询').boundingBox();
   await complete();
   await suggestions.getByRole('option', { name: /postgres.public.items/ }).waitFor();
   await suggestions.getByRole('option', { name: /postgres.sales.items/ }).waitFor();
-  const editorBox = await editor.boundingBox();
-  const listBox = await suggestions.boundingBox();
-  const runBox = await button('执行查询').boundingBox();
-  assert.ok(editorBox.y + editorBox.height <= listBox.y + 1);
-  assert.ok(listBox.y + listBox.height <= runBox.y);
+  await assertAnchoredPopup(button('SQL 补全'), suggestions, button('执行查询'), runBefore);
   const title = await page.locator('.db-open-tab-label').first().getAttribute('title');
 
   let release;
@@ -160,7 +159,7 @@ test('SQL completion and formatting with an isolated PostgreSQL instance', { tim
   await edit(query, 'SELECT i.'.length);
   await complete();
   await t.waitFor(() => calls.some(({ method, args }) => method === 'GetDatabaseTableStructure' && args[1].schema === 'public'));
-  await choose('Schema', 'sales');
+  await chooseCatalogNode('Schema sales');
   await openQuery();
   await edit(query, 'SELECT i.'.length);
   await complete();
@@ -173,13 +172,13 @@ test('SQL completion and formatting with an isolated PostgreSQL instance', { tim
   await editor.press('Enter');
   assert.equal(await sql(), 'SELECT i.sales_field FROM items AS i');
 
-  await choose('数据库', 'other');
+  await chooseCatalogNode('数据库 other');
   await openQuery();
   await edit('SELECT * FROM other_');
   await complete();
   await suggestions.getByRole('option', { name: /other_items/ }).waitFor();
   assert.equal(await suggestions.getByRole('option', { name: /sales.items/ }).count(), 0);
-  await choose('数据库', 'restricted');
+  await chooseCatalogNode('数据库 restricted');
   await openQuery();
   // The same restricted role can execute SQL, while the real catalog query fails.
   await assert.rejects(call('ListDatabaseCatalog', 'database-direct', {
@@ -223,13 +222,11 @@ test('SQL completion and formatting with an isolated PostgreSQL instance', { tim
 
   const checkRowLimit = async () => {
     const trigger = page.getByRole('combobox', { name: '结果行数上限' });
+    await trigger.scrollIntoViewIfNeeded();
+    const before = await results.first().boundingBox();
     await trigger.click();
     const options = page.getByRole('listbox', { name: '结果行数上限' });
-    const triggerBox = await trigger.boundingBox();
-    const optionsBox = await options.boundingBox();
-    assert.ok(optionsBox && triggerBox.y + triggerBox.height <= optionsBox.y + 1);
-    const resultBox = await results.first().boundingBox();
-    assert.ok(resultBox.y >= optionsBox.y + optionsBox.height - 1);
+    await assertAnchoredPopup(trigger, options, results.first(), before);
     await options.getByRole('option', { name: '25', exact: true }).click();
   };
   await checkRowLimit();
@@ -288,15 +285,13 @@ FROM line 2$tag$ AS literal FROM public.items WHERE public_field='fixture' -- ke
     const trigger = page.getByRole('combobox', { name: '结果行数上限' });
     await trigger.click();
     const options = page.getByRole('listbox', { name: '结果行数上限' });
-    const triggerBox = await trigger.boundingBox(), optionsBox = await options.boundingBox();
-    assert.ok(optionsBox.y >= triggerBox.y + triggerBox.height - 1);
+    await assertAnchoredPopup(trigger, options);
     await options.getByRole('option', { name: '25', exact: true }).click();
     assert.ok(await button('提交').isVisible());
     assert.ok(await button('回滚').isVisible());
   }
   await page.setViewportSize({ width: 1250, height: 800 });
-  await page.getByRole('combobox', { name: '数据库', exact: true }).click();
-  await page.getByRole('option', { name: 'other', exact: true }).click();
+  await button('数据库 other').click();
   await page.getByRole('dialog').getByText(/当前库有未结束/).waitFor();
   await page.getByRole('dialog').getByRole('button', { name: '取消', exact: true }).click();
   await button('提交').click();

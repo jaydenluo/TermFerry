@@ -1,3 +1,4 @@
+import Dropdown from '../../components/Dropdown';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { CancelDatabaseRequest, CreateDatabaseTable } from '../../../wailsjs/go/main/App';
 import { service } from '../../../wailsjs/go/models';
@@ -64,26 +65,41 @@ export default function DatabaseCreateTable({ workspaceId, target, onClose, onCr
       target.database !== target.schema && target.schema].filter(Boolean).join(' / ')}</strong></header>
     <form onSubmit={event => { event.preventDefault(); void run(false); }}>
       <fieldset disabled={busy}>
-        <label className="field">{t('表名')}<input autoFocus required className="input" value={table}
+        <label className="field db-create-table-name"><span className="field-label">{t('表名')}</span><input autoFocus required className="input" value={table}
           onChange={e => { invalidate(); setTable(e.target.value); }} /></label>
-        {columns.map((column, i) => <div className="db-create-column" key={i}>
-          <label className="field">{t('字段名')}<input className="input" required value={column.name}
-            onChange={e => update(i, {name:e.target.value})} /></label>
-          <label className="field">{t('类型')}<input className="input" required value={column.type} placeholder="varchar(100)"
-            onChange={e => update(i, {type:e.target.value})} /></label>
-          <label><input type="checkbox" checked={column.primary} onChange={e => update(i,
-            {primary:e.target.checked, nullable:e.target.checked ? false : column.nullable})} />{t('主键')}</label>
-          <label><input type="checkbox" checked={column.nullable} disabled={column.primary}
-            onChange={e => update(i, {nullable:e.target.checked})} />{t('可为空')}</label>
-          <button className="btn btn-sm btn-ghost" type="button" disabled={columns.length === 1}
-            onClick={() => { invalidate(); setColumns(columns.filter((_, j) => i !== j)); }}>{t('移除')}</button>
-        </div>)}
-        <button type="button" className="btn btn-sm" disabled={columns.length >= 256} onClick={() => {
+        <div className="db-create-design-head">
+          <div className="db-create-tabs" role="tablist" aria-label={t('表设计')}>
+            <span role="tab" aria-selected="true">{t('字段')}</span>
+            <span role="tab" aria-selected="false" aria-disabled="true">{t('索引')}</span>
+            <span role="tab" aria-selected="false" aria-disabled="true">{t('选项')}</span>
+          </div>
+          <span className="db-create-column-count">{t('{0} 个字段', columns.length)}</span>
+        </div>
+        <div className="db-create-grid" role="table" aria-label={t('字段定义')}>
+          <div className="db-create-grid-row db-create-grid-head" role="row">
+            <span role="columnheader">{t('字段名')}</span><span role="columnheader">{t('类型')}</span>
+            <span role="columnheader">{t('主键')}</span><span role="columnheader">{t('可为空')}</span><span role="columnheader">{t('操作')}</span>
+          </div>
+          {columns.map((column, i) => <div className="db-create-grid-row" role="row" key={i}>
+            <input aria-label={t('字段名')} className="input" required value={column.name}
+              onChange={e => update(i, {name:e.target.value})} />
+            <Dropdown aria-label={t('类型')} className="input" required value={column.type} placeholder="varchar(100)"
+              suggestions={['bigint', 'integer', 'varchar(100)', 'text', 'boolean', 'timestamp', 'date', 'json']}
+              onValueChange={type => update(i, {type})} />
+            <label className="db-create-check"><input aria-label={t('主键')} type="checkbox" checked={column.primary} onChange={e => update(i,
+              {primary:e.target.checked, nullable:e.target.checked ? false : column.nullable})} /><span>{t('主键')}</span></label>
+            <label className="db-create-check"><input aria-label={t('可为空')} type="checkbox" checked={column.nullable} disabled={column.primary}
+              onChange={e => update(i, {nullable:e.target.checked})} /><span>{t('可为空')}</span></label>
+            <button className="btn btn-sm btn-ghost" type="button" disabled={columns.length === 1}
+              onClick={() => { invalidate(); setColumns(columns.filter((_, j) => i !== j)); }}>{t('移除')}</button>
+          </div>)}
+        </div>
+        <button type="button" className="btn btn-sm db-create-add" disabled={columns.length >= 256} onClick={() => {
           invalidate();
           setColumns([...columns, {name:'', type:'varchar(100)', primary:false, nullable:true}]);
-        }}>{t('新增字段')}</button>
+        }}><span aria-hidden="true">＋</span>{t('新增字段')}</button>
       </fieldset>
-      {plan && <pre>{plan.sql}</pre>}
+      {plan && <section className="db-create-sql" aria-label={t('SQL 预览')}><div className="db-create-sql-head"><strong>{t('SQL 预览')}</strong><span>{t('预览已生成，可确认建表')}</span></div><pre>{plan.sql}</pre></section>}
       {error && <p role="alert" className="alert alert-error">{error}</p>}
       <footer className="db-form-actions">
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>{t('取消')}</button>

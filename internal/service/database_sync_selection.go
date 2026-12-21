@@ -40,6 +40,9 @@ func (record databaseSyncRecord) needsPreview() bool {
 func (record databaseSyncRecord) view() DatabaseSyncJob {
 	job := record.Job
 	if job.Mode == "difference" {
+		if record.Input.IncludedDifferenceIDs != nil {
+			job.IncludedDifferenceIDs = *record.Input.IncludedDifferenceIDs
+		}
 		comparison := record.Input.Comparison
 		if job.ComparisonFingerprint != "" {
 			comparison.KeyColumns, comparison.ColumnMappings = job.RequestedKeys, job.RequestedFields

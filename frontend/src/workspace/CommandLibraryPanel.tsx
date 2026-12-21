@@ -215,14 +215,14 @@ export default function CommandLibraryPanel(p: Props) {
     { label: t("复制命令"), icon: commandIcon('copy'), run: () => copyMenuText(text) },
   ];
 
-  const openCommandMenu = (event: React.MouseEvent, item: Shortcut) => {
+  const openCommandMenu = (event: React.MouseEvent, item: Shortcut, anchor?: HTMLElement) => {
     const text = item.command.replace(/[\r\n]+$/, '');
     openContextMenu(event, t("快捷命令操作"), [[
       ...commandActions(text),
       { label: t("粘贴到快捷输入框"), icon: commandIcon('input'), run: () => p.onPasteToInput(text) },
       { label: t("编辑"), icon: commandIcon('edit'), run: () => setEditing(item) },
       { label: t("删除"), icon: commandIcon('delete'), danger: true, run: () => p.onDelete(item.id) },
-    ]]);
+    ]], anchor);
   };
 
   return (
@@ -258,11 +258,11 @@ export default function CommandLibraryPanel(p: Props) {
               if (query && !draggedCommandId && !items.length && !groupLabel(group).toLowerCase().includes(query)) return null;
               const expanded = !!query || !p.collapsedGroups.includes(group);
               const groupTarget = 'group:' + group;
-              const editFromMenu = (event: React.MouseEvent) => {
+              const editFromMenu = (event: React.MouseEvent, anchor?: HTMLElement) => {
                 if (group === defaultGroup) return;
                 openContextMenu(event, t("分组操作"), [[
                   { label: t("编辑"), icon: commandIcon('edit'), run: () => editGroup(group) },
-                ]]);
+                ]], anchor);
               };
               return (
                 <section key={group} className="command-library-group">
@@ -285,7 +285,7 @@ export default function CommandLibraryPanel(p: Props) {
                     </button>
                     {group !== defaultGroup && (
                       <button type="button" className="btn btn-ghost btn-sm command-row-menu" aria-haspopup="menu"
-                        aria-label={t("打开「{0}」的分组菜单", group)} onClick={editFromMenu}>⋯</button>
+                        aria-label={t("打开「{0}」的分组菜单", group)} onClick={event => editFromMenu(event, event.currentTarget)}>⋯</button>
                     )}
                   </div>
                   {expanded && items.length > 0 && (
@@ -304,7 +304,7 @@ export default function CommandLibraryPanel(p: Props) {
                           {sendTarget(item.command, item.name, item.note)}
                           <button type="button" className="btn btn-ghost btn-sm command-row-menu" aria-haspopup="menu"
                             aria-label={t("打开「{0}」的操作菜单", item.name)}
-                            onClick={(event) => openCommandMenu(event, item)}>⋯</button>
+                            onClick={(event) => openCommandMenu(event, item, event.currentTarget)}>⋯</button>
                         </li>
                       ))}
                     </ul>

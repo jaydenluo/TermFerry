@@ -23,6 +23,8 @@ const (
 )
 
 type DatabaseSyncInput struct {
+	IncludedDifferenceIDs *[]string `json:"includedDifferenceIds,omitempty"`
+	toolScoped            bool
 	Selected              *bool                    `json:"selected,omitempty"`
 	ComparisonFingerprint string                   `json:"comparisonFingerprint,omitempty"`
 	ExcludedDifferenceIDs []string                 `json:"excludedDifferenceIds,omitempty"`
@@ -35,6 +37,7 @@ type DatabaseSyncInput struct {
 }
 
 type DatabaseSyncRunInput struct {
+	toolScoped        bool
 	RetryIDs          []string `json:"retryIds,omitempty"`
 	ReviewOnly        bool     `json:"reviewOnly,omitempty"`
 	SelectionRevision int      `json:"selectionRevision,omitempty"`
@@ -62,6 +65,7 @@ type DatabaseSyncBatch struct {
 }
 
 type DatabaseSyncJob struct {
+	IncludedDifferenceIDs []string                  `json:"includedDifferenceIds,omitempty"`
 	RetryIDs              []string                  `json:"retryIds,omitempty"`
 	Failures              []DatabaseSyncFailure     `json:"failures,omitempty"`
 	Review                *DatabaseSyncReview       `json:"review,omitempty"`
@@ -122,6 +126,7 @@ type databaseSyncRecord struct {
 	TargetIdentity  string
 	SchemaColumns   []string
 	FullDigest      [32]byte
+	ToolScoped      bool
 }
 
 var runningDatabaseSyncJobs sync.Map
@@ -129,6 +134,16 @@ var runningDatabaseSyncJobs sync.Map
 func (s *Service) PreviewDatabaseSync(ctx context.Context, input DatabaseSyncInput) (DatabaseSyncJob, error) {
 	if input.Mode == "" {
 		input.Mode = "difference"
+	}
+	var included map[string]bool
+	if input.IncludedDifferenceIDs != nil {
+		if input.Mode != "difference" || input.ComparisonFingerprint == "" || len(input.ExcludedDifferenceIDs) != 0 {
+			return DatabaseSyncJob{}, errors.New("逐行审批需要比较版本和明确选中的行")
+		}
+		included = databaseSyncExclusionSet(*input.IncludedDifferenceIDs)
+		if len(included) == 0 || len(included) != len(*input.IncludedDifferenceIDs) {
+			return DatabaseSyncJob{}, errors.New("逐行审批的行选择无效")
+		}
 	}
 	if err := s.checkDatabaseMappingStamp(ctx, input.Comparison.Source, input.Comparison.Target, input.Mode, false, input.MappingStamp); err != nil {
 		return DatabaseSyncJob{}, err
@@ -139,7 +154,7 @@ func (s *Service) PreviewDatabaseSync(ctx context.Context, input DatabaseSyncInp
 		}
 	}
 	plan := databaseSyncRecord{
-		Version: 2, Input: input, Job: DatabaseSyncJob{
+		Version: 2, Input: input, ToolScoped: input.toolScoped, Job: DatabaseSyncJob{
 			ID: uuid.NewString(), Status: "ready", Mode: input.Mode, Update: input.Update, Delete: input.Delete,
 			Batches: []DatabaseSyncBatch{}, Warnings: []string{}, Statements: []string{}, DDL: []string{},
 			RequestedKeys: input.Comparison.KeyColumns, RequestedFields: input.Comparison.ColumnMappings,
@@ -181,6 +196,11 @@ func (s *Service) PreviewDatabaseSync(ctx context.Context, input DatabaseSyncInp
 	}
 	err = s.withDatabaseComparison(ctx, comparison.Source, comparison.Target, func(ctx context.Context, source, target *sql.Tx, engine string) error {
 		comparison.Engine = engine
+		if input.toolScoped || included != nil && engine == DatabasePostgres && comparison.Source.Schema != "" && comparison.Target.Schema != "" {
+			if err := pinDatabaseToolSync(ctx, source, target, engine, comparison.Source, comparison.Target, false); err != nil {
+				return err
+			}
+		}
 		switch input.Mode {
 		case "schema", "full":
 			return plan.previewWholeTable(ctx, source, target, &comparison)
@@ -212,10 +232,14 @@ func (s *Service) PreviewDatabaseSync(ctx context.Context, input DatabaseSyncInp
 				return nil
 			},
 			observe: func(difference DatabaseRowDifference, from, to databaseCompareGroup) error {
+				if included != nil && !included[difference.ID] {
+					return nil
+				}
 				intent, size, rowBytes := plan.makeIntent(difference.Kind, from, to)
 				if intent.Kind == "" {
 					return nil
 				}
+				delete(included, difference.ID)
 				intent.DisplayKey = databaseSyncDisplayValues(difference.Key, 512)
 				if err := writer.add(ctx, intent, size, rowBytes); err != nil {
 					return err
@@ -250,6 +274,11 @@ func (s *Service) PreviewDatabaseSync(ctx context.Context, input DatabaseSyncInp
 	plan.Input.Comparison.Offset, plan.Input.Comparison.Limit = 0, 1
 	if comparison.ComparisonMode != "full" {
 		plan.Job.Status = "blocked"
+	}
+	if input.IncludedDifferenceIDs != nil {
+		if plan.Job.ComparisonChanged || len(included) != 0 || plan.Job.Status != "ready" {
+			return plan.Job, errors.New("比较范围、行版本或所选差异已变化，请返回对比页重新审批")
+		}
 	}
 	if writer != nil {
 		if err := writer.flush(ctx); err != nil {

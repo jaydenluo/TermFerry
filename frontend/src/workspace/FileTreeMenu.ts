@@ -23,6 +23,7 @@ const actions = [
   [
     { id: 'uploadFile', label: '上传文件…' },
     { id: 'uploadFolder', label: '上传文件夹…' },
+    { id: 'createSyncTask', label: '创建同步任务…' },
     { id: 'download', label: '下载到本机…' },
   ],
   [{ id: 'delete', label: '删除…' }],
@@ -44,17 +45,19 @@ const shortcuts: Partial<Record<MenuAction, MenuShortcut>> = {
 };
 
 export function fileTreeMenuItems(
-  { canPaste, hasTerminal, directory, entry }: {
+  { canPaste, hasTerminal, directory, entry, canCreateSyncTask }: {
     canPaste: boolean;
     hasTerminal: boolean;
     directory: boolean;
     entry: boolean;
+    canCreateSyncTask?: boolean;
   },
   onAction: (action: MenuAction) => void,
 ): ContextMenuItem[][] {
   return actions.map((group) => group.flatMap(({ id, label }) => {
     if (!entry && (id === 'rename' || id === 'chmod' || id === 'copy' || id === 'copyName' || id === 'download' || id === 'delete')) return [];
     if (id === 'enterDirectory' && (!entry || !directory)) return [];
+    if (id === 'createSyncTask' && (!directory || !canCreateSyncTask)) return [];
     return [{
       label: t(label),
       shortcut: shortcuts[id],

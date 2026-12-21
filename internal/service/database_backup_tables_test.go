@@ -51,6 +51,20 @@ func TestRestoreSelectedTables(t *testing.T) {
 			} {
 				execDatabaseFixture(t, ctx, src, stmt)
 			}
+			if engine == DatabaseMySQL {
+				execDatabaseFixture(t, ctx, src, "CREATE TABLE nontransactional(id int PRIMARY KEY) ENGINE=MyISAM")
+				path := filepath.Join(t.TempDir(), "nontransactional.tfbackup")
+				result, err := svc.CreateDatabaseBackup(ctx, ws, p.ID, DatabaseBackupInput{Path: path}, nil)
+				if err == nil || !strings.Contains(err.Error(), "nontransactional") || !strings.Contains(err.Error(), "MyISAM") ||
+					!strings.Contains(err.Error(), "全局读锁") || result.PartialPath != "" {
+					t.Fatalf("non-transactional preflight: %+v %v", result, err)
+				}
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unexpected artifact after preflight: %v", err)
+				}
+				t.Log("MyISAM reported before dump; no backup artifact created")
+				execDatabaseFixture(t, ctx, src, "DROP TABLE nontransactional")
+			}
 			path := filepath.Join(t.TempDir(), "tables.tfbackup")
 			backup, err := svc.CreateDatabaseBackup(ctx, ws, p.ID, DatabaseBackupInput{Path: path}, nil)
 			if err != nil {
@@ -207,7 +221,7 @@ func TestRestoreSelectedTables(t *testing.T) {
 				t.Fatal("failure report missing from job history")
 			}
 			if engine == DatabaseMySQL {
-				if !strings.Contains(err.Error(), "已恢复："+schema+".marker") || len(failed.Objects) != 1 {
+				if !strings.Contains(err.Error(), "已恢复："+schema+".marker") || len(failed.Objects) != 1 || failed.ApplyStatus != "partial" || failed.Recovery == "" {
 					t.Fatalf("wrong completed tables: %v", err)
 				}
 				if err := partial.QueryRow("SELECT id FROM marker").Scan(&n); err != nil || n != 9 {

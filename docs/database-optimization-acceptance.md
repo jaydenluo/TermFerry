@@ -167,3 +167,43 @@
 - DatabaseComparePanel.tsx、DatabaseComparePanel.css、DatabaseSyncPanel.tsx 在操作区和确认时显示当前会话的源端与目标端，区分同名服务器。支持手动同名填入，已有目标表保留。读取作业按需展开。英文文案同步至 en.json。
 - database-app.test.cjs、database-column-layout.test.cjs、database-inline.test.cjs、database-compare-panel.test.cjs 覆盖页面重载、布局恢复、冻结列滚动、跨列选择、键盘暂存和同步确认。npm --prefix frontend run build 通过，入口分块仍有超过 500 kB 的提示。npm --prefix frontend run test:database 通过 31 项。WebKit 模式复跑 app、column-layout、navigation-layout、backup-restore-layout、directory 和 backup-schedule 共 10 项通过。常规窗口、窄窗口和弹窗底部下拉检查通过。
 - 表格写入使用隔离 SQLite。界面和同步方向验证使用模拟 Wails 接口。原生 Wails 显示与真实 SSH 跨库同步仍需实机验收。
+
+### 数据库连接目录控件布局修正
+
+- DatabaseExplorer.tsx 隐藏嵌入式连接目录中的 Schema 标题，保留无障碍名称和下拉选择。
+- DatabaseDirectory.css 让数据库与 Schema 控件同排显示，并让筛选、刷新工具栏独占下一行，避免下拉列表遮挡操作按钮。
+- Chromium 与 WebKit 的数据库导航测试通过，包含常规和窄窗口下拉几何检查。生产构建已通过，入口分块大小提示仍存在。
+
+### 表分组默认收起
+
+- DatabaseExplorer.tsx 移除表分组的默认展开条件。进入连接目录时表列表默认收起，搜索、收藏和最近使用筛选仍会自动展开匹配分组。
+- database-app.test.cjs 增加默认收起断言，并覆盖手动展开后打开表的流程。Chromium 和 WebKit 测试通过，git diff --check 通过。
+
+### 新建表设计器优化
+
+- DatabaseCreateTable.tsx 将字段编辑改为连续设计网格，列头统一显示字段名、类型、主键、可空和操作。新增字段数量、常用类型提示和字段/索引/选项的设计导航提示，保留原有 SQL 预览、令牌校验和确认建表流程。
+- DatabaseCreateTable.css 增加宽屏表格布局和窄窗口两列布局，SQL 预览单独分区，避免字段控件在小窗口被截断。
+- database-create-table.test.cjs 通过，前端生产构建通过，git diff --check 通过。界面使用模拟 Wails 接口验证，真实数据库建表仍需实机验收。
+
+### 新建数据库连接弹窗布局
+
+- 连接方式独占第一行，每种方式显示图标。数据库类型紧随其后，连接名称上方显示当前数据库 Logo，其余字段各占整行。
+- 数据库类型下拉使用浮层，常规窗口三列，窄窗口两列。弹出的选项带各自的 Logo，可滚动，打开时字段位置固定，列表限制在弹窗内容区域。
+- 前端生产构建通过。Chromium 4 项和 WebKit 3 项测试通过，覆盖选项布局、Logo、打开下拉时字段位置、选中 PostgreSQL 和 Esc 收起。原生客户端显示待实机验收。
+
+### 数据库连接表单标签对齐
+
+- DatabaseProfileForm.tsx 和 DatabaseProfileSafety.css 将连接方式、数据库类型、名称、地址、密码、TLS、连接环境及其他条件字段统一为左侧标签、右侧控件的单字段行布局，名称标签保留当前数据库 Logo。
+- 本机数据库的路径及浏览按钮使用同一个输入区域。连接方式说明保留在控件下方。
+- database-app.test.cjs 验证 1240×760 与 420×480 窗口下标签与输入的相对位置及对齐、多列浮层位置和切换类型。前端构建、Chromium 4 项、WebKit 4 项、git diff --check 和 vibeplan check 均通过。原生客户端显示待实机验收。
+
+### 数据库类型选择界面
+
+- DatabaseProfileForm.tsx、DatabaseProfileSafety.css 和 Dropdown.tsx 使用紧凑类型按钮与独立宽度的浮层。十种类型各有彩色 Logo、名称及当前选中标记。普通窗口每行五项，窄窗口每行三项，极窄窗口每行两项，支持滚动和键盘选择。
+- database-app.test.cjs 验证按钮宽度、网格列数、Logo、浮层位置、后续字段位置与选中效果。前端构建通过。Chromium、WebKit 各 4 项回归均通过。原生客户端显示待实机验收。
+
+### 连接方式与环境布局
+
+- DatabaseWorkspace.css 与 DatabaseProfileForm.tsx 将连接方式排为等宽单行。窄窗口内图标移到文字上方，四项仍在同一排。
+- DatabaseProfileSafety.css 将环境选项收进统一的边框，使用彩色圆点与选中外环区分状态。生产环境仍会自动勾选写入前确认。
+- 前端构建通过。Chromium 和 WebKit 各 4 项测试通过，覆盖常规与窄窗口的连接方式排列，以及生产环境的选中状态和写入保护。原生桌面端待实机验证。

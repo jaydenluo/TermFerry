@@ -72,6 +72,7 @@ type databaseOpen struct {
 }
 
 type databaseSession struct {
+	mcpID          string // Desktop selection nonce, scoped to this connection lifetime.
 	releaseArchive func()
 	restoreKey     [32]byte
 	profile        DatabaseProfile
@@ -520,7 +521,7 @@ func (s *Service) databaseAddress(ctx context.Context, workspaceID string, ws *w
 		if profile.ContainerName == "" && profile.ComposeService == "" {
 			id = profile.ContainerID
 		} else {
-			containers, err := s.ListDockerContainers(ctx, workspaceID)
+			containers, err := listDockerContainers(ctx, ws.conn)
 			if err != nil {
 				return "", "", err
 			}

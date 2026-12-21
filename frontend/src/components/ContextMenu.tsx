@@ -1,8 +1,9 @@
 import { diagnostic, t } from '../i18n';
-import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ClipboardGetText, ClipboardSetText } from '../../wailsjs/runtime/runtime';
 import { useToast } from './Toast';
+import { useAnchoredPopup } from './useAnchoredPopup';
 
 export interface ContextMenuItem {
   label: string;
@@ -104,15 +105,20 @@ interface MenuState {
 export function ContextMenuProvider({ children }: { children: React.ReactNode }) {
   const [menu, setMenu] = useState<MenuState>();
   const box = useRef<HTMLDivElement>(null);
+  const anchor = useMemo(() => ({ current: menu?.anchor ?? null }), [menu]);
+  useAnchoredPopup(!!menu?.anchor, anchor, box, { fitContent: true, align: 'end' });
   const toast = useToast();
 
   const show = useCallback((event: MouseEvent | React.MouseEvent, label: string, groups: ContextMenuItem[][], anchor?: HTMLElement) => {
     event.preventDefault();
     const target = event.target instanceof Element ? event.target : null;
-    const bounds = event.clientX === 0 && event.clientY === 0 ? target?.getBoundingClientRect() : undefined;
+    // Keyboard and synthetic context menus may lack pointer coordinates.
+    const hasPoint = Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
+      && (event.clientX !== 0 || event.clientY !== 0);
+    const bounds = hasPoint ? undefined : target?.getBoundingClientRect();
     setMenu((current) => anchor && current?.anchor === anchor ? undefined : {
-      x: bounds?.left ?? event.clientX,
-      y: bounds?.bottom ?? event.clientY,
+      x: hasPoint ? event.clientX : bounds?.left ?? 0,
+      y: hasPoint ? event.clientY : bounds?.bottom ?? 0,
       label,
       groups: groups.filter((group) => group.length),
       container: target?.closest('dialog[open]') ?? document.body,
@@ -154,13 +160,14 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
   useLayoutEffect(() => {
     const element = box.current;
     if (!menu || !element) return;
-    const anchor = menu.anchor?.getBoundingClientRect();
-    const x = anchor ? anchor.right - element.offsetWidth : menu.x;
-    const y = anchor
-      ? anchor.bottom + element.offsetHeight + 11 <= window.innerHeight ? anchor.bottom + 5 : anchor.top - element.offsetHeight - 5
-      : menu.y;
-    element.style.left = Math.max(6, Math.min(x, window.innerWidth - element.offsetWidth - 6)) + 'px';
-    element.style.top = Math.max(6, Math.min(y, window.innerHeight - element.offsetHeight - 6)) + 'px';
+    if (!menu.anchor) {
+      element.style.width = '';
+      element.style.bottom = '';
+      element.style.maxHeight = '';
+      element.style.visibility = '';
+      element.style.left = Math.max(6, Math.min(menu.x, window.innerWidth - element.offsetWidth - 6)) + 'px';
+      element.style.top = Math.max(6, Math.min(menu.y, window.innerHeight - element.offsetHeight - 6)) + 'px';
+    }
     (element.querySelector<HTMLElement>('button:not(:disabled)') ?? element).focus({ preventScroll: true });
   }, [menu]);
 

@@ -28,6 +28,9 @@ import (
 
 // Service 是应用服务总管。
 type Service struct {
+	teamIdentityMu          sync.Mutex
+	inspection              inspectionRuntime
+	models                  modelState
 	fileSync                fileSyncState
 	db                      *store.DB
 	keys                    *store.KeyRepo
@@ -40,13 +43,16 @@ type Service struct {
 	hostTrustMu             sync.Mutex
 	databaseProfileMu       sync.Mutex
 	directDatabaseWorkspace workspace
+	opsRuleMu               sync.Mutex
+	opsRulePreview          OpsReleaseBackupPreview
 
-	keygen  *keygen.Manager
-	vault   vault.Vault
-	rotator *rotate.Rotator
-	checker *health.Checker
-	editor  *provision.RemoteEditor
-	tester  *keytest.Tester
+	keygen      *keygen.Manager
+	vault       vault.Vault
+	credentials *vault.Local
+	rotator     *rotate.Rotator
+	checker     *health.Checker
+	editor      *provision.RemoteEditor
+	tester      *keytest.Tester
 
 	dataDir string
 	keyDir  string
@@ -68,8 +74,11 @@ type Service struct {
 	cancelDatabaseBackupSchedule context.CancelFunc
 
 	// --- 远程工作台 ---
-	// wsMu 保护工作台与终端索引
-	wsMu sync.Mutex
+	// wsMu 保护工作台、终端索引与工具授权
+	wsMu            sync.Mutex
+	tools           toolAccess
+	localProjects   map[string]map[string]bool // protected by wsMu
+	diagnosticSlots chan struct{}
 	// workspaces 工作台 ID → 工作台会话
 	workspaces map[string]*workspace
 	// terminalIndex 终端 ID → 所属工作台
@@ -80,12 +89,25 @@ type Service struct {
 	logListener func(model.LogEntry)
 }
 
+// NewDesktop applies the desktop model policy before any background work starts.
+func NewDesktop(dataDir string) (*Service, error) {
+	return newService(dataDir, true)
+}
+
 // New 创建应用服务。
 func New(dataDir string) (*Service, error) {
+	return newService(dataDir, false)
+}
+
+func newService(dataDir string, gptOnly bool) (*Service, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("创建数据目录失败: %w", err)
 	}
 	dbPath := filepath.Join(dataDir, "skmanager.db")
+	_, statErr := os.Stat(dbPath)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, statErr
+	}
 	db, err := store.Open(dbPath)
 	if err != nil {
 		return nil, err
@@ -93,29 +115,64 @@ func New(dataDir string) (*Service, error) {
 
 	keyDir := filepath.Join(dataDir, "keys")
 	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		_ = db.Close()
 		return nil, fmt.Errorf("创建密钥目录失败: %w", err)
 	}
 
+	credentials, err := vault.OpenLocal(dataDir, statErr == nil, db.SQL())
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("打开本地凭据库失败: %w", err)
+	}
 	s := &Service{
-		db:            db,
-		keys:          store.NewKeyRepo(db),
-		servers:       store.NewServerRepo(db),
-		bindings:      store.NewBindingRepo(db),
-		auditRepo:     store.NewAuditRepo(db),
-		logs:          store.NewLogRepo(db),
-		settings:      store.NewSettingRepo(db),
-		keygen:        keygen.NewManager(),
-		vault:         vault.NewKeyringVault(),
-		rotator:       rotate.NewRotator(),
-		checker:       health.NewChecker(),
-		editor:        provision.NewRemoteEditor(),
-		tester:        keytest.NewTester(),
-		dataDir:       dataDir,
-		keyDir:        keyDir,
-		tasks:         map[string]*model.Task{},
-		workspaces:    map[string]*workspace{},
-		terminalIndex: map[string]*workspace{},
-		cancel:        map[string]bool{},
+		models:          modelState{gptOnly: gptOnly, keys: credentials.Namespace(vault.Model), probes: make(map[string]context.CancelFunc)},
+		db:              db,
+		keys:            store.NewKeyRepo(db),
+		servers:         store.NewServerRepo(db),
+		bindings:        store.NewBindingRepo(db),
+		auditRepo:       store.NewAuditRepo(db),
+		logs:            store.NewLogRepo(db),
+		settings:        store.NewSettingRepo(db),
+		keygen:          keygen.NewManager(),
+		vault:           credentials.Namespace(vault.Server),
+		credentials:     credentials,
+		rotator:         rotate.NewRotator(),
+		checker:         health.NewChecker(),
+		editor:          provision.NewRemoteEditor(),
+		tester:          keytest.NewTester(),
+		dataDir:         dataDir,
+		keyDir:          keyDir,
+		tasks:           map[string]*model.Task{},
+		workspaces:      map[string]*workspace{},
+		terminalIndex:   map[string]*workspace{},
+		cancel:          map[string]bool{},
+		diagnosticSlots: make(chan struct{}, 4),
+	}
+	s.localProjects, err = db.LocalProjects()
+	if err != nil {
+		_ = db.Close()
+		_ = credentials.Close()
+		return nil, err
+	}
+	if err := s.registerWorkspaceTool(); err != nil {
+		_ = db.Close()
+		_ = credentials.Close()
+		return nil, err
+	}
+	if err := s.registerDiagnostics(); err != nil {
+		_ = db.Close()
+		_ = credentials.Close()
+		return nil, err
+	}
+	if err := s.registerDataReadTools(); err != nil {
+		_ = db.Close()
+		_ = credentials.Close()
+		return nil, err
+	}
+	if err := s.registerManagedFileTools(); err != nil {
+		_ = db.Close()
+		_ = credentials.Close()
+		return nil, err
 	}
 	s.cron = cron.New()
 	s.cron.Start()
@@ -126,6 +183,14 @@ func New(dataDir string) (*Service, error) {
 
 // Close 关闭服务。
 func (s *Service) Close() error {
+	s.stopInspections()
+	s.closeModelTests()
+	s.wsMu.Lock()
+	s.tools.closed = true
+	for session := range s.tools.sessions {
+		s.closeToolSessionLocked(session)
+	}
+	s.wsMu.Unlock()
 	if s.cancelDatabaseBackupSchedule != nil {
 		s.cancelDatabaseBackupSchedule()
 	}
@@ -142,7 +207,7 @@ func (s *Service) Close() error {
 	for _, ws := range workspaces {
 		ws.closeDatabases()
 	}
-	return s.db.Close()
+	return errors.Join(s.db.Close(), s.credentials.Close())
 }
 
 // DataDir 返回数据目录。
@@ -157,11 +222,12 @@ func (s *Service) SetLogListener(fn func(model.LogEntry)) {
 
 // emitLog 输出一条日志：落库 + 推送前端。
 func (s *Service) emitLog(level model.LogLevel, taskID, serverID, server, msg string) {
+	msg = SanitizeText(msg)
 	entry := model.LogEntry{
 		Time:     time.Now(),
-		TaskID:   taskID,
-		ServerID: serverID,
-		Server:   server,
+		TaskID:   SanitizeText(taskID),
+		ServerID: SanitizeText(serverID),
+		Server:   SanitizeText(server),
 		Level:    level,
 		Message:  msg,
 	}
@@ -177,10 +243,17 @@ func (s *Service) emitLog(level model.LogLevel, taskID, serverID, server, msg st
 
 // audit 写一条审计记录。
 func (s *Service) audit(serverID, serverName string, action model.ActionType, result model.ResultType, msg, detail string) {
+	s.appendAudit(serverID, serverName, action, result, SanitizeText(msg), sanitizeAuditDetail(detail))
+}
+
+func (s *Service) appendAudit(serverID, serverName string, action model.ActionType, result model.ResultType, msg, detail string) {
+	if s.auditRepo == nil {
+		return
+	}
 	_ = s.auditRepo.Append(&model.AuditLog{
 		Time:       time.Now(),
-		ServerID:   serverID,
-		ServerName: serverName,
+		ServerID:   SanitizeText(serverID),
+		ServerName: SanitizeText(serverName),
 		Action:     action,
 		Result:     result,
 		Message:    msg,
@@ -384,7 +457,7 @@ type ServerInput struct {
 	Group          string                    `json:"group"`
 	Note           string                    `json:"note"`
 	Password       string                    `json:"password"`
-	// RememberPassword 是否把密码存入系统钥匙串
+	// RememberPassword retained for compatibility; supplied passwords are always stored.
 	RememberPassword bool `json:"rememberPassword"`
 }
 
@@ -402,6 +475,12 @@ func validateExpiryDate(date *string) error {
 
 // AddServer 新增服务器。
 func (s *Service) AddServer(in ServerInput) (*model.Server, error) {
+	s.userMu.Lock()
+	defer s.userMu.Unlock()
+	return s.addServer(in)
+}
+
+func (s *Service) addServer(in ServerInput) (*model.Server, error) {
 	if err := validateExpiryDate(in.ExpiryDate); err != nil {
 		return nil, err
 	}
@@ -449,10 +528,10 @@ func (s *Service) AddServer(in ServerInput) (*model.Server, error) {
 	if err := s.applyConnection(srv, in.Connection); err != nil {
 		return nil, err
 	}
-	savePassword := in.RememberPassword && in.Password != ""
+	savePassword := in.Password != ""
 	if savePassword {
 		if err := s.vault.Store(srv.ID, in.Password); err != nil {
-			return nil, fmt.Errorf("密码保存到钥匙串失败: %w", err)
+			return nil, fmt.Errorf("保存本地密码失败: %w", err)
 		}
 	}
 	if err := s.persistProxyCredentials(srv, false, func() error { return s.servers.Create(srv) }); err != nil {
@@ -471,6 +550,10 @@ func (s *Service) AddServer(in ServerInput) (*model.Server, error) {
 func (s *Service) UpdateServer(in ServerInput) error {
 	s.userMu.Lock()
 	defer s.userMu.Unlock()
+	return s.updateServer(in)
+}
+
+func (s *Service) updateServer(in ServerInput) error {
 	if err := validateExpiryDate(in.ExpiryDate); err != nil {
 		return err
 	}
@@ -666,7 +749,7 @@ type ImportServersInput struct {
 	CSV string `json:"csv"`
 	// DefaultGroup 默认分组
 	DefaultGroup string `json:"defaultGroup"`
-	// RememberPassword 是否记住密码
+	// RememberPassword retained for compatibility; supplied passwords are always stored.
 	RememberPassword bool `json:"rememberPassword"`
 }
 
@@ -772,7 +855,7 @@ func (s *Service) ExportSSHCfg(in ExportSSHCfgInput) (string, error) {
 		}
 		sb.WriteString("\n")
 	}
-	out := sb.String()
+	out := SanitizeText(sb.String())
 	s.audit("", "", model.ActionExportConfig, model.ResultSuccess, "导出 ssh config 片段", "")
 	return out, nil
 }
@@ -853,7 +936,7 @@ func (s *Service) ListAuthorizedKeys(serverID string) ([]string, error) {
 	return authkeys.ListFingerprints(out), nil
 }
 
-// dialWithAnyAuth 用旧私钥或钥匙串密码建立连接。
+// dialWithAnyAuth 用旧私钥或本地保存的密码建立连接。
 func (s *Service) dialWithAnyAuth(srv *model.Server, password string) (*sshx.Client, error) {
 	target, err := s.connectionTarget(srv, nil)
 	if err != nil {
@@ -889,7 +972,7 @@ func (s *Service) dialWithAnyAuth(srv *model.Server, password string) (*sshx.Cli
 		}
 	}
 	if password == "" {
-		return nil, fmt.Errorf("无法连接：没有可用私钥，钥匙串中也没有保存密码")
+		return nil, fmt.Errorf("无法连接：没有可用私钥或已保存的密码")
 	}
 	target.Password = password
 	return sshx.Connect(target, opts)
@@ -900,7 +983,7 @@ func (s *Service) dialWithAnyAuth(srv *model.Server, password string) (*sshx.Cli
 // 凭据按以下顺序尝试，避免让用户重复输入已经给过的密码：
 //  1. 本次输入的密码（用户显式填写，最准确）；
 //  2. 已绑定的主密钥（这台机器之前已经开通过密钥登录的情况）；
-//  3. 系统钥匙串里保存的密码（添加服务器时勾选了「记住密码」的情况）。
+//  3. 本地凭据库里保存的密码（添加服务器时勾选了「记住密码」的情况）。
 //
 // 三种都没有时才报错，并提示用户该怎么做。
 func (s *Service) dialForProvision(srv *model.Server, target sshx.Target, password string) (*sshx.Client, error) {
@@ -952,7 +1035,7 @@ func (s *Service) dialForProvision(srv *model.Server, target sshx.Target, passwo
 		}
 	}
 
-	// 3) 钥匙串里保存的密码
+	// 3) 本机保存的密码
 	if pw, err := s.vault.Retrieve(srv.ID); err == nil && pw != "" {
 		t3 := target
 		t3.Password = pw
@@ -962,7 +1045,7 @@ func (s *Service) dialForProvision(srv *model.Server, target sshx.Target, passwo
 	}
 
 	return nil, fmt.Errorf(
-		"无法连接 %s@%s:%d：请填写该机器的登录密码，或在添加服务器时勾选「记住密码」存入系统钥匙串",
+		"无法连接 %s@%s:%d：请填写该机器的登录密码，或在添加服务器时勾选「记住密码」存入本地凭据库",
 		srv.User, srv.Host, srv.Port)
 }
 

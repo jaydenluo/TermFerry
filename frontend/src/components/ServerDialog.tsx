@@ -1,3 +1,4 @@
+import PasswordToggle from './PasswordToggle';
 import { diagnostic, t } from '../i18n';
 import Dropdown from './Dropdown';
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
@@ -83,14 +84,16 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
     jumpIds: server?.connection?.jumpIds ?? [],
   }));
   const proxyId = useId();
+  const [proxyPassword, setProxyPassword] = useState<string>();
+  const [readingProxy, setReadingProxy] = useState(false);
   const proxyInput = useRef<HTMLInputElement>(null);
   const [proxyDraft, setProxyDraft] = useState<string>();
   const proxyValue = proxyDraft ?? connection.proxyUrl;
   const [password, setPassword] = useState('');
   const [passwordEdited, setPasswordEdited] = useState(false);
   const [hasPassword, setHasPassword] = useState(false);
-  const [remember, setRemember] = useState(true);
   const [reveal, setReveal] = useState(false);
+  const [readingPassword, setReadingPassword] = useState(false);
   const [operation, setOperation] = useState<SaveAction>();
   const [testing, setTesting] = useState(false);
   const [stopped, setStopped] = useState(false);
@@ -188,17 +191,38 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
   };
 
   const revealPassword = async () => {
-    if (reveal || passwordEdited || password || !hasPassword || !server) {
-      setReveal(!reveal);
-      return;
-    }
-    try {
-      setPassword(await AppAPI.RevealPassword(server.id));
+    if (reveal) {
+      setReveal(false);
+      if (!passwordEdited) setPassword('');
+    } else if (passwordEdited || password) {
       setReveal(true);
-    } catch (error) {
-      setError({ message: diagnostic(error) });
+    } else if (hasPassword && savedId) {
+      setReadingPassword(true);
+      try {
+        setPassword(await AppAPI.RevealPassword(savedId));
+        setReveal(true);
+      } catch (error) {
+        setError({ message: diagnostic(error) });
+      } finally {
+        setReadingPassword(false);
+      }
     }
   };
+
+  async function revealProxyPassword() {
+    if (proxyPassword !== undefined) {
+      setProxyPassword(undefined);
+      return;
+    }
+    setReadingProxy(true);
+    try {
+      setProxyPassword(await AppAPI.RevealProxyPassword(savedId));
+    } catch (error) {
+      setError({ message: diagnostic(error) });
+    } finally {
+      setReadingProxy(false);
+    }
+  }
 
   const runTest = async (input: ServerInput) => {
     const flow = begin();
@@ -263,8 +287,8 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
       connection: draftConnection,
       privateKeyText: pastedKey || undefined,
       password: passwordMode && (passwordEdited || action === 'test' || action === 'save-connect') ? password : '',
-      passwordEdited: passwordMode && passwordEdited && (mode === 'edit' || action === 'test' || remember && vaultOk),
-      rememberPassword: mode === 'add' && passwordMode && remember && vaultOk,
+      passwordEdited: passwordMode && passwordEdited,
+      rememberPassword: passwordMode,
     };
 
     if (action === 'test') {
@@ -291,6 +315,7 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
           const { proxyUrl, proxyDisabled, proxyAuth } = savedConnection;
           change({ proxyUrl, proxyDisabled, proxyAuth });
           setProxyDraft(undefined);
+          setProxyPassword(undefined);
         }
         const keyPath = savedConnection?.privateKeyPath;
         if (pastedKey && keyPath) chooseKey('', keyPath);
@@ -362,16 +387,13 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
               {passwordMode && <div className="field">
                 <label className="field-label" htmlFor="server-password">{t("登录密码")}</label>
                 <div className="pw-field">
-                  <input id="server-password" className="input" type={reveal ? 'text' : 'password'} value={password}
-                    autoComplete="new-password" placeholder={hasPassword && !passwordEdited ? t("••••••••••（已保存在系统钥匙串）") : t("可选")}
+                  <input id="server-password" className="input" type={reveal ? 'text' : 'password'} value={password} readOnly={readingPassword}
+                    autoComplete="new-password" placeholder={hasPassword && !passwordEdited ? '**********' : t("可选")}
                     onChange={(event) => { setPasswordEdited(true); setPassword(event.target.value); }} />
-                  <button className="server-password-toggle" type="button" onClick={revealPassword} disabled={!password && (!hasPassword || passwordEdited)}>{reveal ? t("隐藏") : t("显示")}</button>
+                  <PasswordToggle inputId="server-password" visible={reveal} onToggle={() => void revealPassword()}
+                    disabled={readingPassword || (!password && (!hasPassword || passwordEdited))} />
                 </div>
-                {mode === 'add' && <label className="checkbox-inline">
-                  <input type="checkbox" checked={remember && vaultOk} disabled={!vaultOk} onChange={(event) => setRemember(event.target.checked)} />
-                  {vaultOk ? t("记住密码到系统钥匙串") : t("系统钥匙串不可用")}
-                </label>}
-                {mode === 'edit' && vaultOk && hasPassword && !passwordEdited && <button type="button" className="server-clear-password"
+                {mode === 'edit' && vaultOk && hasPassword && !passwordEdited && !readingPassword && <button type="button" className="server-clear-password"
                   onClick={() => { setPassword(''); setPasswordEdited(true); setReveal(false); }}>{t("清除已保存密码")}</button>}
               </div>}
               {connection.authMode === 'key' && <div className="field">
@@ -398,7 +420,7 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
                   }} />}
                 {!privateKeyText.trim() && connection.privateKeyPath && <span className="field-hint server-key-path">{connection.privateKeyPath}</span>}
               </div>}
-              {connection.authMode === 'credential' && <Field label={t("登录凭证")} hint={t("使用所选服务器存于系统钥匙串的密码。登录用户使用上方设置。")}>
+              {connection.authMode === 'credential' && <Field label={t("登录凭证")} hint={t("使用所选服务器在本机保存的密码。登录用户使用上方设置。")}>
                 <Dropdown className="input" value={connection.credentialServerId} onValueChange={(value) => change({ credentialServerId: value })}>
                   <option value="">{t("选择凭证来源")}</option>
                   {candidates.map((item) => <option key={item.id} value={item.id}>{item.alias}</option>)}
@@ -477,10 +499,11 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
                 <label className="field-label" htmlFor={proxyId}>{t("代理地址")}</label>
                 <div className="pw-field">
                   <input ref={proxyInput} id={proxyId} className="input" type="text" value={proxyValue}
-                    placeholder="socks5://127.0.0.1:1080" spellCheck={false} autoComplete="off" disabled={connection.proxyDisabled}
-                    aria-describedby={proxyId + '-hint'} onChange={(event) => setProxyDraft(event.target.value)} />
+                    placeholder="socks5://127.0.0.1:1080" spellCheck={false} autoComplete="off" disabled={connection.proxyDisabled || readingProxy}
+                    aria-describedby={proxyId + '-hint'} onChange={(event) => { setProxyPassword(undefined); setProxyDraft(event.target.value); }} />
                   {proxyValue && <button type="button" className="pw-eye" aria-label={t("清空代理地址")}
-                    disabled={connection.proxyDisabled} onClick={() => {
+                    disabled={connection.proxyDisabled || readingProxy} onClick={() => {
+                      setProxyPassword(undefined);
                       setProxyDraft('');
                       proxyInput.current?.focus();
                     }}>×</button>}
@@ -491,6 +514,17 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
                     : t("留空则不使用代理。")}
                 </span>
               </div>
+              {savedId && connection.proxyAuth && proxyValue.trim() === connection.proxyUrl &&
+                <div className="field">
+                  <label className="field-label" htmlFor={proxyId + '-password'}>{t('代理密码')}</label>
+                  <div className="pw-field">
+                    <input id={proxyId + '-password'} className="input"
+                      type={proxyPassword === undefined ? 'password' : 'text'} readOnly
+                      value={proxyPassword ?? ''} placeholder="**********" autoComplete="off" />
+                    <PasswordToggle inputId={proxyId + '-password'} visible={proxyPassword !== undefined}
+                      disabled={readingProxy} onToggle={() => void revealProxyPassword()} />
+                  </div>
+                </div>}
             </>}
           </fieldset>
           {challenge && <ConnectionChallenge key={challenge.id} challenge={challenge} answer={answer} />}

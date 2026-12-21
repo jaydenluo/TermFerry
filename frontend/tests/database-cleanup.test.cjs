@@ -1,3 +1,4 @@
+const { assertAnchoredPopup } = require('./anchored-popup.cjs');
 // Optional UI checks. Database writes are covered separately in the isolated Go tests.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -32,10 +33,10 @@ const files = buildSync({
   ` }, bundle:true, outdir:'unused', write:false, jsx:'automatic', loader:{'.svg':'dataurl','.png':'dataurl','.webp':'dataurl'},
 }).outputFiles;
 
-test('inline action, reviewed schedule, late preview after target switch', async t => {
-  const { JSDOM } = require('jsdom');
+test('floating action choices, reviewed schedule, late preview after target switch', async t => {
+  const { testDOM } = require('./test-dom.cjs');
   for (const [width,modal] of [[1024,false],[360,false],[420,true]]) {
-    const { window:w } = new JSDOM(modal?'<dialog open><main></main></dialog>':'<main></main>',{url:'https://localhost/',runScripts:'outside-only'});
+    const { window:w } = testDOM(modal?'<dialog open><main></main></dialog>':'<main></main>',{url:'https://localhost/',runScripts:'outside-only'});
     t.after(() => w.close());
     w.innerWidth=width;
     w.IS_REACT_ACT_ENVIRONMENT=true;
@@ -55,7 +56,7 @@ test('inline action, reviewed schedule, late preview after target switch', async
     const control=doc.querySelector('[role=combobox]');
     await act(()=>control.click());
     const list=control.closest('.dropdown').querySelector('[role=listbox]');
-    assert.equal(w.getComputedStyle(list).position,'relative');
+    assert.equal(w.getComputedStyle(list).position,'fixed');
     assert.equal(w.getComputedStyle(list).overflow,'auto');
     await act(()=>list.firstChild.click());
     const fill=(i,value)=>act(()=>{
@@ -95,17 +96,11 @@ test('cleanup options fit ordinary, narrow and bottom-of-dialog layouts', {skip:
     for(const f of files) await (f.path.endsWith('.css')?page.addStyleTag({content:f.text}):page.addScriptTag({content:f.text}));
     const control=page.getByRole('combobox');
     await control.evaluate(el=>el.scrollIntoView({block:'end'}));
+    await control.click({trial:true});
+    const following=page.getByText('浏览',{exact:true}).locator('..');
+    const before=await following.boundingBox();
     await control.click();
-    const ok=await control.evaluate(el=>{
-      const box=el.closest('.db-space').getBoundingClientRect(), menu=el.closest('.dropdown').querySelector('[role=listbox]');
-      const r=menu.getBoundingClientRect(), trigger=el.getBoundingClientRect();
-      return trigger.top>=box.top-1 && trigger.bottom<=r.top && r.bottom<=box.bottom+1 && getComputedStyle(menu).overflowY==='auto' &&
-        [...el.closest('form').querySelectorAll('input, button')].every(field=>{
-          const b=field.getBoundingClientRect();
-          return b.top>=r.bottom || b.bottom<=r.top || b.left>=r.right || b.right<=r.left;
-        });
-    });
-    assert.ok(ok,width+'px');
+    await assertAnchoredPopup(control, page.getByRole('listbox'), following, before);
     await page.getByRole('option').nth(1).click();
     await page.getByText('浏览',{exact:true}).click({trial:true});
     await page.close();

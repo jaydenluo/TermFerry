@@ -1,3 +1,5 @@
+import { referenceText, useAIReferences, useAIWorkspace } from './AIWorkspace';
+import type { AIReference } from './AIWorkspace';
 import { diagnostic, t } from '../i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
@@ -15,6 +17,7 @@ import type { Theme } from '../theme';
 import { commandRunsOnSend } from './commandLibrary';
 import type { CommandLibrary } from './commandLibrary';
 import { suggestCommands } from './commandSuggestions';
+import { forwardMacShiftIMEInput } from './terminalInput';
 import './terminalSearch.css';
 
 const terminalThemes: Record<Theme, ITheme> = {
@@ -44,6 +47,7 @@ export type TerminalInjection = { text: string; kind: 'directory' | 'command' };
 
 interface Props {
   tabId: string;
+  aiReference?: AIReference;
   onSplit?(direction: TerminalSplitDirection): void;
   onStatusChange(id: string, status: TerminalStatus, message: string): void;
   theme: Theme;
@@ -101,13 +105,18 @@ const terminalToolIcons = {
  * 之所以不用 Wails 事件传字节流：事件是单向且不适合高频数据，
  * WebSocket 双向、低延迟，是终端这类场景的标准做法。
  */
-export default function TerminalPanel({ workspaceId, theme, injection, onInjected, onCommandSubmitted, commandLibrary, tabId, onStatusChange, onSplit }: Props) {
+export default function TerminalPanel({ workspaceId, theme, injection, onInjected, onCommandSubmitted, commandLibrary, tabId, onStatusChange, onSplit, aiReference }: Props) {
   const openContextMenu = useContextMenu();
+  const ai = useAIWorkspace();
+  const [lastSelection, setLastSelection] = useState<AIReference>();
+  useAIReferences(lastSelection && aiReference?.id + ':selection' === lastSelection.id ? [lastSelection] : []);
   const toast = useToast();
   const hostRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const termIdRef = useRef<string>('');
   const terminalRef = useRef<Terminal | null>(null);
+  const selectionContext = useRef(aiReference);
+  selectionContext.current = aiReference;
   const searchAddon = useRef<SearchAddon>();
   const searchInput = useRef<HTMLInputElement>(null);
   const lastInjection = useRef<TerminalInjection>();
@@ -126,7 +135,8 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState({ resultIndex: -1, resultCount: 0 });
-  const findShortcut = /Mac/.test(navigator.platform) ? '⌘F' : 'Ctrl+F';
+  const isMac = /Mac/.test(navigator.platform);
+  const findShortcut = isMac ? '⌘F' : 'Ctrl+Shift+F';
 
   const findOutput = (text: string, previous = false, incremental = false) => {
     const addon = searchAddon.current;
@@ -273,8 +283,16 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
     const disposeSearch = search.onDidChangeResults(setMatches);
     terminalRef.current = term;
     term.open(hostRef.current);
+    const disposeIME = isMac ? forwardMacShiftIMEInput(term) : undefined;
     setHasSelection(false);
-    const disposeSelection = term.onSelectionChange(() => setHasSelection(term.hasSelection()));
+    const disposeSelection = term.onSelectionChange(() => {
+      setHasSelection(term.hasSelection());
+      const item = selectionContext.current;
+      const selected = term.getSelection();
+      if (item && selected.trim()) {
+        setLastSelection({ ...item, id: item.id + ':selection', detail: t('终端选区'), text: referenceText(selected) });
+      }
+    });
 
     const doFit = () => {
       if (!hostRef.current?.clientWidth || !hostRef.current.clientHeight) return;
@@ -430,6 +448,7 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
       searchAddon.current = undefined;
       window.clearTimeout(resizeTimer);
       resizeObserver.disconnect();
+      disposeIME?.();
       disposeData.dispose();
       disposeWrite.dispose();
       disposeScroll.dispose();
@@ -463,8 +482,21 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
 
   return (
     <div className="terminal-panel" onBlur={closeCompletion} onKeyDownCapture={(event) => {
-      if (event.nativeEvent.isComposing || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)
-        || event.key.toLowerCase() !== 'f') return;
+      if ((event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') && terminalRef.current?.hasSelection()) {
+        event.preventDefault();
+        // Keep xterm's native keydown handler from sending the shortcut to the shell.
+        event.stopPropagation();
+        const target = event.target as HTMLElement;
+        const position = target.getBoundingClientRect();
+        target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: position.left, clientY: position.bottom }));
+        return;
+      }
+      if (event.nativeEvent.isComposing || event.altKey || event.key.toLowerCase() !== 'f') return;
+      // Ctrl+F belongs to the shell or TUI, where it often moves the cursor forward.
+      const find = isMac
+        ? event.metaKey && !event.ctrlKey && !event.shiftKey
+        : event.ctrlKey && !event.metaKey && event.shiftKey;
+      if (!find) return;
       event.preventDefault();
       event.stopPropagation();
       openSearch();
@@ -474,6 +506,10 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
       const terminal = terminalRef.current;
       if (!terminal) return;
       const selection = terminal.getSelection();
+      const selected = aiReference && selection.trim() ? {
+        ...aiReference, id: aiReference.id + ':selection', detail: t('终端选区'), text: referenceText(selection),
+      } : undefined;
+      if (selected) setLastSelection(selected);
       openContextMenu(event, t("终端操作"), [[
         { label: t("复制"), disabled: !selection, run: () => copyMenuText(selection) },
         { label: t("粘贴"), disabled: status !== 'ready', run: pasteFromClipboard },
@@ -481,7 +517,10 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
           terminal.focus();
           terminal.selectAll();
         } },
-      ], [{
+      ], ...(ai && selected ? [[
+        { label: t("用 AI 解释选区"), run: () => ai.attach(selected, true) },
+        { label: t("添加到 AI 引用"), run: () => ai.attach(selected) },
+      ]] : []), [{
         label: t("搜索终端输出（{0}）", findShortcut),
         run: openSearch,
       }, {

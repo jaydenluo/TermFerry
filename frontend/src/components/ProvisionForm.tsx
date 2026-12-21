@@ -17,7 +17,7 @@ export default function ProvisionForm(p: Props) {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  // 这台服务器的密码是否已存在系统钥匙串里
+  // 这台服务器的密码是否已保存在本机
   // null = 还在查询；true = 已有，开通时可以不填密码
   const [hasSavedPw, setHasSavedPw] = useState<boolean | null>(null);
 
@@ -76,7 +76,7 @@ export default function ProvisionForm(p: Props) {
           <p className="hint">{t("请先在「密钥管理」中创建或导入私钥。")}</p>
         )}
 
-        <Field label={t("登录密码")} hint={hasSavedPw ? t("已存入系统钥匙串，可留空。") : undefined}>
+        <Field label={t("登录密码")} hint={hasSavedPw ? t("已保存在本机，可留空。") : undefined}>
           <input className="input" type="password" autoComplete="off"
             value={password} placeholder={t("输入服务器登录密码")} onChange={(event) => setPassword(event.target.value)} />
         </Field>

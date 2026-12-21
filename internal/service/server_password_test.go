@@ -49,13 +49,13 @@ func TestAddServerSavesRequestedPassword(t *testing.T) {
 		t.Fatal("new server password missing from keychain")
 	}
 
-	input.Alias = "without saved password"
+	input.Alias = "legacy opt-out"
 	input.RememberPassword = false
 	server, err = svc.AddServer(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, saved := testVault.passwords[server.ID]; saved {
-		t.Fatal("saved password despite opt-out")
+	if testVault.passwords[server.ID] != input.Password {
+		t.Fatal("legacy opt-out prevented mandatory password storage")
 	}
 }

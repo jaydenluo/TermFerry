@@ -34,6 +34,7 @@ func (s *Service) beginDatabaseSQLHistory(input DatabaseQueryInput) func(Databas
 	if selected {
 		query = query[from:to]
 	}
+	query = SanitizeText(query)
 	_, err := s.db.SQL().Exec(`INSERT INTO database_sql_library
 		(id, profile_id, kind, database_name, schema_name, sql_text, created_ms, status, explain)
 		VALUES (?, ?, 'history', ?, ?, ?, ?, 'interrupted', ?)`,
@@ -58,7 +59,7 @@ func (s *Service) beginDatabaseSQLHistory(input DatabaseQueryInput) func(Databas
 			}
 		}
 		if !selected && len(result.Results) == 1 {
-			query = result.Results[0].SQL
+			query = SanitizeText(result.Results[0].SQL)
 		}
 		// Updating the original ID prevents a late result from resurrecting cleared history.
 		if _, err := s.db.SQL().Exec(`UPDATE database_sql_library SET sql_text=?, status=?, duration_ms=?
@@ -83,6 +84,7 @@ func (s *Service) ListDatabaseSQLRecords(profileID string) ([]DatabaseSQLRecord,
 			&record.CreatedMS, &record.DurationMS, &record.Status, &record.Explain); err != nil {
 			return nil, err
 		}
+		record.SQL = SanitizeText(record.SQL)
 		records = append(records, record)
 	}
 	return records, rows.Err()
@@ -111,6 +113,7 @@ func (s *Service) SaveDatabaseSQLFavorite(profileID string, record DatabaseSQLRe
 	if strings.TrimSpace(record.SQL) == "" || len(record.SQL) > databaseMaxSQLBytes {
 		return errors.New("请输入有效的 SQL")
 	}
+	record.SQL = SanitizeText(record.SQL)
 	_, err := s.db.SQL().Exec(`INSERT INTO database_sql_library
 		(id, profile_id, kind, database_name, schema_name, name, sql_text, created_ms)
 		VALUES (?, ?, 'favorite', ?, ?, ?, ?, ?)`, uuid.NewString(), profileID, record.Database, record.Schema,

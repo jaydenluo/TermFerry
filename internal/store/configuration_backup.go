@@ -17,11 +17,11 @@ type ConfigurationImportOptions struct {
 	DatabaseProfiles []DatabaseProfileRecord
 }
 
-// DatabaseProfileRecord carries connection metadata and any locally retained password.
+// DatabaseProfileRecord carries connection metadata and any locally retained encrypted password.
 type DatabaseProfileRecord struct {
-	ID, ServerID string
-	JSON         []byte
-	Password     string
+	ID, ServerID      string
+	JSON              []byte
+	EncryptedPassword []byte
 }
 
 func (d *DB) ImportConfigurationSections(groups []string, servers []model.Server, syncKey, syncTasks, comparisonPrefix string, options ConfigurationImportOptions) ([]string, error) {
@@ -69,7 +69,7 @@ func (d *DB) ImportConfigurationSections(groups []string, servers []model.Server
 		}
 	}
 	for _, profile := range options.DatabaseProfiles {
-		if _, err := tx.Exec("INSERT INTO database_profiles (id,server_id,profile,password) VALUES (?,NULLIF(?, ''),?,?)", profile.ID, profile.ServerID, profile.JSON, profile.Password); err != nil {
+		if _, err := tx.Exec("INSERT INTO database_profiles (id,server_id,profile,password) VALUES (?,NULLIF(?, ''),?,coalesce(?, ''))", profile.ID, profile.ServerID, profile.JSON, profile.EncryptedPassword); err != nil {
 			return nil, err
 		}
 	}

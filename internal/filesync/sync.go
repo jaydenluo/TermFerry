@@ -29,18 +29,19 @@ type Endpoint struct {
 
 // Task 保存目录、方向、策略及最近一次执行结果。
 type Task struct {
-	ID                   string   `json:"id"`
-	Name                 string   `json:"name"`
-	Left                 Endpoint `json:"left"`
-	Right                Endpoint `json:"right"`
-	Direction            string   `json:"direction"`
-	Policy               string   `json:"policy"`
-	SyncEmptyDirectories bool     `json:"syncEmptyDirectories"`
-	Transport            string   `json:"transport"`
-	Include              string   `json:"include"`
-	Exclude              string   `json:"exclude"`
-	LastRun              string   `json:"lastRun"`
-	LastResult           string   `json:"lastResult"`
+	ID                    string   `json:"id"`
+	Name                  string   `json:"name"`
+	Left                  Endpoint `json:"left"`
+	Right                 Endpoint `json:"right"`
+	Direction             string   `json:"direction"`
+	Policy                string   `json:"policy"`
+	SyncEmptyDirectories  bool     `json:"syncEmptyDirectories"`
+	BackupBeforeOverwrite bool     `json:"backupBeforeOverwrite,omitempty"`
+	Transport             string   `json:"transport"`
+	Include               string   `json:"include"`
+	Exclude               string   `json:"exclude"`
+	LastRun               string   `json:"lastRun"`
+	LastResult            string   `json:"lastResult"`
 }
 
 // Change 是预览清单中的一项文件变更。
@@ -56,6 +57,7 @@ type Change struct {
 	target     stamp
 	sourceHash string
 	targetHash string
+	upload     bool
 }
 
 // DirectorySize reports the bytes in scope on each side. Nil means the directory is absent.
@@ -85,17 +87,19 @@ type Comparison struct {
 
 // Progress 汇总文件级进度和失败项。
 type Progress struct {
-	TaskID     string   `json:"taskId"`
-	Retryable  bool     `json:"retryable"`
-	ID         string   `json:"id"`
-	State      string   `json:"state"`
-	Total      int      `json:"total"`
-	Completed  int      `json:"completed"`
-	Bytes      int64    `json:"bytes"`
-	TotalBytes int64    `json:"totalBytes"`
-	Current    string   `json:"current"`
-	Errors     []string `json:"errors"`
-	Paused     bool     `json:"paused"`
+	TaskID          string   `json:"taskId"`
+	UploadDirectory string   `json:"uploadDirectory,omitempty"`
+	UploadFiles     int      `json:"uploadFiles,omitempty"`
+	Retryable       bool     `json:"retryable"`
+	ID              string   `json:"id"`
+	State           string   `json:"state"`
+	Total           int      `json:"total"`
+	Completed       int      `json:"completed"`
+	Bytes           int64    `json:"bytes"`
+	TotalBytes      int64    `json:"totalBytes"`
+	Current         string   `json:"current"`
+	Errors          []string `json:"errors"`
+	Paused          bool     `json:"paused"`
 }
 
 // Tree 在同步根目录内操作，以斜杠表示相对路径。
@@ -224,6 +228,15 @@ func (f filter) allowed(name string) bool {
 	return !matches(f.exclude, name) && (len(f.include) == 0 || matches(f.include, name))
 }
 
+func (f filter) excludesDirectory(name string) bool {
+	return matches(f.exclude, name) || matches(f.exclude, name+"/")
+}
+
+func (f filter) allowsEmptyDirectory(name string) bool {
+	return !f.excludesDirectory(name) &&
+		(len(f.include) == 0 || matches(f.include, name) || matches(f.include, name+"/"))
+}
+
 // ScanProgress 是一次同步预览的目录扫描快照。
 type ScanProgress struct {
 	Side        string   `json:"side"`
@@ -241,6 +254,15 @@ type scanReporter struct {
 	queued   ScanProgress
 	timer    *time.Timer
 	last     time.Time
+}
+
+func isSyncTemporary(name string) bool {
+	id, ok := strings.CutPrefix(name, ".termferry-sync-")
+	if !ok {
+		return false
+	}
+	_, err := uuid.Parse(id)
+	return err == nil
 }
 
 func (r *scanReporter) emit(force bool) {
@@ -300,21 +322,19 @@ func scanDirectory(ctx context.Context, tree Tree, dir string, rules filter, ent
 			return err
 		}
 		name := child.Name()
-		if name == "." || name == ".." || !fs.ValidPath(name) || strings.ContainsAny(name, "/\\") {
+		if name == "." || !validSyncPath(name) || strings.Contains(name, "/") {
 			return fmt.Errorf("无法同步文件名 %q", name)
 		}
 		// 中断的传输可能留下临时文件，后续同步不传播或删除它。
-		if strings.HasPrefix(name, ".termferry-sync-") {
-			if _, err := uuid.Parse(strings.TrimPrefix(name, ".termferry-sync-")); err == nil {
-				continue
-			}
+		if isSyncTemporary(name) {
+			continue
 		}
 		relative := path.Join(dir, name)
 		entries[relative] = fingerprint(child)
 		if child.Mode().IsRegular() {
 			report.progress.Files++
 		}
-		if child.IsDir() && !matches(rules.exclude, relative) && !matches(rules.exclude, relative+"/") {
+		if child.IsDir() && !rules.excludesDirectory(relative) {
 			subdirs = append(subdirs, relative)
 		}
 	}
@@ -496,8 +516,7 @@ func (s DirectorySnapshot) compareOneWay(ctx context.Context, task Task, review 
 		}
 		emptyDir := emptyDirs[name]
 		if emptyDir {
-			if matches(rules.exclude, name) || matches(rules.exclude, name+"/") ||
-				(len(rules.include) > 0 && !matches(rules.include, name) && !matches(rules.include, name+"/")) {
+			if !rules.allowsEmptyDirectory(name) {
 				continue
 			}
 		} else if !item.Mode.IsRegular() || !rules.allowed(name) {
@@ -620,8 +639,19 @@ func checkedPath(tree Tree, name string, makeParents bool) (stamp, error) {
 // StagedTransfer 将单个文件写到目标侧的临时路径，可读取旧文件作为差量基准。
 type StagedTransfer func(ctx context.Context, name, temporary string, exists bool) error
 
+// BeforeOverwrite saves the existing target and identifies the staged version before replacement.
+type BeforeOverwrite func(ctx context.Context, target Tree, name, staged string) error
+
 // Apply 校验预览快照，先写临时文件，再将完整文件提交到目标路径。
 func Apply(ctx context.Context, source, target Tree, change Change, onBytes func(int64), transfer ...StagedTransfer) error {
+	return apply(ctx, source, target, change, onBytes, nil, transfer...)
+}
+
+func ApplyWithBackup(ctx context.Context, source, target Tree, change Change, onBytes func(int64), backup BeforeOverwrite, transfer ...StagedTransfer) error {
+	return apply(ctx, source, target, change, onBytes, backup, transfer...)
+}
+
+func apply(ctx context.Context, source, target Tree, change Change, onBytes func(int64), backup BeforeOverwrite, transfer ...StagedTransfer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -634,8 +664,22 @@ func Apply(ctx context.Context, source, target Tree, change Change, onBytes func
 	if err != nil {
 		return err
 	}
-	if src != change.source || dst != change.target {
-		return errors.New("预览后文件已变更，请重新比较")
+	changedSincePlan := "预览后文件已变更，请重新比较"
+	changedDuringTransfer := "传输期间文件已变更，请重新比较"
+	if change.upload {
+		changedSincePlan = "扫描后本机文件已变更，请重试同步更新"
+		changedDuringTransfer = "传输期间文件已变更，请重试同步更新"
+	}
+	if src != change.source || (!change.upload && dst != change.target) {
+		return errors.New(changedSincePlan)
+	}
+	if change.upload && dst.Exists {
+		if change.Action == "mkdir" && dst.Mode.IsDir() {
+			return nil
+		}
+		if change.Action == "mkdir" || !dst.Mode.IsRegular() {
+			return errors.New("目标路径类型冲突")
+		}
 	}
 	if change.sourceHash != "" || change.targetHash != "" {
 		if err := verifyPair(ctx, source, target, change); err != nil {
@@ -648,6 +692,9 @@ func Apply(ctx context.Context, source, target Tree, change Change, onBytes func
 	if current, err := checkedPath(target, destination, true); err != nil {
 		return err
 	} else if current != dst {
+		if change.upload {
+			return errors.New(changedDuringTransfer)
+		}
 		return errors.New("预览后目标文件已变更，请重新比较")
 	}
 	if change.Action == "mkdir" {
@@ -656,6 +703,9 @@ func Apply(ctx context.Context, source, target Tree, change Change, onBytes func
 			return err
 		}
 		if len(children) != 0 {
+			if change.upload {
+				return errors.New(changedSincePlan)
+			}
 			return errors.New("预览后源目录已变更，请重新比较")
 		}
 		if err := ctx.Err(); err != nil {
@@ -704,6 +754,11 @@ func Apply(ctx context.Context, source, target Tree, change Change, onBytes func
 	if err := target.SetTime(temp, src.Time); err != nil {
 		return err
 	}
+	if backup != nil && dst.Exists {
+		if err := backup(ctx, target, destination, temp); err != nil {
+			return fmt.Errorf("保存覆盖前备份: %w", err)
+		}
+	}
 	stillSrc, err := checkedPath(source, change.Path, false)
 	if err != nil {
 		return err
@@ -713,7 +768,7 @@ func Apply(ctx context.Context, source, target Tree, change Change, onBytes func
 		return err
 	}
 	if stillSrc != src || stillDst != dst {
-		return errors.New("传输期间文件已变更，请重新比较")
+		return errors.New(changedDuringTransfer)
 	}
 	if err := ctx.Err(); err != nil {
 		return err

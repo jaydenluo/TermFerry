@@ -1,11 +1,11 @@
 // Component regression only. Real transactions run in TestEditDatabaseCellIntegration.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { JSDOM } = require('jsdom');
+const { testDOM } = require('./test-dom.cjs');
 const { buildSync } = require('esbuild');
 
 test('dirty table tabs require a deliberate discard and cannot close while saving', async (t) => {
-  const { window: w } = new JSDOM('<main></main>', { url: 'https://localhost/', runScripts: 'outside-only' });
+  const { window: w } = testDOM('<main></main>', { url: 'https://localhost/', runScripts: 'outside-only' });
   t.after(() => w.close());
   w.localStorage.setItem('termferry.language', 'zh-CN');
   w.MessageChannel = class { port1 = {}; port2 = { postMessage: () => setImmediate(this.port1.onmessage) }; };

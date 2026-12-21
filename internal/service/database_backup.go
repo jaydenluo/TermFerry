@@ -82,11 +82,13 @@ type DatabaseRestorePreview struct {
 }
 
 type DatabaseRestoreResult struct {
-	Manifest DatabaseBackupManifest `json:"manifest"`
-	Database string                 `json:"database"`
-	Objects  []DatabaseBackupObject `json:"objects"`
-	Verified bool                   `json:"verified"`
-	Warnings []string               `json:"warnings"`
+	ApplyStatus string                 `json:"applyStatus,omitempty"`
+	Recovery    string                 `json:"recovery,omitempty"`
+	Manifest    DatabaseBackupManifest `json:"manifest"`
+	Database    string                 `json:"database"`
+	Objects     []DatabaseBackupObject `json:"objects"`
+	Verified    bool                   `json:"verified"`
+	Warnings    []string               `json:"warnings"`
 }
 
 type databaseBackupWriter struct {

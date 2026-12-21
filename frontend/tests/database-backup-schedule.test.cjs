@@ -1,3 +1,4 @@
+const { assertAnchoredPopup } = require('./anchored-popup.cjs');
 // Optional Playwright regression. Real PostgreSQL and SSH are exercised in Go.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -34,12 +35,12 @@ function buildPanel() {
 }
 
 // jsdom verifies inline structure and interaction, not pixel geometry.
-test('saved schedule, inline options and obsolete responses', async (t) => {
-  const { JSDOM } = require('jsdom');
+test('saved schedule, floating options and obsolete responses', async (t) => {
+  const { testDOM } = require('./test-dom.cjs');
   const bundle = buildPanel();
   for (const [width, modal] of [[1024, false], [360, false], [420, true]]) {
     const host = '<div id="panel"></div>';
-    const { window } = new JSDOM(modal ? '<dialog open>' + host + '</dialog>' : host, {
+    const { window } = testDOM(modal ? '<dialog open>' + host + '</dialog>' : host, {
       url: 'https://localhost/', runScripts: 'outside-only',
     });
     t.after(() => window.close());
@@ -58,8 +59,8 @@ test('saved schedule, inline options and obsolete responses', async (t) => {
     const choose = async (name, value) => {
       const button = doc.querySelector('[role=combobox][aria-label="' + name + '"]');
       await act(() => button.click());
-      const list = button.closest('.dropdown').querySelector('.dropdown-options-inline');
-      assert.equal(window.getComputedStyle(list).position, 'relative');
+      const list = button.closest('.dropdown').querySelector('.dropdown-options');
+      assert.equal(window.getComputedStyle(list).position, 'fixed');
       assert.equal(window.getComputedStyle(list).overflow, 'auto');
       assert.ok(list.closest('fieldset').querySelector('.db-backup-path'));
       await act(() => [...list.children].find(el => el.firstChild.textContent === value).click());
@@ -160,16 +161,11 @@ test('schedule menu geometry and click targets', { skip: !process.env.TERMFERRY_
     const choose = async (name, option) => {
       const control = page.getByRole('combobox', { name, exact: true });
       await control.evaluate(el => el.scrollIntoView({ block: 'end' }));
+      await control.click({ trial: true });
+      const following = page.locator('fieldset .db-backup-path').first();
+      const before = await following.boundingBox();
       await control.click();
-      const result = await control.evaluate(el => {
-        const list = el.closest('.dropdown').querySelector('.dropdown-options-inline');
-        const menu = list.getBoundingClientRect(), button = el.getBoundingClientRect();
-        const container = el.closest('.db-backup-content').getBoundingClientRect();
-        const below = el.closest('fieldset').querySelector('.db-backup-path').getBoundingClientRect();
-        return button.top >= container.top - 1 && button.bottom <= menu.top && menu.bottom <= below.top &&
-          menu.bottom <= container.bottom + 1 && getComputedStyle(list).overflowY === 'auto';
-      });
-      assert.ok(result, [width, height, modal, name].join(' '));
+      await assertAnchoredPopup(control, page.getByRole('listbox'), following, before);
       await page.getByRole('option', { name: option, exact: true }).click();
     };
     await choose('备份周期', '每周');

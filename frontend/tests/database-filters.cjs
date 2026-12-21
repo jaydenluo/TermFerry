@@ -1,3 +1,4 @@
+const { assertAnchoredPopup } = require('./anchored-popup.cjs');
 // Started by TestAdvancedFiltersLocal with -filter-playwright. RPC via stdio to the temporary database.
 const assert = require('node:assert/strict');
 const { buildSync } = require('esbuild');
@@ -55,15 +56,8 @@ const path = require('node:path');
     const button = name => page.getByRole('button', {name,exact:true}).first();
     const choose = async (control, name) => {
       await control.click();
-      const list = page.locator('.db-query-options .dropdown-options-inline');
-      assert.ok(await list.evaluate(el => {
-        const rect = el.getBoundingClientRect();
-        return rect.top >= el.previousElementSibling.getBoundingClientRect().bottom && rect.height > 0 &&
-          [...el.closest('form').querySelectorAll('button,input,textarea')].every(node => {
-            const b = node.getBoundingClientRect();
-            return b.right <= rect.left || b.left >= rect.right || b.top >= rect.bottom || b.bottom <= rect.top;
-          });
-      }));
+      const list = page.locator('.db-query-options .dropdown-options');
+      await assertAnchoredPopup(control, list);
       await list.getByRole('option',{name,exact:true}).click();
     };
     await page.waitForFunction(() => window.firstID === '1');

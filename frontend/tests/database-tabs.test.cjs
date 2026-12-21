@@ -1,10 +1,10 @@
 // Run with TERMFERRY_TAB_TEST_BINARY=/path/to/go-test-binary node --test frontend/tests/database-tabs.test.cjs.
-// Build the binary with go test -c -o /path/to/go-test-binary . from the repository root.
+// Build the binary with go test -c -o /path/to/go-test-binary ./internal/desktop/database from the repository root.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
-const { JSDOM } = require('jsdom');
+const { testDOM } = require('./test-dom.cjs');
 const { buildSync } = require('esbuild');
 
 test('shared database workspace keeps each tab isolated using live SQLite data', { timeout: 15000 }, async (t) => {
@@ -44,7 +44,7 @@ test('shared database workspace keeps each tab isolated using live SQLite data',
   const profiles = await call('ListDatabaseProfiles', 'database-direct');
   const profile = (name) => profiles.find((entry) => entry.name === name);
   const alpha = profile('Alpha'), beta = profile('Beta');
-  const { window } = new JSDOM('<div id="root"></div><div id="catalog"></div>', {
+  const { window } = testDOM('<div id="root"></div><div id="catalog"></div>', {
     url: 'https://localhost/', runScripts: 'outside-only', pretendToBeVisual: true,
   });
   t.after(() => window.close());
@@ -95,7 +95,7 @@ test('shared database workspace keeps each tab isolated using live SQLite data',
   function find(selector, condition = () => true) {
     return [...doc.querySelectorAll(selector)].find((el) => visible(el) && condition(el));
   }
-  const button = (name) => find('button', (el) => el.textContent.trim() === name || el.getAttribute('aria-label') === name);
+  const button = (name) => find('button, summary', (el) => el.textContent.trim() === name || el.getAttribute('aria-label') === name);
   const tab = (prefix) => find('.db-open-tab-label', (el) => el.title.startsWith(prefix));
   async function click(el) {
     assert.ok(el && !el.disabled, 'missing or disabled control');
@@ -124,7 +124,7 @@ test('shared database workspace keeps each tab isolated using live SQLite data',
   const select = async (label, option) => {
     const trigger = find('[role=combobox]', (el) => el.getAttribute('aria-label') === label);
     await click(trigger);
-    const list = trigger.closest('.dropdown').querySelector('.dropdown-options-inline');
+    const list = trigger.closest('.dropdown').querySelector('.dropdown-options');
     assert.ok(list && list.previousElementSibling.contains(trigger), 'options participate in local layout');
     await click([...list.querySelectorAll('[role=option]')].find((el) => el.firstElementChild.textContent === option));
   };
@@ -138,8 +138,13 @@ test('shared database workspace keeps each tab isolated using live SQLite data',
   async function checkNavigation() {
     if (!find('.db-catalog-search input')) await click(button('打开表'));
     const search = await waitFor(() => find('.db-catalog-search input'));
-    assert.match(find('.db-catalog-fields .dropdown-control').textContent, /main/);
-    assert.equal(find('[data-group="FUNCTION"]'), undefined);
+    const databaseNode = button('数据库 main');
+    if (databaseNode) {
+      assert.equal(databaseNode.getAttribute('aria-expanded'), 'true');
+    } else {
+      assert.match(find('.db-location').textContent, /\/ main$/);
+    }
+    assert.equal(find('[data-group="FUNCTION"] .db-routine'), undefined);
     const views = find('[data-group="VIEW"]');
     if (!views.open) await click(views.querySelector('summary'));
     assert.ok(views.open);
@@ -279,7 +284,7 @@ test('shared database workspace keeps each tab isolated using live SQLite data',
   await waitFor(() => release);
   const tools = find('[aria-label="工具"]');
   await click(tools);
-  assert.ok(find('.db-mode-switch .dropdown-options-inline'));
+  assert.ok(find('.db-mode-switch .dropdown-options'));
   await act(() => doc.body.dispatchEvent(new window.Event('pointerdown', { bubbles: true })));
   assert.equal(tools.getAttribute('aria-expanded'), 'false');
   const key = (key) => act(() => tools.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true })));
@@ -408,7 +413,7 @@ test('shared database workspace keeps each tab isolated using live SQLite data',
     await click(table('items'));
     await waitFor(() => gridText('Main schema'));
     await click(button('对象'));
-    await select('Schema', 'second');
+    await click(button('Schema second'));
     await waitFor(() => table('items'));
     await click(table('items'));
     await waitFor(() => gridText('Second schema'));

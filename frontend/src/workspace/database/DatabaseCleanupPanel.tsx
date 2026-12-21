@@ -174,7 +174,7 @@ export default function DatabaseCleanupPanel({ visible = true, workspaceId, prof
         {textField('database', t('数据库名称'), '', true)}
         {engine === 'postgres' && textField('schema', 'Schema', 'public')}
         {textField('table', t('表'), '', true)}
-        <label className="field"><span className="field-label">{t('清理操作')}</span><Dropdown inline aria-label={t('清理操作')} disabled={busy} value={action}
+        <label className="field"><span className="field-label">{t('清理操作')}</span><Dropdown aria-label={t('清理操作')} disabled={busy} value={action}
           onValueChange={(value) => { setAction(value as Action); reset(); }}>
           {available.map((item) => <option key={item} value={item}>{t(actionLabels[item])}</option>)}
         </Dropdown></label>

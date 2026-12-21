@@ -9,11 +9,12 @@ import (
 )
 
 type databaseSyncDialect struct {
-	engine   string
-	relation string
-	keys     []string
-	columns  []string
-	types    map[string]string
+	shareLock bool
+	engine    string
+	relation  string
+	keys      []string
+	columns   []string
+	types     map[string]string
 }
 
 func newDatabaseSyncDialect(engine string, endpoint DatabaseCompareEndpoint, keys, columns []DatabaseCompareMapping, structure DatabaseTableStructure) databaseSyncDialect {
@@ -121,6 +122,8 @@ func (dialect databaseSyncDialect) readRow(ctx context.Context, tx *sql.Tx, key 
 	query := "SELECT " + strings.Join(dialect.quoted(dialect.columns), ", ") + " FROM " + dialect.relation + " WHERE " + dialect.where(1)
 	if lock {
 		query += " FOR UPDATE"
+	} else if dialect.shareLock {
+		query += " FOR SHARE"
 	}
 	rows, err := tx.QueryContext(ctx, query, dialect.arguments(key, dialect.keys)...)
 	if err != nil {
@@ -269,6 +272,8 @@ func (dialect databaseSyncDialect) readSyncWindow(ctx context.Context, tx *sql.T
 		" FROM " + dialect.relation + " WHERE " + predicate + " IN (" + strings.Join(tuples, ", ") + ")"
 	if lock {
 		query += " FOR UPDATE"
+	} else if dialect.shareLock {
+		query += " FOR SHARE"
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {

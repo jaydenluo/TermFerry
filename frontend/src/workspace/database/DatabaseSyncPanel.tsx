@@ -13,7 +13,7 @@ import type { ConnectedDatabaseWorkspace } from './types';
 
 type SyncMode = 'difference' | 'schema' | 'full';
 type TableMapping = { id: string; source: string; target: string; keys: string; fields: string; stamp?: string; notes?: string[];
-  comparison?: DatabaseCompareHandoff['tables'][number];
+  comparison?: Omit<DatabaseCompareHandoff['tables'][number], 'approved'> & { approved?: string[] };
 };
 type Batch = { canceled: boolean; cancelable?: boolean; applying?: boolean; request?: { id: string; workspaceId: string } };
 type SyncProgress = {
@@ -30,6 +30,7 @@ type SyncProgress = {
   etaSeconds?: number;
 };
 type SyncJob = service.DatabaseSyncJob & {
+  includedDifferenceIds?: string[];
   progress?: SyncProgress;
   retryIds?: string[];
   failures?: { id: string; batch: number; key: string[]; reason: string }[];
@@ -84,6 +85,7 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
   const supported = !!sourceProfile && !!targetProfile && sourceProfile.engine === targetProfile.engine && ['mysql', 'postgres'].includes(sourceProfile.engine);
   const targetTables = mappings.map(({ target }) => target.trim()).filter(Boolean);
   const duplicateTargets = new Set(targetTables).size !== targetTables.length;
+  const hasApproval = mappings.some((row) => !!row.comparison?.approved);
   const completeTables = !duplicateTargets && mappings.every((row) => row.source.trim() && row.target.trim() && (!sameEndpoint || row.source.trim() !== row.target.trim()));
   const canPreview = supported && completeTables && mappings.every((row) =>
     !row.stamp || mode === 'schema' || (!!row.fields.trim() && (mode !== 'difference' || !!row.keys.trim())));
@@ -121,7 +123,7 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
     setMappings(handoff.tables.map((comparison) => {
       const { source, target, keyColumns, columnMappings } = comparison.input;
       return { ...newMapping(source.table, target.table), keys: formatMappings(keyColumns, '\n'),
-        fields: formatMappings(columnMappings, '\n'), comparison };
+        fields: formatMappings(columnMappings, '\n'), comparison: { ...comparison, approved: Object.keys(comparison.approved) } };
     }));
     setResults([]);
     setError('');
@@ -134,6 +136,7 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
     setError('');
   }
   function changeMapping(id: string, patch: Partial<TableMapping>) {
+    if (mappings.find((row) => row.id === id)?.comparison?.approved) return;
     setMappings((rows) => rows.map((row) => row.id === id ? { ...row, ...patch, comparison: undefined, ...(row.stamp && (patch.source !== undefined || patch.target !== undefined) ? { stamp: undefined, notes: undefined, keys: '', fields: '' } : {}) } : row));
     reset();
   }
@@ -205,11 +208,11 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
         const job = apply && row.job
           ? await RunDatabaseSync({ jobId: row.job.id, sourceWorkspaceId: source.workspaceId, targetWorkspaceId: target.workspaceId,
             selectionRevision: row.job.selection?.revision, ...options }, requestId)
-          : await PreviewDatabaseSync(service.DatabaseSyncInput.createFrom({
+          : await PreviewDatabaseSync(Object.assign(service.DatabaseSyncInput.createFrom({
             groupId,
-            comparisonFingerprint: row.job?.comparisonFingerprint || row.mapping.comparison?.fingerprint,
+            comparisonFingerprint: row.mapping.comparison?.fingerprint || row.job?.comparisonFingerprint,
             selected: row.job?.selection?.selected,
-            excludedDifferenceIds: previewExclusions(row),
+            excludedDifferenceIds: row.mapping.comparison?.approved ? undefined : row.job?.selection?.excluded,
             comparison: {
               source: { ...source, table: row.mapping.source.trim(), database: source.database.trim(), schema: source.schema.trim() },
               target: { ...target, table: row.mapping.target.trim(), database: target.database.trim(), schema: target.schema.trim() },
@@ -218,7 +221,7 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
               filter: row.mapping.comparison?.input.filter, offset: 0, limit: 0,
             },
             mode, mappingStamp: row.mapping.stamp, update: mode === 'difference' && update, delete: mode === 'difference' && remove && (row.mapping.comparison?.remove ?? true),
-          }), requestId);
+          }), { includedDifferenceIds: row.mapping.comparison?.approved }), requestId);
         if (batch.current === active && (!active.canceled || apply)) {
           updateResult(row.mapping.id, { job, liveProgress: undefined, stale: false, selected: (job.selection?.selected ?? row.selected) && runnable(job) });
           setResumeId(job.id);
@@ -289,6 +292,7 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
       for (const { mapping, job } of selected) {
         const { inserts, updates, deletes, ddl } = pending(job!);
         lines.push(mapping.source.trim() + ' → ' + mapping.target.trim() + ' · ' + t('新增 {0}、更新 {1}、删除 {2}、结构变更 {3}', inserts, updates, deletes, ddl));
+        if (job?.keyColumns?.length) lines.push(t('匹配键字段') + ' · ' + formatMappings(job.keyColumns));
       }
       if (selected.some(({ job }) => job?.failures?.length && !job.retryIds?.length)) {
         lines.push(t('继续同步将执行全部待处理行。只重试部分失败行时，请在对应表内勾选。'));
@@ -327,7 +331,7 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
           keys: formatMappings(item.requestedKeys ?? (item.selection ? [] : item.keyColumns), '\n'),
           fields: formatMappings(item.requestedFields ?? (item.selection ? [] : item.columnMappings), '\n'),
           comparison: item.comparison && item.comparisonFingerprint ? {
-            input: item.comparison, fingerprint: item.comparisonFingerprint, excluded: {},
+            input: item.comparison, fingerprint: item.comparisonFingerprint, approved: item.includedDifferenceIds,
           } : undefined,
         },
       }));
@@ -347,7 +351,7 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
 
   function changeScope(update: () => void) {
     update();
-    if (mappings.some((row) => row.stamp)) setMappings([newMapping()]);
+    if (mappings.some((row) => row.stamp || row.comparison)) setMappings([newMapping()]);
     else setMappings((rows) => rows.map((row) => ({ ...row, comparison: undefined })));
     reset();
   }
@@ -363,16 +367,16 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
         </div>
         <fieldset className="db-form-grid db-sync-settings db-sync-mode" disabled={formBusy}>
           <label className="field"><span className="field-label">{t('同步方式')}</span>
-            <Dropdown inline disabled={formBusy} aria-label={t('同步方式')} value={mode} onValueChange={(value) => changeScope(() => setMode(value as SyncMode))}>
+            <Dropdown disabled={formBusy} aria-label={t('同步方式')} value={mode} onValueChange={(value) => changeScope(() => setMode(value as SyncMode))}>
               {Object.entries(modes).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
             </Dropdown>
           </label>
           {mode === 'difference' && <div className="db-sync-changes">
-            <label className="db-form-check"><input type="checkbox" checked={update} onChange={(event) => { setUpdate(event.target.checked); invalidatePreview(); }} />{t('更新目标端变化的行')}</label>
-            <label className="db-form-check"><input type="checkbox" checked={remove} onChange={(event) => { setRemove(event.target.checked); invalidatePreview(); }} />{t('删除仅存在于目标端的行')}</label>
+            <label className="db-form-check"><input type="checkbox" checked={update} disabled={hasApproval} onChange={(event) => { setUpdate(event.target.checked); invalidatePreview(); }} />{t('更新目标端变化的行')}</label>
+            <label className="db-form-check"><input type="checkbox" checked={remove} disabled={hasApproval} onChange={(event) => { setRemove(event.target.checked); invalidatePreview(); }} />{t('删除仅存在于目标端的行')}</label>
           </div>}
         </fieldset>
-        <DatabaseMappingActions mapping={mapping} disabled={busy || !supported} canSave={canPreview}
+        <DatabaseMappingActions mapping={mapping} disabled={busy || !supported || hasApproval} canSave={canPreview}
           onAction={(action) => void mapping.run(action, () => {
             const rows = mappings.map((row) => ({ source: row.source.trim(), target: row.target.trim(), stamp: row.stamp }));
             if (action === 'suggest') return rows.filter((row) => row.source || row.target)
@@ -388,9 +392,9 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
         <fieldset className="db-sync-mappings" disabled={formBusy}>
           <legend>{t('表名映射')}</legend>
           {mappings.map((row) => <div className="db-sync-mapping" key={row.id}>
-            <label className="field"><span className="field-label">{t('源表')}</span><input className="input mono" required value={row.source}
+            <label className="field"><span className="field-label">{t('源表')}</span><input className="input mono" required readOnly={!!row.comparison?.approved} value={row.source}
               onChange={(event) => changeMapping(row.id, { source: event.target.value })} /></label>
-            <label className="field"><span className="field-label">{t('目标表')}</span><input className="input mono" required value={row.target}
+            <label className="field"><span className="field-label">{t('目标表')}</span><input className="input mono" required readOnly={!!row.comparison?.approved} value={row.target}
               onChange={(event) => changeMapping(row.id, { target: event.target.value })} /></label>
             <div className="db-sync-mapping-actions">
               {!sameEndpoint && row.source.trim() && !row.target.trim() &&
@@ -402,13 +406,13 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
             <DatabaseMappingNotes notes={row.notes} />
             {mode !== 'schema' && <details className="db-compare-options db-form-wide">
               <summary>{t('键与字段映射')}</summary>
-              <div className="db-form-grid">
+              <fieldset className="db-form-grid" disabled={!!row.comparison?.approved}>
                 {mode === 'difference' && <MappingInput label={t('匹配键字段')} text={row.keys} onChange={(keys) => changeMapping(row.id, { keys })} />}
                 <MappingInput label={t('数据字段映射')} text={row.fields} onChange={(fields) => changeMapping(row.id, { fields })} />
-              </div>
+              </fieldset>
             </details>}
           </div>)}
-          <button type="button" className="btn btn-sm" disabled={mappings.length >= 50}
+          <button type="button" className="btn btn-sm" disabled={hasApproval || mappings.length >= 50}
             onClick={() => { setMappings([...mappings, newMapping()]); reset(); }}>{t('添加表映射')}</button>
           {duplicateTargets && <p role="status">{t('每张目标表只能出现一次。')}</p>}
         </fieldset>
@@ -445,18 +449,6 @@ export default function DatabaseSyncPanel({ workspaces, workspaceId, profileId, 
       </details>
     </div>
   </section>;
-}
-
-function previewExclusions(row: Preview) {
-  // The operation sample may omit entire batches. The saved selection covers
-  // every eligible row, including rows reselected beyond that sample.
-  const excluded = new Set(row.job?.selection?.excluded ?? []);
-  for (const [id, kind] of Object.entries(row.mapping.comparison?.excluded ?? {})) {
-    if (!row.job?.selection || (kind === 'changed' && !row.job.update) || (kind === 'targetOnly' && !row.job.delete)) {
-      excluded.add(id);
-    }
-  }
-  return [...excluded];
 }
 
 function SyncFailures({ job, disabled, onRetry }: { job: SyncJob; disabled: boolean; onRetry(ids: string[]): void }) {
@@ -527,7 +519,8 @@ function SyncTableResult({ row, busy, onChange, onStale, connected, onRecover }:
             if (operation) return operationSelection(operation);
             const eligible = difference.kind === 'sourceOnly' || (difference.kind === 'changed' && job.update) ||
               (difference.kind === 'targetOnly' && job.delete);
-            if (job.progress && job.status === 'ready' && eligible) {
+            if (job.progress && job.status === 'ready' && eligible &&
+              (!job.includedDifferenceIds || job.includedDifferenceIds.includes(difference.id))) {
               return operationSelection({ id: difference.id, editable: true });
             }
           }} /> : !!job.operations?.length && <SavedSyncOperations key={job.id} operations={job.operations}

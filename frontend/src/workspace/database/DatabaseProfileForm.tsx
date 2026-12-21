@@ -5,11 +5,14 @@ import type { ChangeEvent, FormEvent } from 'react';
 import { CreateDatabaseProfile, DatabaseDockerNetworks, GetSavedDatabaseProfilePassword, ListDockerContainers, PickLocalFile, SaveDatabaseProfile, TestDatabaseConnection, UpdateSavedDatabaseProfile } from '../../../wailsjs/go/main/App';
 import { service } from '../../../wailsjs/go/models';
 import Dropdown from '../../components/Dropdown';
-import DatabasePasswordToggle from './DatabasePasswordToggle';
+import { useAnchoredPopup } from '../../components/useAnchoredPopup';
+import { OpsIcon } from '../../components/OpsIcon';
+import PasswordToggle from '../../components/PasswordToggle';
 import { diagnostic, t } from '../../i18n';
 import { allowsDatabaseSocket, databaseEngines, defaultDatabasePort, directDatabaseWorkspaceId, isLocalDatabase } from './types';
 import type { DatabaseConnectionServer, DatabaseContainer } from './types';
 import { databaseEnvironments } from './DatabaseEnvironment';
+import DatabaseEngineIcon from './DatabaseEngineIcon';
 import './DatabaseWorkspace.css';
 import './DatabaseProfileSafety.css';
 
@@ -67,6 +70,7 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
   const nameInput = useRef<HTMLInputElement>(null);
   const transportHelpButton = useRef<HTMLButtonElement>(null);
   const transportHelpPanel = useRef<HTMLDivElement>(null);
+  useAnchoredPopup(showTransportHelp, transportHelpButton, transportHelpPanel, { minWidth: 360 });
   const titleID = useId();
   const transportLabelID = useId();
   const transportHelpID = useId();
@@ -79,13 +83,13 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
   const allowsDirect = editingSavedProfile || !workspaceId || workspaceId === directDatabaseWorkspaceId;
   const allowsSSH = editingSavedProfile || workspaceId !== directDatabaseWorkspaceId;
   const transportOptions = [
-    { value: 'direct', label: t('普通直连'), available: allowsDirect,
+    { value: 'direct', icon: 'arrow' as const, label: t('普通直连'), available: allowsDirect,
       description: t('从本机访问数据库地址和端口，适用于本机或本机网络能访问的数据库。') },
-    { value: 'tcp', label: t('SSH 转发'), available: allowsSSH,
+    { value: 'tcp', icon: 'transfer' as const, label: t('SSH 转发'), available: allowsSSH,
       description: t('填写 SSH 服务器能访问的数据库地址和端口。数据库和 SSH 在同一台服务器时，地址通常填 127.0.0.1。') },
-    { value: 'unix', label: 'Unix Socket', available: allowsSSH && allowsDatabaseSocket(profile.engine),
+    { value: 'unix', icon: 'disk' as const, label: 'Unix Socket', available: allowsSSH && allowsDatabaseSocket(profile.engine),
       description: t('填写服务器上数据库 Socket 文件的绝对路径，无需填写端口。支持 MySQL、MariaDB 和 PostgreSQL。') },
-    { value: 'docker', label: t('Docker 容器'), available: allowsSSH,
+    { value: 'docker', icon: 'container' as const, label: t('Docker 容器'), available: allowsSSH,
       description: t('选择数据库所在的容器，填写数据库在容器内监听的端口。容器接入多个网络时，需指定网络。') },
   ].filter(({ available }) => available);
   const targetServerId = needsServer ? serverId : local && editingSavedProfile ? initial.serverId : '';
@@ -108,16 +112,15 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
   useEffect(() => {
     if (!showTransportHelp) return;
 
-    // Let clicks reach their original target before collapsing the layout.
-    function dismissTransportHelp(event: MouseEvent) {
+    function dismissTransportHelp(event: PointerEvent) {
       const target = event.target;
       if (target instanceof Node && !transportHelpButton.current?.contains(target) && !transportHelpPanel.current?.contains(target)) {
         setShowTransportHelp(false);
       }
     }
 
-    document.addEventListener('click', dismissTransportHelp, true);
-    return () => document.removeEventListener('click', dismissTransportHelp, true);
+    document.addEventListener('pointerdown', dismissTransportHelp);
+    return () => document.removeEventListener('pointerdown', dismissTransportHelp);
   }, [showTransportHelp]);
 
   useEffect(() => {
@@ -157,6 +160,21 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
     setResult(undefined);
     setError('');
   }
+
+  function changeEngine(engine: string) {
+    let transport = profile.transport;
+    if (isLocalDatabase(engine)) transport = 'local';
+    else if (transport === 'local') transport = allowsDirect ? 'direct' : 'tcp';
+    else if (transport === 'unix' && !allowsDatabaseSocket(engine)) transport = 'tcp';
+    const isDefaultPort = profile.port === defaultDatabasePort(profile.engine) || profile.engine === 'clickhouse' && profile.port === 8443;
+    update({ engine, port: isDefaultPort ? defaultDatabasePort(engine) : profile.port, transport,
+      username: engine === 'clickhouse' && !profile.username ? 'default' : profile.username,
+      tlsMode: engine === 'sqlserver' ? 'verify-full' : engine === 'clickhouse' ? 'disabled' : profile.tlsMode });
+  }
+
+  const engineOptionLabel = (engine: string, label: string) => <span className="db-engine-option">
+    <DatabaseEngineIcon engine={engine} /><span>{label}</span>
+  </span>;
 
   function selectContainer(id: string) {
     const container = containers.find((item) => item.id === id);
@@ -293,7 +311,7 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
               <span aria-hidden="true">?</span>
             </button>
           </div>
-          <div ref={transportHelpPanel} className="db-transport-help" id={transportHelpID} hidden={!showTransportHelp}
+          <div ref={transportHelpPanel} className="db-transport-help anchored-popup" id={transportHelpID} hidden={!showTransportHelp}
             role="region" aria-label={t('比较连接方式')} tabIndex={0}>
             <dl>
               {transportOptions.map(({ value, label, description }) => <Fragment key={value}>
@@ -304,38 +322,33 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
             {allowsSSH && <p>{t('通过 SSH 连接时，数据库端口可保持私有。')}</p>}
           </div>
           <div className="db-transport-options" role="radiogroup" aria-labelledby={transportLabelID}>
-            {transportOptions.map(({ value, label }) => <label className="db-transport-option" key={value}>
+            {transportOptions.map(({ value, label, icon }) => <label className="db-transport-option" key={value}>
               <input type="radio" name="database-transport" value={value} checked={profile.transport === value}
                 onChange={() => update({ transport: value })} />
-              <span>{label}</span>
+              <span><OpsIcon name={icon} size={15} /><span className="db-transport-caption">{label}</span></span>
             </label>)}
           </div>
         </div>}
-        <label className="field"><span className="field-label">{t('连接名称')}</span>
+        <div className="field db-form-wide db-database-type"><span className="field-label" id={titleID + '-engine'}>{t('数据库类型')}</span>
+          <Dropdown popupClassName="db-engine-picker" popupWidth={480} className="input db-engine-trigger" aria-labelledby={titleID + '-engine'} value={profile.engine} onValueChange={changeEngine}>{Object.entries(databaseEngines).map(([value, label]) =>
+            <option key={value} value={value}>{engineOptionLabel(value, label)}</option>)}
+          </Dropdown>
+        </div>
+        <label className="field db-form-wide">
+          <span className="field-label">{t('连接名称')}</span>
           <input ref={nameInput} className="input" required value={profile.name} onChange={(event) => update({ name: event.target.value })} />
         </label>
-        <label className="field"><span className="field-label">{t('数据库类型')}</span>
-          <Dropdown inline aria-label={t('数据库类型')} value={profile.engine} onValueChange={(engine) => {
-            let transport = profile.transport;
-            if (isLocalDatabase(engine)) transport = 'local';
-            else if (transport === 'local') transport = allowsDirect ? 'direct' : 'tcp';
-            else if (transport === 'unix' && !allowsDatabaseSocket(engine)) transport = 'tcp';
-            const isDefaultPort = profile.port === defaultDatabasePort(profile.engine) || profile.engine === 'clickhouse' && profile.port === 8443;
-            update({ engine, port: isDefaultPort ? defaultDatabasePort(engine) : profile.port, transport,
-              username: engine === 'clickhouse' && !profile.username ? 'default' : profile.username,
-              tlsMode: engine === 'sqlserver' ? 'verify-full' : engine === 'clickhouse' ? 'disabled' : profile.tlsMode });
-          }}>{Object.entries(databaseEngines).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Dropdown>
-        </label>
-        {local ? <div className="db-backup-path db-form-wide">
-          <label className="field"><span className="field-label">{t('本机 {0} 文件', databaseEngines[profile.engine])}</span>
-            <input className="input mono" required value={profile.localPath} onChange={(event) => update({ localPath: event.target.value })} />
-          </label>
-          <button type="button" className="btn" onClick={() => void PickLocalFile(t('选择本机 {0} 文件', databaseEngines[profile.engine])).then((path) => {
-            if (path) update({ localPath: path });
-          }).catch((failure) => setError(diagnostic(failure)))}>{t('浏览')}</button>
+        {local ? <div className="field db-form-wide">
+          <label className="field-label" htmlFor={titleID + '-local-path'}>{t('本机 {0} 文件', databaseEngines[profile.engine])}</label>
+          <div className="db-backup-path">
+            <input id={titleID + '-local-path'} className="input mono" required value={profile.localPath} onChange={(event) => update({ localPath: event.target.value })} />
+            <button type="button" className="btn" onClick={() => void PickLocalFile(t('选择本机 {0} 文件', databaseEngines[profile.engine])).then((path) => {
+              if (path) update({ localPath: path });
+            }).catch((failure) => setError(diagnostic(failure)))}>{t('浏览')}</button>
+          </div>
         </div> : <>
         {servers && needsServer && <label className="field db-form-wide"><span className="field-label">{t('SSH 服务器')}</span>
-          <Dropdown inline aria-label={t('SSH 服务器')} required value={serverId} onValueChange={(id) => {
+          <Dropdown aria-label={t('SSH 服务器')} required value={serverId} onValueChange={(id) => {
             setServerId(id);
             update({ containerId: '', containerName: '', composeProject: '', composeService: '', dockerNetwork: '' });
           }}>
@@ -362,7 +375,7 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
         </label>}
         {profile.transport === 'docker' && <>
           {liveWorkspaceId && <label className="field"><span className="field-label">{t('运行中的容器')}</span>
-            <Dropdown inline aria-label={t('运行中的容器')} value={profile.containerId} onValueChange={selectContainer}>
+            <Dropdown aria-label={t('运行中的容器')} value={profile.containerId} onValueChange={selectContainer}>
               <option value="">{discovering ? t('正在读取 Docker 容器…') : t('选择容器')}</option>
               {profile.containerId && !currentContainer && <option value={profile.containerId}>{profile.containerName || profile.containerId.slice(0, 12)}</option>}
               {containers.map(({ id, name }) => <option key={id} value={id}>{name} · {id.slice(0, 12)}</option>)}
@@ -373,7 +386,7 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
               onChange={(event) => update({ containerName: event.target.value })} />
           </label>}
           {hasSelectedContainer && <label className="field"><span className="field-label">{t('容器定位')}</span>
-            <Dropdown inline aria-label={t('容器定位')} value={locator} onValueChange={setLocator}>
+            <Dropdown aria-label={t('容器定位')} value={locator} onValueChange={setLocator}>
               {profile.containerId && <option value="instance">{t('固定容器实例')}</option>}
               {(currentContainer?.name || profile.containerName) && <option value="name">{t('跟踪同名容器')}</option>}
               {(currentContainer?.project && currentContainer.service || profile.composeProject && profile.composeService) &&
@@ -381,7 +394,7 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
             </Dropdown>
           </label>}
           <label className="field"><span className="field-label">{t('容器网络')}</span>
-            <Dropdown inline aria-label={t('容器网络')} required={networks.length > 1} value={profile.dockerNetwork}
+            <Dropdown aria-label={t('容器网络')} required={networks.length > 1} value={profile.dockerNetwork}
               onValueChange={(dockerNetwork) => update({ dockerNetwork })}>
               <option value="">{t('自动选择网络')}</option>
               {profile.dockerNetwork && !networks.some(({ name }) => name === profile.dockerNetwork) &&
@@ -403,14 +416,14 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
           <div className="pw-field">
             <input id={passwordInputID} className="input" type={showPassword ? 'text' : 'password'} autoComplete="new-password"
               value={showPassword && !passwordEdited ? savedPassword : password}
-              placeholder={initial.hasPassword && !passwordEdited ? t('密码已保存在本机') : ''}
+              placeholder={initial.hasPassword && !passwordEdited ? '**********' : ''}
               onChange={(event) => {
                 setPasswordEdited(true);
                 setPassword(event.target.value);
                 setSavedPassword('');
                 setResult(undefined);
               }} />
-            <DatabasePasswordToggle inputId={passwordInputID} visible={showPassword} onToggle={() => void togglePassword()} />
+            <PasswordToggle inputId={passwordInputID} visible={showPassword} onToggle={() => void togglePassword()} />
           </div>
         </div>
         <label className="field"><span className="field-label">{t(profile.engine === 'oracle' ? 'Oracle 服务名' : '初始数据库')}</span>
@@ -419,7 +432,7 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
         </label>
         {profile.transport !== 'unix' && <>
           <label className="field"><span className="field-label">TLS</span>
-            <Dropdown inline aria-label="TLS" value={profile.tlsMode} onValueChange={(tlsMode) => {
+            <Dropdown aria-label="TLS" value={profile.tlsMode} onValueChange={(tlsMode) => {
               const port = profile.engine === 'clickhouse' && [8123, 8443].includes(profile.port) ? (tlsMode === 'disabled' ? 8123 : 8443) : profile.port;
               update({ tlsMode, port });
             }}>
@@ -453,15 +466,13 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
           <div className="db-environments" role="group" aria-label={t('连接环境')}>
             {[{ id: '', label: '未设置', color: '' }, ...databaseEnvironments].map(({ id, label, color }) =>
               <button key={id} type="button" aria-pressed={(profile.environment ?? '') === id}
-                onClick={() => update({ environment: id, confirmWrites: id === 'production' || profile.confirmWrites })}>
-                {color && <i aria-hidden="true" style={{ background: color }} />}{t(label)}
+                onClick={() => update({ environment: id })}>
+                <i aria-hidden="true" style={color ? { color } : undefined} />{t(label)}
               </button>)}
           </div>
           <div className="db-write-options">
             <label><input type="checkbox" checked={!!profile.readOnly}
               onChange={event => update({ readOnly: event.target.checked })} />{t('只读连接')}</label>
-            <label><input type="checkbox" disabled={!!profile.readOnly} checked={!!profile.confirmWrites}
-              onChange={event => update({ confirmWrites: event.target.checked })} />{t('写入前确认')}</label>
           </div>
         </div>
       </fieldset>

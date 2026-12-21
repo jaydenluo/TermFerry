@@ -43,11 +43,11 @@ func exportPreviewRows(ctx context.Context, tx databaseReader, engine, schema st
 			return 0, err
 		}
 		for i, c := range cols {
-			value, short := databaseCell(values[i], c.DatabaseTypeName())
+			value, short := databaseOutputCell(values[i], c.DatabaseTypeName(), c.Name())
 			if short {
-				return 0, fmt.Errorf("列 %s 的值超过导出大小限制", c.Name())
+				return 0, fmt.Errorf("列 %s 的值超过导出大小限制", SanitizeText(c.Name()))
 			}
-			row[c.Name()] = value
+			row[SanitizeText(c.Name())] = value
 		}
 		if err := enc.Encode(row); err != nil {
 			return 0, err

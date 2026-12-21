@@ -1,10 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { JSDOM } = require('jsdom');
+const { testDOM } = require('./test-dom.cjs');
 const { buildSync } = require('esbuild');
 
-test('catalog keyboard navigation, recent objects, structure pages, read-only and protected deletes', async t => {
-  const { window: w } = new JSDOM('<main></main>', { url: 'https://localhost/', runScripts: 'outside-only' });
+test('catalog keyboard navigation, recent objects, structure pages, read-only and direct submission', async t => {
+  const { window: w } = testDOM('<main></main>', { url: 'https://localhost/', runScripts: 'outside-only' });
   t.after(() => w.close());
   w.localStorage.setItem('termferry.language', 'zh-CN');
   w.MessageChannel = class { port1 = {}; port2 = { postMessage: () => setImmediate(this.port1.onmessage) }; };
@@ -31,7 +31,7 @@ test('catalog keyboard navigation, recent objects, structure pages, read-only an
     window.act = act;
     const root = createRoot(document.querySelector('main'));
     window.render = (readOnly, view='data') => root.render(<ToastProvider><ConfirmationProvider><ContextMenuProvider>
-      <DatabasePolicy.Provider value={{readOnly,confirmWrites:true}}>
+      <DatabasePolicy.Provider value={{readOnly}}>
       <Explorer workspaceId="w" connection={{database:'db'}} profileId="p" engine="postgres" visible shown drafts={[]}
         onOpenTable={item => window.opened = item.table}
         activeTab="t" tabs={[{id:'t',kind:'table',view,connectionId:'p',database:'db',schema:'public',table:'items'}]} />
@@ -62,10 +62,6 @@ test('catalog keyboard navigation, recent objects, structure pages, read-only an
   await click('删除已选 1 行');
   assert.ok(get('[data-operation=delete]'));
   await click('统一提交');
-  assert.match(get('dialog').textContent, /其中删除 1 行/);
-  await act(() => get('dialog .btn-ghost').click());
-  assert.equal(writes.length, 0);
-  await click('统一提交');
-  await act(() => get('dialog .btn-danger-ghost').click());
+  assert.equal(get('dialog[open]'), null);
   assert.equal(writes.length, 1);
 });

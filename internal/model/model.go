@@ -137,15 +137,23 @@ const (
 	ActionImportServers ActionType = "import_servers"
 	ActionExportConfig  ActionType = "export_config"
 	ActionBatch         ActionType = "batch"
+	ActionToolCall      ActionType = "tool_call"
+	ActionToolResult    ActionType = "tool_result"
+	ActionToolGrant     ActionType = "tool_grant"
+	ActionToolApproval  ActionType = "tool_approval"
+	ActionModelRequest  ActionType = "model_request"
 )
 
 // ResultType 审计结果类型。
 type ResultType string
 
 const (
-	ResultSuccess ResultType = "success"
-	ResultFailure ResultType = "failure"
-	ResultSkipped ResultType = "skipped"
+	ResultSuccess  ResultType = "success"
+	ResultFailure  ResultType = "failure"
+	ResultSkipped  ResultType = "skipped"
+	ResultDenied   ResultType = "denied"
+	ResultCanceled ResultType = "canceled"
+	ResultAllowed  ResultType = "allowed"
 )
 
 // AuditLog 是一条审计记录。

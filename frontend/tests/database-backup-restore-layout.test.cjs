@@ -46,11 +46,11 @@ function panelHTML(engine, modal) {
 
 // jsdom covers interaction and DOM/CSS ordering only, not browser geometry.
 test('archive picker expands before target fields and retains distant choices', async t => {
-  const { JSDOM } = require('jsdom');
+  const { testDOM } = require('./test-dom.cjs');
   const bundle = buildPanel();
   for (const [width, height, modal] of viewports) {
     for (const engine of ['postgres', 'mysql']) {
-      const { window } = new JSDOM(panelHTML(engine, modal), { url: 'https://localhost/', runScripts: 'outside-only' });
+      const { window } = testDOM(panelHTML(engine, modal), { url: 'https://localhost/', runScripts: 'outside-only' });
       t.after(() => window.close());
       const doc = window.document;
       doc.querySelector('dialog')?.setAttribute('open', '');

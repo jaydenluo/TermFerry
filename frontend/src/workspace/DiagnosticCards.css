@@ -1,0 +1,19 @@
+.diagnostic-cards { display: grid; gap: 6px; min-width: 0; }
+.diagnostic-card, .diagnostic-timeline { border: 1px solid var(--border); border-radius: 6px; padding: 7px; overflow-wrap: anywhere; }
+.diagnostic-cards summary { cursor: pointer; font-weight: 600; }
+.diagnostic-cards pre, .diagnostic-replay pre { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.diagnostic-cards h4 { margin: 8px 0 4px; }
+.diagnostic-event { display: grid; gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.diagnostic-event time, .diagnostic-event span { font-size: 12px; }
+.diagnostic-event time { color: var(--text-2); font-family: monospace; }
+.diagnostic-event strong { font-size: 12px; }
+.diagnostic-uncertain { color: var(--text-2); overflow-wrap: anywhere; font-size: 12px; }
+.diagnostic-coverage { display: flex; flex-wrap: wrap; gap: 4px; }
+.diagnostic-coverage span { padding: 3px 5px; border-radius: 4px; background: var(--bg); font-size: 12px; }
+.diagnostic-ranking { padding-left: 20px; }
+.diagnostic-ranking li { margin: 5px 0; }
+.diagnostic-ranking li button { margin-inline-start: 4px; }
+.diagnostic-differences { max-height: 260px; overflow: auto; }
+.diagnostic-difference { display: grid; gap: 3px; padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+.diagnostic-trends { min-width: 0; display: grid; gap: 6px; }
+.diagnostic-replay { min-height: 0; min-width: 0; overflow: auto; padding: 12px; }

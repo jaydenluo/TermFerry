@@ -15,6 +15,9 @@ import (
 )
 
 const dockerListFormat = `{"id":{{json .ID}},"name":{{json .Names}},"image":{{json .Image}},"state":{{json .State}},"project":{{json (.Label "com.docker.compose.project")}},"service":{{json (.Label "com.docker.compose.service")}},"ports":{{json .Ports}},"status":{{json .Status}}}`
+const dockerListMarker = "TERMFERRY_DOCKER_CONTAINERS\n"
+
+var dockerContainerListCommand = "printf '\\n%s\\n' TERMFERRY_DOCKER_CONTAINERS; docker ps -a --no-trunc --format " + quoteUserCommand(dockerListFormat)
 
 var dockerContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -40,14 +43,16 @@ func (s *Service) ListDockerContainers(ctx context.Context, workspaceID string) 
 	if err != nil {
 		return nil, err
 	}
+	return listDockerContainers(ctx, ws.conn)
+}
+
+func listDockerContainers(ctx context.Context, conn *ssh.Client) ([]DockerContainer, error) {
 	// A marker separates shell startup output from the formatted Docker records.
-	const marker = "TERMFERRY_DOCKER_CONTAINERS\n"
-	command := "printf '\\n%s\\n' TERMFERRY_DOCKER_CONTAINERS; docker ps -a --no-trunc --format " + quoteUserCommand(dockerListFormat)
-	output, err := readDockerOutput(ctx, ws.conn, command, 4<<20)
+	output, err := readDockerOutput(ctx, conn, dockerContainerListCommand, 4<<20)
 	if err != nil {
 		return nil, fmt.Errorf("无法读取 Docker 容器: %w", err)
 	}
-	_, list, found := strings.Cut(output.Text, marker)
+	_, list, found := strings.Cut(output.Text, dockerListMarker)
 	if output.Truncated || !found {
 		return nil, fmt.Errorf("Docker 容器列表不完整")
 	}

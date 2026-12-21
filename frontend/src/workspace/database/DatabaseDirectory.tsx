@@ -1,3 +1,4 @@
+import { useAnchoredPopup } from '../../components/useAnchoredPopup';
 import { allowDatabaseClose } from './DatabaseActivity';
 import { createPortal } from 'react-dom';
 import { useImperativeHandle, useEffect, useRef, useState } from 'react';
@@ -41,24 +42,29 @@ export default function DatabaseDirectory({ startSlot, revealSelection, servers,
   const confirm = useConfirmation();
   const [profiles, setProfiles] = useState<service.DatabaseProfile[]>([]);
   const [grouping, setGrouping] = useState(readGrouping);
+  const [closedConnection, setClosedConnection] = useState<string>();
   const { recent, forget } = useRecentProfiles(connectedIds, selectedId);
   const [recentOnly, setRecentOnly] = useState(false);
   const [dropTarget, setDropTarget] = useState<string>();
   const dragging = useRef('');
-  const [discover, setDiscover] = useState(false);
+  const [discoverySource, setDiscoverySource] = useState<'directory' | 'start'>();
+  const discover = !!discoverySource && (discoverySource === 'directory' || !!startSlot);
   const discoveryButton = useRef<HTMLButtonElement>(null);
+  const discoveryStart = useRef<HTMLButtonElement>(null);
+  const discoveryAnchor = discoverySource === 'start' ? discoveryStart : discoveryButton;
   const discoveryList = useRef<HTMLDivElement>(null);
+  useAnchoredPopup(active && discover, discoveryAnchor, discoveryList, { minWidth: 205 });
   useEffect(() => {
-    if (!active) setDiscover(false);
+    if (!active) setDiscoverySource(undefined);
     if (!active || !discover) return;
     function outside(event: Event) {
       if (event.target instanceof Node && !discoveryList.current?.contains(event.target) &&
-          !discoveryButton.current?.contains(event.target)) setDiscover(false);
+          !discoveryAnchor.current?.contains(event.target)) setDiscoverySource(undefined);
     }
     function escape(event: KeyboardEvent) {
       if (event.key === 'Escape') {
-        setDiscover(false);
-        discoveryButton.current?.focus();
+        setDiscoverySource(undefined);
+        discoveryAnchor.current?.focus({ preventScroll: true });
       }
     }
     document.addEventListener('pointerdown', outside);
@@ -69,7 +75,7 @@ export default function DatabaseDirectory({ startSlot, revealSelection, servers,
       document.removeEventListener('focusin', outside);
       document.removeEventListener('keydown', escape);
     };
-  }, [active, discover]);
+  }, [active, discover, discoveryAnchor]);
   const tree = useRef<HTMLDivElement>(null);
   const [groups, setGroups] = useState(readGroups);
   const [query, setQuery] = useState('');
@@ -205,7 +211,8 @@ export default function DatabaseDirectory({ startSlot, revealSelection, servers,
   const selected = profiles.find(({ id }) => id === selectedId);
   useImperativeHandle(revealSelection, () => () => {
     if (!selected) return;
-    setDiscover(false);
+    setClosedConnection(undefined);
+    setDiscoverySource(undefined);
     const filteredOut = searching && !matches.has(selected.id);
     if (filteredOut) {
       setQuery('');
@@ -224,12 +231,6 @@ export default function DatabaseDirectory({ startSlot, revealSelection, servers,
     setDraft(newDatabaseProfile(undefined, true));
   }
 
-  function discoverFromStart() {
-    setDiscover(true);
-    discoveryButton.current?.focus();
-    discoveryButton.current?.scrollIntoView({ block: 'nearest' });
-  }
-
   const targetServers = [...servers].sort((a, b) => sortNames(a.alias, b.alias));
 
   return <aside id="database-connection-directory" className="db-directory" hidden={!active} aria-label={t('数据库连接目录')}>
@@ -238,7 +239,8 @@ export default function DatabaseDirectory({ startSlot, revealSelection, servers,
       {!!profiles.length && <p>{t('双击目录中的连接即可打开。')}</p>}
       <div className="db-start-actions">
         <button className="btn btn-primary" type="button" onClick={newConnection}>{t('新建连接')}</button>
-        <button className="btn btn-ghost" type="button" onClick={discoverFromStart}>{t('从服务器发现')}</button>
+        <button className="btn btn-ghost" type="button" ref={discoveryStart} aria-expanded={discoverySource === 'start'}
+          onClick={() => setDiscoverySource(source => source === 'start' ? undefined : 'start')}>{t('从服务器发现')}</button>
       </div>
     </>, startSlot)}
     <header className="db-directory-head">
@@ -249,8 +251,8 @@ export default function DatabaseDirectory({ startSlot, revealSelection, servers,
           <DirectoryIcon path="M8 3v10M3 8h10" />
         </button>
         <button type="button" className="btn btn-ghost db-directory-icon" ref={discoveryButton}
-          aria-label={t('发现数据库')} title={t('发现数据库')} aria-expanded={discover}
-          onClick={() => setDiscover(value => !value)}>
+          aria-label={t('发现数据库')} title={t('发现数据库')} aria-expanded={discoverySource === 'directory'}
+          onClick={() => setDiscoverySource(source => source === 'directory' ? undefined : 'directory')}>
           <DirectoryIcon path="M4 1.5H1.5V4m10.5-2.5h2.5V4M1.5 12v2.5H4m10.5-2.5v2.5H12M4.5 5.25a3.5 1.5 0 1 0 7 0 3.5 1.5 0 1 0-7 0Zm0 0v5.5a3.5 1.5 0 0 0 7 0v-5.5M4.5 8a3.5 1.5 0 0 0 7 0" />
         </button>
         <button className="btn btn-ghost db-directory-icon" type="button" onClick={() => setReload((value) => value + 1)}
@@ -259,9 +261,9 @@ export default function DatabaseDirectory({ startSlot, revealSelection, servers,
         </button>
       </div>
     </header>
-    {discover && <div className="db-discovery-list" role="group" aria-label={t('选择服务器')} ref={discoveryList}>
+    {discover && <div className="db-discovery-list anchored-popup" role="group" aria-label={t('选择服务器')} ref={discoveryList}>
       {targetServers.map(({ id, alias }) => <button key={id} type="button" title={alias}
-        onClick={() => { setDiscover(false); onDiscover(id); }}>{alias}</button>)}
+        onClick={() => { setDiscoverySource(undefined); onDiscover(id); }}>{alias}</button>)}
       {!targetServers.length && <button type="button" onClick={onShowServers}>{t('打开服务器列表')}</button>}
     </div>}
     <div className="db-directory-controls">
@@ -363,10 +365,15 @@ export default function DatabaseDirectory({ startSlot, revealSelection, servers,
               if (grouping !== 'server') description.push(serversById.get(profile.serverId)?.alias ?? t('直连与本机数据库'));
               if (environment) description.push(environment.label);
               if (profile.readOnly) description.push(t('只读连接'));
-              else if (profile.confirmWrites) description.push(t('写入前确认'));
               description.push(status);
               const title = description.join(' · ');
+              const expanded = isConnected && profile.id === selectedId && closedConnection !== profile.id;
               return <div className="db-directory-branch" key={profile.id} hidden={searching && !matches.has(profile.id)}>
+                {isConnected && <button type="button" className="db-connection-caret" aria-expanded={expanded}
+                  aria-label={t(expanded ? '收起连接 {0}' : '展开连接 {0}', profile.name)} onClick={() => {
+                    if (expanded) setClosedConnection(profile.id);
+                    else { setClosedConnection(undefined); onSelect(profile); }
+                  }}><TreeCaretIcon open={expanded} /></button>}
                 <button type="button" className="db-directory-entry db-saved-connection" data-connected={isConnected}
                   data-directory-node data-state={state} draggable={grouping === 'custom'}
                   onDragStart={event => {
@@ -390,7 +397,12 @@ export default function DatabaseDirectory({ startSlot, revealSelection, servers,
                       ...(recentOnly ? [{ label: t('从最近使用中移除'), run: () => forget(profile.id) }] : []),
                     ], [{ label: t('删除'), danger: true, run: () => changeConnection(profile, true) }]]);
                   }}
-                  onClick={event => { if (event.detail === 0 || isConnected) onSelect(profile); }}
+                  onClick={event => {
+                    if (event.detail === 0 || isConnected) {
+                      setClosedConnection(undefined);
+                      onSelect(profile);
+                    }
+                  }}
                   onDoubleClick={() => { if (!isConnected) onSelect(profile); }} title={title} aria-label={title}>
                   <DatabaseEngineIcon engine={profile.engine} />
                   <span className="db-directory-entry-title">{profile.name}</span>
@@ -400,7 +412,7 @@ export default function DatabaseDirectory({ startSlot, revealSelection, servers,
                     <span className="db-directory-connected" title={status} />
                   </span>
                 </button>
-                {profile.id === selectedId && <div ref={onCatalogSlot} data-profile-id={profile.id} />}
+                {profile.id === selectedId && <div ref={onCatalogSlot} data-profile-id={profile.id} hidden={closedConnection === profile.id} />}
               </div>;
             })}
             {grouping === 'custom' && key && <button type="button" className="btn btn-sm btn-ghost db-directory-rename"
@@ -419,7 +431,7 @@ export default function DatabaseDirectory({ startSlot, revealSelection, servers,
       </div>
       {grouping === 'custom' && selected && (!searching || matches.has(selected.id)) && <label className="db-directory-move">
         <span>{t('连接分组')}</span>
-        <Dropdown inline aria-label={t('连接分组')} value={groupBy(selected)} onValueChange={(group) => moveProfile(selected.id, group)}>
+        <Dropdown aria-label={t('连接分组')} value={groupBy(selected)} onValueChange={(group) => moveProfile(selected.id, group)}>
           <option value="">{t('未分组')}</option>
           {[...groups.names].sort(sortNames).map((name) => <option key={name} value={name}>{name}</option>)}
         </Dropdown>

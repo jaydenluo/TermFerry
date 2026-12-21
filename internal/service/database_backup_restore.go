@@ -325,6 +325,10 @@ func (s *Service) RestoreDatabaseBackup(ctx context.Context, workspaceID, profil
 	if err := s.saveDatabaseBackupJob(job); err != nil {
 		return result, err
 	}
+	if err := checkpointAgentReceipt(ctx, job.ID); err != nil {
+		s.completeDatabaseBackupJob(&job, ctx, &err)
+		return result, err
+	}
 	defer s.completeDatabaseBackupJob(&job, ctx, &operationErr)
 	if input.Selection != nil {
 		defer func() {
@@ -360,8 +364,24 @@ func (s *Service) RestoreDatabaseBackup(ctx context.Context, workspaceID, profil
 	if err := s.saveDatabaseBackupJob(job); err != nil {
 		return result, err
 	}
+	defer func() {
+		if operationErr == nil {
+			return
+		}
+		result.Recovery = "核对该目标库的对象及数据和作业记录。全库恢复请选择新的空目标库重新预览，按表恢复请先核对部分写入。"
+		if result.ApplyStatus == "" {
+			result.ApplyStatus = "not_started"
+		}
+		operationErr = fmt.Errorf("%w\n目标库 %s · %s\n%s", operationErr, result.Database, restoreApplyStatusLabel(result.ApplyStatus), result.Recovery)
+	}()
 	if plan.selection != nil && result.Manifest.Engine == DatabaseMySQL {
+		result.ApplyStatus = "unknown"
 		operationErr = plan.restoreMySQLTables(ctx, &result)
+		if operationErr == nil {
+			result.ApplyStatus = "committed"
+		} else if len(result.Objects) > 0 {
+			result.ApplyStatus = "partial"
+		}
 		return result, operationErr
 	}
 	args := []string{"--binary-mode=1", "--local-infile=0", "--database=" + target.profile.Database}
@@ -380,28 +400,30 @@ func (s *Service) RestoreDatabaseBackup(ctx context.Context, workspaceID, profil
 			return result, err
 		}
 	}
+	result.ApplyStatus = "unknown"
 	if err := s.runDatabaseNativeTool(ctx, workspaceID, target, plan.tool, args, databaseBackupReader{ctx, plan.payload}, io.Discard); err != nil {
-		if target.profile.Engine == DatabaseMySQL {
-			objects, _ := readDatabaseBackupObjects(ctx, plan.pool, target.profile.Engine, "")
-			result.Objects = objects
-			var applied []string
-			for _, object := range objects {
-				applied = append(applied, object.Name)
-				if len(applied) >= 20 {
-					break
-				}
-			}
-			if len(applied) != 0 {
-				return result, fmt.Errorf("MySQL 恢复中断，目标已有对象 %s: %w", strings.Join(applied, ", "), err)
-			}
+		// The client can stop while the server finishes a commit.
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		if plan.selection != nil {
+			return result, err
 		}
-		return result, err
+		objects, probeErr := readDatabaseBackupObjects(probeCtx, plan.pool, target.profile.Engine, result.Manifest.Schema)
+		if probeErr == nil && len(objects) > 0 {
+			result.Objects = objects
+			var observed []string
+			for _, object := range objects[:min(len(objects), 20)] {
+				observed = append(observed, object.Schema+"."+object.Name)
+			}
+			return result, fmt.Errorf("目标已观察到 %d 个对象，数据完成度待核对（%s）: %w", len(objects), strings.Join(observed, ", "), err)
+		}
+		if probeErr == nil {
+			return result, fmt.Errorf("复核时未观察到归档对象，提交状态待确认: %w", err)
+		}
+		return result, fmt.Errorf("无法重新读取目标对象，提交状态待确认: %w", err)
 	}
-	// A successful pg_restore --single-transaction has committed all
-	// selected objects, even if the follow-up catalog read is cancelled.
-	if plan.selection != nil {
-		result.Objects = slices.Clone(plan.preview.Objects)
-	}
+	result.ApplyStatus = "committed"
+	result.Objects = slices.Clone(plan.preview.Objects)
 	job.Stage = "validating"
 	actualObjects, err := readDatabaseBackupObjects(ctx, plan.pool, target.profile.Engine, result.Manifest.Schema)
 	if err != nil {
@@ -423,4 +445,17 @@ func (s *Service) RestoreDatabaseBackup(ctx context.Context, workspaceID, profil
 	}
 	result.Verified = true
 	return result, nil
+}
+
+func restoreApplyStatusLabel(status string) string {
+	switch status {
+	case "not_started":
+		return "尚未启动写入"
+	case "committed":
+		return "导入已完成，后续核验未完成"
+	case "partial":
+		return "部分写入已确认"
+	default:
+		return "写入范围待核对"
+	}
 }

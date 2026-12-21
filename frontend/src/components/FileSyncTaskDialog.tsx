@@ -33,6 +33,9 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
   const busy = useRef(false);
   const bothRemote = !!draft.left.serverId && !!draft.right.serverId;
   const transport = draft.transport || 'sftp';
+  const remoteDestination = draft.direction === 'right' ? draft.right : draft.left;
+  const uploadSource = draft.direction === 'right' ? draft.left : draft.right;
+  const canBackUp = draft.policy !== 'two-way' && !uploadSource.serverId && !!remoteDestination.serverId;
   const canSave = draft.left.path.trim() && draft.right.path.trim();
 
   useEffect(() => {
@@ -160,6 +163,14 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
             </span>
             <span className="field-hint">{t("将源端的空文件夹列入预览，并按过滤规则创建目标端缺少的文件夹。")}</span>
           </label>
+          {canBackUp && <label className="field">
+            <span className="checkbox-inline">
+              <input type="checkbox" checked={!!draft.backupBeforeOverwrite} disabled={!!pending}
+                onChange={(event) => setDraft({ ...draft, backupBeforeOverwrite: event.target.checked })} />
+              {t('覆盖前备份远程文件')}
+            </span>
+            <span className="field-hint">{t('旧版本保存在本机，可在此任务的覆盖备份记录中恢复。')}</span>
+          </label>}
           <section className="sync-options" aria-labelledby="sync-transport-title">
             <h2 id="sync-transport-title">{t("传输方式")}</h2>
             <fieldset className="sync-choice-group" aria-labelledby="sync-transport-title"

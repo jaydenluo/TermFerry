@@ -1,7 +1,7 @@
 import { diagnostic, t, t as translate } from '../i18n';
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Workspace } from '../api';
-import type { main, service } from '../../wailsjs/go/models';
+import type { workspace, service } from '../../wailsjs/go/models';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { ConnectionChallenge, useConnectionChallenge } from '../components/ConnectionChallenge';
 import { useConfirmation } from '../components/ConfirmationDialog';
@@ -21,6 +21,9 @@ import type { TerminalInjection, TerminalSplitDirection, TerminalStatus } from '
 import { ownSSH, releaseSSH } from "./database/DatabaseTunnel";
 import { readImagePreview, RemoteImagePreview } from './RemoteImagePreview';
 import './workspaceReconnect.css';
+import { referenceText, useAIReferences } from './AIWorkspace';
+import type { DiagnosticAction } from './diagnosticEvidence';
+import type { AIReference } from './AIWorkspace';
 
 
 // 编辑器与终端体积较大（CodeMirror 6 + xterm.js），
@@ -49,11 +52,15 @@ interface Props {
   login?: { username: string; keyId: string };
   takePassword?(): string;
   connectRequest?: number;
+  diagnosticRequest?: DiagnosticAction;
+  commandDraft?: { workspaceId: string; text: string };
+  transferRequest?: { id: string };
   onWorkspaceConnectionChange(workspaceId?: string): void;
   onConnectionNeedsAttention(): void;
   onConnected(serverId: string): void;
   onDefaultPathChange(): Promise<void>;
   onOpenContainers(): void;
+  onCreateSyncTask?(directory: string): void;
   onNotify(kind: 'success' | 'error', msg: string): void;
 }
 
@@ -189,9 +196,9 @@ function selectedTabOfKind(tabs: Tab[], kind: Tab['kind'], id: string) {
  */
 export default function RemoteWorkspace({
   active: workspaceVisible, server, login, takePassword, connectRequest, onConnectionNeedsAttention,
-  onWorkspaceConnectionChange,
+  onWorkspaceConnectionChange, diagnosticRequest, transferRequest, commandDraft,
   theme, layout, onLayoutChange, onConnected, onDefaultPathChange, onOpenContainers, onNotify,
-  commandLibrary, onCommandLibraryChange, workspaceSidebarOpen, onWorkspaceSidebarVisibilityChange,
+  commandLibrary, onCommandLibraryChange, workspaceSidebarOpen, onWorkspaceSidebarVisibilityChange, onCreateSyncTask,
 }: Props) {
   const workspaceActive = workspaceVisible;
   const reportWorkspace = useRef(onWorkspaceConnectionChange);
@@ -430,6 +437,31 @@ export default function RemoteWorkspace({
     }
   }, [connectRequest, auth.challenge]);
   const connectedWorkspaceId = connected ? info?.workspaceId : undefined;
+  const lastDraft = useRef<typeof commandDraft>();
+  useEffect(() => {
+    if (!workspaceActive || !commandDraft || lastDraft.current === commandDraft || commandDraft.workspaceId !== connectedWorkspaceId) return;
+    lastDraft.current = commandDraft;
+    setQuickCommand(previous => previous?.trim() ? previous + '\n' + commandDraft.text : commandDraft.text);
+    requestAnimationFrame(() => quickInput.current?.focus());
+  }, [workspaceActive, commandDraft, connectedWorkspaceId]);
+  const lastTransferRequest = useRef<typeof transferRequest>();
+  useEffect(() => {
+    if (!workspaceActive || !transferRequest || transferRequest === lastTransferRequest.current) return;
+    lastTransferRequest.current = transferRequest;
+    setSidebarTab('transfers');
+    onWorkspaceSidebarVisibilityChange(true);
+  }, [workspaceActive, transferRequest, onWorkspaceSidebarVisibilityChange]);
+  const lastDiagnosticRequest = useRef<DiagnosticAction>();
+  useEffect(() => {
+    if (!workspaceActive || !diagnosticRequest || diagnosticRequest === lastDiagnosticRequest.current ||
+        !('workspaceId' in diagnosticRequest) || diagnosticRequest.workspaceId !== connectedWorkspaceId) return;
+    lastDiagnosticRequest.current = diagnosticRequest;
+    if (diagnosticRequest.kind === 'file') setFilePaneCollapsed(false);
+    if (diagnosticRequest.kind === 'monitor') {
+      setSidebarTab('monitor');
+      onWorkspaceSidebarVisibilityChange(true);
+    }
+  }, [workspaceActive, connectedWorkspaceId, diagnosticRequest, onWorkspaceSidebarVisibilityChange]);
   const workspaceIdRef = useRef(connectedWorkspaceId);
   workspaceIdRef.current = connectedWorkspaceId;
 
@@ -690,7 +722,7 @@ export default function RemoteWorkspace({
     : selectedTabOfKind(tabs, 'file', activeFileId);
   const activeTerminal = active?.kind === 'terminal' ? active
     : selectedTabOfKind(tabs, 'terminal', activeTerminalId);
-  const terminalTabs = tabs.filter((tab) => tab.kind === 'terminal');
+  const terminalTabs = tabs.filter((tab): tab is Extract<Tab, { kind: 'terminal' }> => tab.kind === 'terminal');
   const terminalPanes = terminalSplit ? [
     terminalTabs.filter(({ id }) => !terminalSplit.secondIds.includes(id)),
     terminalTabs.filter(({ id }) => terminalSplit.secondIds.includes(id)),
@@ -700,6 +732,25 @@ export default function RemoteWorkspace({
     pane === focusedPane ? activeTerminal?.id ?? '' : terminalSplit?.selected[pane] ?? '')?.id);
   const visibleTerminalId = split || active?.kind === 'terminal' ? activeTerminal?.id : undefined;
   const terminalMaximized = Boolean(visibleTerminalId && terminalSplit && maximizedPane === focusedPane);
+  const aiSource = info ? `${info.user}@${info.host}` : server.alias;
+  const terminalReference = (id: string, number: number): AIReference => ({
+    id: JSON.stringify([info?.workspaceId, 'terminal', id]), kind: 'terminal',
+    name: t('终端 {0}', number), source: aiSource, workspaceId: info?.workspaceId,
+  });
+  useAIReferences(info && connected ? [
+    {
+      id: 'host:' + server.id + ':' + info.user, kind: 'host', name: info.alias,
+      source: aiSource, workspaceId: info.workspaceId,
+      grant: { kind: 'workspace', workspaceId: info.workspaceId, serverId: server.id, account: info.user,
+        resourceId: info.workspaceId, connectionId: '', database: '', schema: '' },
+    },
+    ...(activeTerminal?.kind === 'terminal' ? [terminalReference(activeTerminal.id, activeTerminal.number)] : []),
+    ...tabs.flatMap((tab): AIReference[] => tab.kind === 'file' ? [{
+      id: JSON.stringify([info.workspaceId, 'file', tab.path]), kind: 'file',
+      name: tab.path, source: aiSource, workspaceId: info.workspaceId,
+      text: tab.imageSrc ? undefined : referenceText(tab.content), detail: tab.dirty ? t('未保存的修改') : undefined,
+    }] : []),
+  ] : []);
   const tabsKey = info && workspaceTabsKey(server.id, info);
   const tabsSnapshot = JSON.stringify({
     tabs: tabs.map((tab): SavedTab => tab.kind === 'terminal' ? tab : { kind: tab.kind, id: tab.id, path: tab.path, name: tab.name }),
@@ -737,7 +788,7 @@ export default function RemoteWorkspace({
 
   useEffect(() => {
     if (!connectedWorkspaceId) return;
-    return EventsOn('workspace:transfer', (job: main.WorkspaceTransfer) => {
+    return EventsOn('workspace:transfer', (job: workspace.WorkspaceTransfer) => {
       if (job.workspaceId !== connectedWorkspaceId || job.status !== 'completed' || job.direction !== 'upload') return;
       const directory = job.remotePath.replace(/\/+$/, '') + '/';
       for (const tab of tabsRef.current) {
@@ -940,6 +991,9 @@ export default function RemoteWorkspace({
           serverId={server.id}
           workspaceId={info.workspaceId}
           homeDir={info.homeDir}
+          aiSource={aiSource}
+          aiAccount={info.user}
+          diagnosticRequest={diagnosticRequest?.kind === 'file' && diagnosticRequest.workspaceId === info.workspaceId ? diagnosticRequest : undefined}
           onNavigate={async (path) => {
             await Workspace.SetDefaultPath(server.id, path);
             await onDefaultPathChange();
@@ -949,6 +1003,7 @@ export default function RemoteWorkspace({
           hasTerminal={Boolean(activeTerminal)}
           onTerminalDirectory={openTerminalDirectory}
           onPathChange={updateOpenPaths}
+          onCreateSyncTask={onCreateSyncTask}
           onTransferQueued={() => {
             selectSidebarTab('transfers');
             onWorkspaceSidebarVisibilityChange(true);
@@ -1211,6 +1266,7 @@ export default function RemoteWorkspace({
                         theme={theme}
                         workspaceId={info.workspaceId}
                         commandLibrary={commandLibrary}
+                        aiReference={terminalReference(tab.id, tab.number)}
                         injection={terminalCommand?.id === tab.id ? terminalCommand : undefined}
                         onInjected={(injection, failure) => {
                           setTerminalCommand((current) => current === injection ? undefined : current);
@@ -1306,8 +1362,9 @@ export default function RemoteWorkspace({
             />
           )}
           <WorkspaceMonitor workspaceId={info.workspaceId} host={info.host}
+            diagnosticRequest={diagnosticRequest?.kind === 'monitor' && diagnosticRequest.workspaceId === info.workspaceId ? diagnosticRequest : undefined}
             active={connected && workspaceActive && sidebarTab === 'monitor'} hidden={sidebarTab !== 'monitor'} />
-          {sidebarTab === 'transfers' && <TransferQueuePanel active={workspaceActive} />}
+          {sidebarTab === 'transfers' && <TransferQueuePanel active={workspaceActive} target={transferRequest} />}
           <SponsorCard page={workspaceActive ? 'workspace' : undefined} />
         </aside>
       )}

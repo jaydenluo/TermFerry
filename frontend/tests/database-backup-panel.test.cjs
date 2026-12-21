@@ -2,11 +2,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { JSDOM } = require('jsdom');
+const { testDOM } = require('./test-dom.cjs');
 const { buildSync } = require('esbuild');
 
 test('restore always confirms and submits the latest preview, never a late response', async (t) => {
-  const { window } = new JSDOM('<div id="root"></div>', { url: 'https://localhost/', runScripts: 'outside-only' });
+  const { window } = testDOM('<div id="root"></div>', { url: 'https://localhost/', runScripts: 'outside-only' });
   t.after(() => window.close());
   const doc = window.document;
   window.localStorage.setItem('termferry.language', 'zh-CN');
@@ -94,7 +94,7 @@ test('restore always confirms and submits the latest preview, never a late respo
   });
   await act(window.connect);
   await click('整个数据库');
-  assert.ok(doc.querySelector('.db-form-grid .dropdown .dropdown-options-inline[role=listbox]'));
+  assert.ok(doc.querySelector('.db-form-grid .dropdown .dropdown-options[role=listbox]'));
   await act(() => doc.querySelector('[role=option]').click());
   await click('作业历史');
   await click('校验与恢复', doc.querySelector('tbody'));

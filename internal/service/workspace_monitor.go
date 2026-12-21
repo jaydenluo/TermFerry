@@ -20,8 +20,12 @@ printf '\n@@system\n'
 if [ -r /etc/os-release ]; then cat /etc/os-release; else uname -s; fi
 printf '\n@@zone\n'
 date '+%Z UTC%z'
+printf '\n@@time\n'
+date -u '+%Y-%m-%dT%H:%M:%SZ'
 printf '\n@@uptime\n'
 cat /proc/uptime
+printf '\n@@load\n'
+cat /proc/loadavg
 printf '\n@@cpu\n'
 sed -n '/^cpu/p' /proc/stat
 printf '\n@@memory\n'
@@ -30,7 +34,9 @@ printf '\n@@network\n'
 cat /proc/net/dev
 printf '\n@@disk\n'
 if command -v timeout >/dev/null 2>&1; then
-  timeout -k 1s 3s df -P -T -k -l -x tmpfs -x devtmpfs -x squashfs -x ramfs -x efivarfs 2>/dev/null || true
+  timeout -k 1s 3s df -P -T -k -l -x tmpfs -x devtmpfs -x squashfs -x ramfs -x efivarfs 2>/dev/null || printf '\n@@disk_incomplete\n'
+else
+  printf '\n@@disk_incomplete\n'
 fi
 `
 
@@ -49,21 +55,26 @@ type MonitorNetwork struct {
 type MonitorDisk struct {
 	Mount       string `json:"mount"`
 	Total       uint64 `json:"total"`
+	Used        uint64 `json:"-"`
 	Available   uint64 `json:"available"`
 	UsedPercent int    `json:"usedPercent"`
 }
 
 type MonitorSample struct {
-	System      string           `json:"system"`
-	Zone        string           `json:"zone"`
-	Uptime      float64          `json:"uptime"`
-	CPUs        []MonitorCPU     `json:"cpus"`
-	MemoryTotal uint64           `json:"memoryTotal"`
-	MemoryUsed  uint64           `json:"memoryUsed"`
-	MemoryCache uint64           `json:"memoryCache"`
-	MemoryFree  uint64           `json:"memoryFree"`
-	Network     []MonitorNetwork `json:"network"`
-	Disks       []MonitorDisk    `json:"disks"`
+	System         string           `json:"system"`
+	Zone           string           `json:"zone"`
+	CollectedAt    *time.Time       `json:"collectedAt,omitempty"`
+	Uptime         float64          `json:"uptime"`
+	LoadAverage    []float64        `json:"loadAverage,omitempty"`
+	CPUs           []MonitorCPU     `json:"cpus"`
+	MemoryTotal    uint64           `json:"memoryTotal"`
+	MemoryUsed     uint64           `json:"memoryUsed"`
+	MemoryCache    uint64           `json:"memoryCache"`
+	MemoryFree     uint64           `json:"memoryFree"`
+	Network        []MonitorNetwork `json:"network"`
+	Disks          []MonitorDisk    `json:"disks"`
+	DiskIncomplete bool             `json:"diskIncomplete,omitempty"`
+	memoryComplete bool
 }
 
 // GetWorkspaceMonitor 读取已连接 Linux 主机的监控指标。
@@ -160,6 +171,9 @@ func parseMonitor(output string) *MonitorSample {
 	for _, line := range strings.Split(output, "\n") {
 		if strings.HasPrefix(line, "@@") {
 			section = line[2:]
+			if section == "disk_incomplete" {
+				sample.DiskIncomplete = true
+			}
 			continue
 		}
 		fields := strings.Fields(line)
@@ -176,8 +190,22 @@ func parseMonitor(output string) *MonitorSample {
 			}
 		case "zone":
 			sample.Zone = strings.TrimSpace(line)
+		case "time":
+			if value, err := time.Parse(time.RFC3339, fields[0]); err == nil {
+				sample.CollectedAt = &value
+			}
 		case "uptime":
 			sample.Uptime, _ = strconv.ParseFloat(fields[0], 64)
+		case "load":
+			if len(fields) >= 3 {
+				for _, field := range fields[:3] {
+					value, err := strconv.ParseFloat(field, 64)
+					if err != nil {
+						break
+					}
+					sample.LoadAverage = append(sample.LoadAverage, value)
+				}
+			}
 		case "cpu":
 			if len(fields) < 5 || !strings.HasPrefix(fields[0], "cpu") {
 				continue
@@ -224,10 +252,19 @@ func parseMonitor(output string) *MonitorSample {
 					continue
 				}
 			}
-			sample.Disks = append(sample.Disks, MonitorDisk{Mount: mount, Total: number(fields[2]) * 1024, Available: number(fields[4]) * 1024, UsedPercent: percent})
+			total, totalErr := strconv.ParseUint(fields[2], 10, 54)
+			diskUsed, usedErr := strconv.ParseUint(fields[3], 10, 54)
+			if totalErr != nil || usedErr != nil {
+				sample.DiskIncomplete = true
+				continue
+			}
+			sample.Disks = append(sample.Disks, MonitorDisk{Mount: mount, Total: total * 1024, Used: diskUsed * 1024, Available: number(fields[4]) * 1024, UsedPercent: percent})
 		}
 	}
 	sample.MemoryTotal = memory["MemTotal"]
+	_, hasFree := memory["MemFree"]
+	_, hasCache := memory["Cached"]
+	sample.memoryComplete = sample.MemoryTotal != 0 && hasFree && hasCache
 	sample.MemoryFree = min(memory["MemFree"], sample.MemoryTotal)
 	cache := memory["Buffers"] + memory["Cached"] + memory["SReclaimable"]
 	sample.MemoryCache = min(cache-min(cache, memory["Shmem"]), sample.MemoryTotal-sample.MemoryFree)

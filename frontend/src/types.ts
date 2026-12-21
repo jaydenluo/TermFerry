@@ -7,7 +7,7 @@
 // 用单独的辅助类型表达，不去修改官方返回类型的形状，
 // 以免 api 层出现类型不兼容。
 
-import { health, keytest, main, model, service, sshx } from '../wailsjs/go/models';
+import { health, keytest, settings, model, service, sshx } from '../wailsjs/go/models';
 
 /** 健康检查状态。 */
 export type CheckStatus =
@@ -84,7 +84,7 @@ export type KeyTestResult = keytest.Result;
 export type TestKeyLoginInput = service.TestKeyLoginInput;
 
 /** 应用信息。 */
-export type AppInfo = main.AppInfo;
+export type AppInfo = settings.AppInfo;
 
 // --- 远程工作台 ---
 

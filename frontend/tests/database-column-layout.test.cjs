@@ -208,9 +208,9 @@ test('table layout, scrolling and visual cell coordinates across frozen columns'
 });
 
 test('SQLite edits, clipboard, layout isolation and dropped fields in the mounted explorer', async t => {
-  const { JSDOM } = require('jsdom');
+  const { testDOM } = require('./test-dom.cjs');
   const { databases, assets, preview, save } = fixture(t);
-  const {window:w} = new JSDOM('<aside hidden></aside><div id="root"></div>', {
+  const {window:w} = testDOM('<aside hidden></aside><div id="root"></div>', {
     url:'https://localhost/', runScripts:'outside-only',
   });
   t.after(()=>w.close());

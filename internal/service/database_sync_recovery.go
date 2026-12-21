@@ -187,6 +187,11 @@ func (s *Service) reviewDatabaseSync(ctx context.Context, r *databaseSyncRecord,
 			return stale
 		}
 		from, to := j.Source, j.Target
+		if r.ToolScoped {
+			if err := pinDatabaseToolRows(ctx, source, target, engine, from, to); err != nil {
+				return err
+			}
+		}
 		for _, side := range []struct {
 			tx       *sql.Tx
 			endpoint DatabaseCompareEndpoint
@@ -240,7 +245,7 @@ func (s *Service) reviewDatabaseSync(ctx context.Context, r *databaseSyncRecord,
 					review.Conflicts++
 				case slices.Equal(actual, op.Source):
 					review.Matched++
-				case slices.Equal(actual, op.Target) || right[k] == nil:
+				case slices.Equal(actual, op.Target) || (!r.ToolScoped && right[k] == nil):
 					review.Unfinished++
 				default:
 					review.Conflicts++
@@ -264,6 +269,9 @@ func (s *Service) reviewDatabaseSync(ctx context.Context, r *databaseSyncRecord,
 		j.Review, j.Remaining = &review, &result.Summary
 		if finish {
 			j.Status = "complete"
+			if r.ToolScoped && (review.Conflicts != 0 || review.Unfinished != 0 || review.Matched != j.Planned.rows()) {
+				j.Status, j.Error = "conflict", "同步后复核与审批行不一致，请核对批次记录并重新比较"
+			}
 		}
 	}
 	if j.Progress != nil {

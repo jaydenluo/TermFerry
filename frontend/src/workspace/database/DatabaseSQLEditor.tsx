@@ -1,3 +1,6 @@
+import { referenceText, useAIReferences, useAIWorkspace } from '../AIWorkspace';
+import { useAnchoredPopup } from '../../components/useAnchoredPopup';
+import type { AIReference } from '../AIWorkspace';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
@@ -24,7 +27,7 @@ const sqlHighlight = syntaxHighlighting(HighlightStyle.define([
 
 export type SQLExecutionRange = { sql: string; from: number; to: number };
 
-export default function DatabaseSQLEditor({ children, work, profile, engine, value, catalog, visible, onChange, onRun, onRange }: {
+export default function DatabaseSQLEditor({ children, work, profile, engine, value, catalog, visible, includeAIReference = visible, aiSource, onChange, onRun, onRange }: {
   children?: ReactNode;
   work: string;
   profile: string;
@@ -32,6 +35,8 @@ export default function DatabaseSQLEditor({ children, work, profile, engine, val
   value: string;
   catalog: Catalog;
   visible: boolean;
+  includeAIReference?: boolean;
+  aiSource?: string;
   onChange(value: string): void;
   onRun(): void;
   onRange?(range: SQLExecutionRange): void;
@@ -46,6 +51,16 @@ export default function DatabaseSQLEditor({ children, work, profile, engine, val
   const listId = useId();
   const keyboard = useRef<{ count: number; accept(): boolean }>({ count: 0, accept: () => false });
   const dialect = queryDialect(engine);
+  const ai = useAIWorkspace();
+  const selection = state?.selection.main;
+  const sql = selection && !selection.empty ? state?.doc.sliceString(selection.from, selection.to) : value;
+  const sqlReference: AIReference | undefined = sql?.trim() && aiSource ? {
+    id: JSON.stringify([work, profile, 'sql', listId]), kind: 'sql',
+    name: t(selection && !selection.empty ? 'SQL 选区' : 'SQL 查询语句'),
+    source: aiSource, workspaceId: work, text: referenceText(sql),
+  } : undefined;
+  useAIReferences(includeAIReference && sqlReference ? [sqlReference] : []);
+
 
   useLayoutEffect(() => { callbacks.current = { onChange, onRun, onRange }; }, [onChange, onRun, onRange]);
   useLayoutEffect(() => {
@@ -137,6 +152,10 @@ export default function DatabaseSQLEditor({ children, work, profile, engine, val
     return true;
   }
 
+  const entry = useRef<HTMLDivElement>(null);
+  const suggestions = useRef<HTMLDivElement>(null);
+  useAnchoredPopup(options.length > 0, entry, suggestions, { minWidth: 240, maxHeight: 160, align: 'end' });
+
   useLayoutEffect(() => {
     keyboard.current = { count: options.length, accept: () => complete(options[active], completion) };
     const content = editor.current?.contentDOM;
@@ -173,11 +192,11 @@ export default function DatabaseSQLEditor({ children, work, profile, engine, val
     view.focus();
   }
 
-  return <div className="db-sql-entry" onBlur={(event) => {
+  return <div className="db-sql-entry" ref={entry} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) setMode(undefined);
   }}>
     <div className="db-sql-editor" ref={host} />
-    {options.length > 0 && <div className="db-sql-suggestions" id={listId} role="listbox" aria-label={t('SQL 补全')}>
+    {options.length > 0 && <div className="db-sql-suggestions anchored-popup" ref={suggestions} id={listId} role="listbox" aria-label={t('SQL 补全')}>
       {options.map((option, index) => <button key={index} id={`${listId}-${index}`} type="button" role="option"
         aria-selected={active === index} ref={active === index ? selectedOption : undefined} tabIndex={-1}
         onMouseDown={(event) => event.preventDefault()} onClick={() => complete(option, completion)}>
@@ -193,6 +212,8 @@ export default function DatabaseSQLEditor({ children, work, profile, engine, val
           setSelected(0);
         }}>{t('SQL 补全')}</button>
         <button type="button" className="btn btn-sm btn-ghost" disabled={!value.trim()} onClick={() => format(false)}>{t('格式化全文')}</button>
+        {visible && ai && sqlReference && <button type="button" className="btn btn-sm btn-ghost"
+          onClick={() => ai.attach(sqlReference, true)}>{t('用 AI 解释 SQL')}</button>}
         {state?.selection.main.empty === false &&
           <button type="button" className="btn btn-sm btn-ghost" onClick={() => format(true)}>{t('格式化选区')}</button>}
       </div>

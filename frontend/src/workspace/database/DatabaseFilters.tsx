@@ -66,8 +66,8 @@ export default function DatabaseFilters({ draft, change, columns }: {
           const oversized = !!row.column && count > maxInValues;
           const label = op === 'eq' ? t('精确匹配值') : t('筛选值');
           return <div className="db-query-option db-filter-row" key={index}>
-            <Dropdown inline aria-label={t('筛选字段')} value={row.column} onValueChange={column => patch({ column })}>{columns}</Dropdown>
-            <Dropdown inline aria-label={t('运算符')} value={op} onValueChange={operator => {
+            <Dropdown aria-label={t('筛选字段')} value={row.column} onValueChange={column => patch({ column })}>{columns}</Dropdown>
+            <Dropdown aria-label={t('运算符')} value={op} onValueChange={operator => {
               if (op !== operator) patch({ operator: operator === 'null' ? undefined : operator, null: operator === 'null', value: '', end: undefined });
             }}>{operators.map(([key, title]) => <option key={key} value={key}>{title}</option>)}</Dropdown>
             {op === 'dates' ? <>

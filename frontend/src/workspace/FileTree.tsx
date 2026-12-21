@@ -1,8 +1,10 @@
+import { useAIReferences, useAIWorkspace } from './AIWorkspace';
+import type { AIReference } from './AIWorkspace';
 import { diagnostic, t } from '../i18n';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { pickLocalFile, pickLocalFolder, pickSavePath, Workspace } from '../api';
 import { EnqueueWorkspaceTransfer } from '../../wailsjs/go/main/App';
-import type { main } from '../../wailsjs/go/models';
+import type { workspace } from '../../wailsjs/go/models';
 import { ClipboardSetText, EventsOn } from '../../wailsjs/runtime/runtime';
 import { fileTreeMenuItems } from './FileTreeMenu';
 import { matchesMenuShortcut, useContextMenu } from '../components/ContextMenu';
@@ -10,11 +12,15 @@ import ActionMenu from '../components/ActionMenu';
 import { FileIcon, FolderIcon, TreeCaretIcon } from '../components/FileIcons';
 import type { MenuAction } from './FileTreeMenu';
 import type { RemoteEntry } from '../types';
+import type { DiagnosticAction } from './diagnosticEvidence';
 
 interface Props {
   workspaceId: string;
   serverId: string;
   homeDir: string;
+  aiSource?: string;
+  aiAccount?: string;
+  diagnosticRequest?: Extract<DiagnosticAction, { kind: 'file' }>;
   onNavigate(path: string): Promise<void>;
   onOpenFile(path: string, name: string): void;
   onNotify(kind: 'success' | 'error', msg: string): void;
@@ -22,6 +28,7 @@ interface Props {
   onTerminalDirectory(dir: string, create: boolean): void;
   onPathChange(path: string, newPath?: string): void;
   onTransferQueued(): void;
+  onCreateSyncTask?(directory: string): void;
 }
 
 interface TreeNode {
@@ -91,6 +98,9 @@ export default function FileTree({
   workspaceId,
   serverId,
   homeDir,
+  aiSource,
+  aiAccount,
+  diagnosticRequest,
   onNavigate,
   onOpenFile,
   onNotify,
@@ -98,6 +108,7 @@ export default function FileTree({
   onTerminalDirectory,
   onPathChange,
   onTransferQueued,
+  onCreateSyncTask,
 }: Props) {
   const favoritesKey = 'termferry.file-tree-favorites.' + serverId;
   const home = homeDir || '/';
@@ -222,6 +233,41 @@ export default function FileTree({
     }
   };
 
+  const lastDiagnostic = useRef<DiagnosticAction>();
+  useEffect(() => {
+    if (!diagnosticRequest || lastDiagnostic.current === diagnosticRequest ||
+        diagnosticRequest.workspaceId !== workspaceId) return;
+    const request = ++navigationRequest.current;
+    let active = true;
+    void (async () => {
+      await Promise.resolve();
+      if (!active || request !== navigationRequest.current) return;
+      const entries = await loadDir(diagnosticRequest.directory, message => {
+        if (active && request === navigationRequest.current) notifyRef.current('error', message);
+      });
+      if (!active || request !== navigationRequest.current) return;
+      lastDiagnostic.current = diagnosticRequest;
+      if (!entries) return;
+      hasNavigated.current = true;
+      setLoadingInitialPath(false);
+      setChildren(current => ({ ...current, [diagnosticRequest.directory]: entries }));
+      setRootPath(diagnosticRequest.directory);
+      setPathInput(diagnosticRequest.directory);
+      setFilter('');
+      setExpanded(new Set());
+      const match = entries.find(entry => entry.path === diagnosticRequest.path && !entry.isLink);
+      setSelectedPaths(match ? [match.path] : []);
+      setFocusedPath(match?.path);
+      setSelectedDirectory(match?.isDir ? match.path : undefined);
+      selectionAnchor.current = match?.path;
+      if (diagnosticRequest.path && !match) notifyRef.current('error', t('证据文件已移动或不可用。'));
+      if (match) requestAnimationFrame(() => {
+        treeRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+      });
+    })();
+    return () => { active = false; };
+  }, [diagnosticRequest, workspaceId, loadDir]);
+
   // 展开 / 收起目录
   const toggle = async (node: TreeNode) => {
     if (!node.isDir) return;
@@ -262,7 +308,7 @@ export default function FileTree({
     if (entries) setChildren((cur) => ({ ...cur, [directory]: entries }));
   };
 
-  useEffect(() => EventsOn('workspace:transfer', (job: main.WorkspaceTransfer) => {
+  useEffect(() => EventsOn('workspace:transfer', (job: workspace.WorkspaceTransfer) => {
     if (job.workspaceId !== workspaceId || job.status !== 'completed' || job.direction !== 'upload') return;
     void loadDir(job.remotePath).then((entries) => {
       if (entries) setChildren((current) => ({ ...current, [job.remotePath]: entries }));
@@ -431,6 +477,9 @@ export default function FileTree({
       case 'enterDirectory':
         void navigateDirectory(directory);
         break;
+      case 'createSyncTask':
+        onCreateSyncTask?.(directory);
+        break;
     }
   };
 
@@ -452,6 +501,20 @@ export default function FileTree({
     append(rootPath, 0);
     return rows;
   }, [children, expanded, keyword, loading, rootPath]);
+  const ai = useAIWorkspace();
+  function fileReference(path: string, directory: boolean): AIReference {
+    const kind = directory ? 'directory' : 'file';
+    return {
+      id: JSON.stringify([workspaceId, kind, path]), kind, name: path,
+      source: aiSource ?? '', workspaceId,
+      grant: directory && aiAccount ? { kind: 'remote_directory', workspaceId, serverId, account: aiAccount,
+        resourceId: path, connectionId: '', database: '', schema: '' } : undefined,
+    };
+  }
+  useAIReferences(aiSource ? [
+    fileReference(rootPath, true),
+    ...visibleRows.map(({ node }) => fileReference(node.path, node.isDir)),
+  ] : []);
   const visiblePaths = useMemo(() => new Set(visibleRows.map(({ node }) => node.path)), [visibleRows]);
   const selectedPathSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
   const tabStop = focusedPath && visiblePaths.has(focusedPath) ? focusedPath : visibleRows[0]?.node.path;
@@ -481,12 +544,15 @@ export default function FileTree({
       : removing ? selectedPaths.filter((path) => path !== node.path) : [...selectedPaths, node.path]);
   };
 
-  const menuItems = (node?: TreeNode) => fileTreeMenuItems({
+  const menuItems = (node?: TreeNode) => [...fileTreeMenuItems({
     entry: Boolean(node),
     directory: node?.isDir ?? true,
     canPaste: Boolean(copied),
     hasTerminal,
-  }, (action) => handleMenu(action, node));
+    canCreateSyncTask: !!onCreateSyncTask,
+  }, (action) => handleMenu(action, node)), ...(ai && aiSource ? [[{
+    label: t('添加到 AI 引用'), run: () => ai.attach(fileReference(node?.path ?? rootPath, node?.isDir ?? true)),
+  }]] : [])];
 
   const showFileMenu = (event: React.MouseEvent<HTMLElement>, node?: TreeNode) => {
     event.preventDefault();

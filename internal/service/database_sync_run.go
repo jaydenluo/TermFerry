@@ -24,7 +24,11 @@ func (s *Service) RunDatabaseSync(ctx context.Context, input DatabaseSyncRunInpu
 		return record.view(), nil
 	}
 	selection := record.Job.Selection
-	if input.SelectionRevision != 0 && (selection == nil || input.SelectionRevision != selection.Revision || !selection.Selected) {
+	if record.ToolScoped && !input.toolScoped {
+		return record.view(), errors.New("请通过共享工具重新审批并核对该作业")
+	}
+	if (input.SelectionRevision != 0 || record.Input.IncludedDifferenceIDs != nil && !input.ReviewOnly) &&
+		(selection == nil || input.SelectionRevision != selection.Revision || !selection.Selected) {
 		return record.view(), errors.New("同步选择已变化，请重新读取作业")
 	}
 	if input.ReviewOnly && (record.Version < 3 || len(input.RetryIDs) > 0) {
@@ -34,6 +38,9 @@ func (s *Service) RunDatabaseSync(ctx context.Context, input DatabaseSyncRunInpu
 		return record.view(), nil
 	}
 	from, to := record.Job.Source, record.Job.Target
+	if record.Input.IncludedDifferenceIDs != nil && ((input.SourceWorkspaceID != "" && input.SourceWorkspaceID != from.WorkspaceID) || (input.TargetWorkspaceID != "" && input.TargetWorkspaceID != to.WorkspaceID)) {
+		return record.view(), errors.New("审批连接范围已变化，请重新比较")
+	}
 	if input.SourceWorkspaceID != "" {
 		from.WorkspaceID = input.SourceWorkspaceID
 	}
@@ -83,6 +90,22 @@ func (s *Service) RunDatabaseSync(ctx context.Context, input DatabaseSyncRunInpu
 	if input.ReviewOnly {
 		record.Job.Source, record.Job.Target = from, to
 		return s.reviewDatabaseSync(ctx, &record, false)
+	}
+	if record.Input.IncludedDifferenceIDs != nil && record.Job.Status == "ready" {
+		request := record.Input.Comparison
+		request.Source, request.Target = from, to
+		var current DatabaseDataCompareResult
+		if record.ToolScoped {
+			current, err = s.compareDatabaseToolRows(ctx, request, true)
+		} else {
+			current, err = s.CompareDatabaseData(ctx, request)
+		}
+		if err != nil {
+			return record.view(), err
+		}
+		if current.ComparisonMode != "full" || current.Fingerprint != record.Job.ComparisonFingerprint {
+			return s.databaseSyncIdentityPause(&record, "比较范围或行版本已变化，请返回对比页重新审批")
+		}
 	}
 	if len(input.RetryIDs) > 0 {
 		if input.SelectionRevision == 0 || len(record.Job.RetryIDs) != 0 || len(input.ExcludeOperations) > 0 {
@@ -280,6 +303,11 @@ func applyDatabaseSyncBatch(ctx context.Context, source, target *sql.DB, record 
 		return pending, err
 	}
 	from, to := record.Job.Source, record.Job.Target
+	if record.ToolScoped || record.Input.IncludedDifferenceIDs != nil && engine == DatabasePostgres {
+		if err := pinDatabaseToolSync(ctx, sourceTx, targetTx, engine, from, to, beforeCommit != nil); err != nil {
+			return "stale", err
+		}
+	}
 	sourceIdentity, err := databaseSyncTableIdentity(ctx, sourceTx, engine, from)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "stale", errors.New("源表已不存在，请重新预览")
@@ -310,6 +338,9 @@ func applyDatabaseSyncBatch(ctx context.Context, source, target *sql.DB, record 
 	}
 	comparison := record.Input.Comparison
 	fromDialect := newDatabaseSyncDialect(engine, from, reverseDatabaseMappings(comparison.KeyColumns), reverseDatabaseMappings(comparison.ColumnMappings), fromLayout.structure)
+	// Read the current approved source keys after waiting for target locks.
+	// A repeatable-read snapshot alone can miss a concurrent edit during that wait.
+	fromDialect.shareLock = record.ToolScoped && engine == DatabaseMySQL && beforeCommit != nil
 	toDialect := newDatabaseSyncDialect(engine, to, comparison.KeyColumns, comparison.ColumnMappings, toLayout.structure)
 	before, after := true, true
 	targetRows, err := toDialect.readSyncRows(ctx, targetTx, operations, beforeCommit != nil)

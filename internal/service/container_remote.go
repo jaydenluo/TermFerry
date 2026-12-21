@@ -158,16 +158,15 @@ docker restart "$existing" >/dev/null
 }
 
 func (s *Service) QueryRemoteCollector(ctx context.Context, workspaceID, containerID string, minutes int) (RemoteCollectorState, error) {
-	var action string
+	var command string
 	if containerID != "" {
 		if !dockerContainerID.MatchString(containerID) || minutes < 1 || minutes > 365*1440 {
 			return RemoteCollectorState{}, errors.New("invalid container history request")
 		}
-		action = fmt.Sprintf("history %s %d", containerID, minutes)
+		command = collectorHistoryCommand(containerID, minutes)
 	}
-	command := "printf '\\n%s\\n' TERMFERRY_COLLECTOR_RESULT; " + collectorLookup
 	if containerID == "" {
-		command += `awk '/^MemTotal:/ { printf "TERMFERRY_HOST_MEMORY %.0f\n", $2 * 1024; exit }' /proc/meminfo 2>/dev/null || true
+		command = collectorQueryPrefix + `awk '/^MemTotal:/ { printf "TERMFERRY_HOST_MEMORY %.0f\n", $2 * 1024; exit }' /proc/meminfo 2>/dev/null || true
 if ! command -v docker >/dev/null 2>&1; then
   echo '{"status":"docker_missing"}'
   exit 0
@@ -180,10 +179,6 @@ elif report=$(docker exec "$collector" /collector latest); then
 else
   echo '{"status":"repair"}'
 fi`
-	} else {
-		command += `find_collector || exit $?
-[ -n "$collector" ] || { echo "Collector container was not found" >&2; exit 1; }
-docker exec "$collector" /collector ` + action
 	}
 	output, err := s.collectorCommand(ctx, workspaceID, command)
 	if err != nil {
@@ -209,6 +204,19 @@ docker exec "$collector" /collector ` + action
 		err = json.Unmarshal([]byte(payload), &state.Latest)
 	}
 	return state, err
+}
+
+const collectorQueryPrefix = "printf '\\n%s\\n' TERMFERRY_COLLECTOR_RESULT; " + collectorLookup
+
+func collectorHistoryCommand(containerID string, minutes int) string {
+	return collectorHistoryInvocation(containerID, strconv.Itoa(minutes))
+}
+
+// The duration expression is supplied by fixed Go command builders.
+func collectorHistoryInvocation(containerID, durationExpression string) string {
+	return collectorQueryPrefix + `find_collector || exit $?
+[ -n "$collector" ] || { echo "Collector container was not found" >&2; exit 1; }
+docker exec "$collector" /collector history ` + quoteUserCommand(containerID) + " " + durationExpression
 }
 
 // Memory is read from the host, not from the collector container's cgroup limit.

@@ -406,7 +406,7 @@ func validInterval(ms int) bool {
 }
 
 func (s *Service) updateServerAndPassword(srv *model.Server, input ServerInput) error {
-	if !input.PasswordEdited && (!input.RememberPassword || input.Password == "") {
+	if !input.PasswordEdited && input.Password == "" {
 		return s.servers.UpdateProfile(srv, input.ExpiryDate)
 	}
 	previous, err := s.vault.Retrieve(srv.ID)

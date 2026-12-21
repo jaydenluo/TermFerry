@@ -25,8 +25,25 @@ func Open(path string) (*DB, error) {
 			return nil, fmt.Errorf("创建数据目录失败: %w", err)
 		}
 	}
+	db, err := openDatabase(path, "rwc")
+	if err != nil {
+		return nil, err
+	}
+	if err := db.migrate(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("数据库迁移失败: %w", err)
+	}
+	return db, nil
+}
+
+// OpenExisting is for the inspection worker. Only the desktop creates or migrates a store.
+func OpenExisting(path string) (*DB, error) {
+	return openDatabase(path, "rw")
+}
+
+func openDatabase(path, mode string) (*DB, error) {
 	// _time_format 保证时间以 RFC3339 字符串存储，便于跨时区排查
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_time_format=sqlite", path)
+	dsn := fmt.Sprintf("file:%s?mode=%s&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=secure_delete(ON)&_time_format=sqlite", path, mode)
 	sdb, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("打开数据库失败: %w", err)
@@ -34,13 +51,10 @@ func Open(path string) (*DB, error) {
 	// SQLite 单写者模型，限制连接数可避免写冲突
 	sdb.SetMaxOpenConns(1)
 	if err := sdb.Ping(); err != nil {
+		_ = sdb.Close()
 		return nil, fmt.Errorf("连接数据库失败: %w", err)
 	}
-	db := &DB{sql: sdb}
-	if err := db.migrate(); err != nil {
-		return nil, fmt.Errorf("数据库迁移失败: %w", err)
-	}
-	return db, nil
+	return &DB{sql: sdb}, nil
 }
 
 // Close 关闭数据库连接。
@@ -50,6 +64,14 @@ func (d *DB) Close() error { return d.sql.Close() }
 func (d *DB) SQL() *sql.DB { return d.sql }
 
 const schema = `
+CREATE TABLE IF NOT EXISTS agent_tasks (
+    id TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    snapshot BLOB NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS agent_tasks_updated_at ON agent_tasks(updated_at);
+
 CREATE TABLE IF NOT EXISTS keys (
     id               TEXT PRIMARY KEY,
     name             TEXT NOT NULL UNIQUE,
@@ -83,6 +105,12 @@ CREATE TABLE IF NOT EXISTS servers (
     connection            TEXT NOT NULL DEFAULT '{}',
     expiry_date           TEXT NOT NULL DEFAULT '',
     updated_at            TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_local_projects (
+    server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    project TEXT NOT NULL,
+    PRIMARY KEY(server_id, project)
 );
 
 CREATE TABLE IF NOT EXISTS server_groups (
@@ -181,6 +209,20 @@ CREATE TABLE IF NOT EXISTS log_entries (
 
 CREATE INDEX IF NOT EXISTS idx_log_ts ON log_entries(ts DESC);
 
+CREATE TABLE IF NOT EXISTS ai_usage (
+    id INTEGER PRIMARY KEY,
+    day TEXT NOT NULL,
+    task TEXT NOT NULL,
+    model TEXT NOT NULL,
+    fallback TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('reserved','measured','estimated','rejected')),
+    input INTEGER NOT NULL CHECK(input >= 0),
+    output INTEGER NOT NULL CHECK(output >= 0),
+    micros INTEGER NOT NULL CHECK(micros >= 0)
+);
+CREATE INDEX IF NOT EXISTS ai_usage_day ON ai_usage(day);
+CREATE INDEX IF NOT EXISTS ai_usage_task ON ai_usage(task);
+
 CREATE TABLE IF NOT EXISTS settings (
     k TEXT PRIMARY KEY,
     v TEXT NOT NULL
@@ -214,7 +256,7 @@ CREATE INDEX IF NOT EXISTS container_sources_endpoint ON container_sources(endpo
 `
 
 func (d *DB) migrate() error {
-	if _, err := d.sql.Exec(schema); err != nil {
+	if _, err := d.sql.Exec(schema + opsMemorySchema); err != nil {
 		return err
 	}
 	// 兼容旧库：后续新增的列在这里补齐

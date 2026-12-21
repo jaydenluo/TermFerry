@@ -1,6 +1,9 @@
 import { diagnostic, t } from '../i18n';
 import React from 'react';
 import Dropdown from './Dropdown';
+import AIModelSettings from './AIModelSettings';
+import MCPSettings from './MCPSettings';
+import TeamSettings from './TeamSettings';
 import AppUpdateSettings from './AppUpdateSettings';
 import ConfigurationBackupSettings from './ConfigurationBackupSettings';
 import type { CommandLibrary } from '../workspace/commandLibrary';
@@ -84,8 +87,7 @@ export default function SettingsPanel(p: Props) {
             ))}
           </div>
           <div className="settings-language">
-            <label className="field-label" id="settings-language-label">{t('界面语言')}</label>
-            <Dropdown aria-labelledby="settings-language-label" value={p.language} onValueChange={(value) => {
+            <Dropdown aria-label={t('界面语言')} value={p.language} onValueChange={(value) => {
               if (value === 'system' || value === 'zh-CN' || value === 'en') p.onLanguageChange(value);
             }}>
               <option value="system">{t('跟随系统')}</option>
@@ -94,6 +96,10 @@ export default function SettingsPanel(p: Props) {
             </Dropdown>
           </div>
         </section>
+
+        <AIModelSettings />
+        <MCPSettings />
+        <TeamSettings />
 
         <form className="settings-card" aria-labelledby="schedule-title" onSubmit={save}>
           <div className="settings-heading">
@@ -157,7 +163,7 @@ export default function SettingsPanel(p: Props) {
             <summary>{t("安全说明")}</summary>
             <ul className="bullet-list">
               <li>{t("私钥仅记录路径，不复制、不导出、不写入数据库。")}</li>
-              <li>{t("密码默认只用一次。勾选保存密码后才存入系统钥匙串。")}</li>
+              <li>{t("保存的密码和 API Key 在应用数据目录中加密存储。")}</li>
               <li>{t("关闭密码登录前先验证纯密钥登录，失败时自动回滚。")}</li>
               <li>{t("密钥登录验证只使用密钥认证。")}</li>
               <li>{t("修改远程配置前自动备份，出错时自动恢复并重载服务。")}</li>
@@ -176,7 +182,7 @@ export default function SettingsPanel(p: Props) {
             <div><dt>{t("版本")}</dt><dd>{p.info?.version ?? '—'}</dd></div>
             <div><dt>{t("平台")}</dt><dd className="mono">{p.info?.platform ?? '—'}</dd></div>
             <div>
-              <dt>{t("系统钥匙串")}</dt>
+              <dt>{t("本地凭据库")}</dt>
               <dd className={p.info ? (p.info.vaultOk ? 'tone-ok' : 'tone-warn') : undefined}>
                 {p.info ? (p.info.vaultOk ? t("可用") : t("不可用")) : '—'}
               </dd>

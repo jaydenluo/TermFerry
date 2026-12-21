@@ -132,6 +132,7 @@ const SORT_COLUMNS = [
   ['expiryDate', '到期日期'],
 ] as const;
 const SECURITY_ORDER = { error: 0, warn: 1, ok: 2 };
+const SERVER_PAGE_SIZE = 20;
 const columnWidthsKey = 'termferry.server-column-widths';
 const columnMinimums = [32, 90, 100, 90, 90, 70, 160, 70, 150];
 const columnLabels = ['选择', '名称', '地址', '安全状态', '到期日期', '备注', '信息', '延迟', '操作'];
@@ -153,6 +154,7 @@ export default function ServerList(p: Props) {
   const toast = useToast();
   const openContextMenu = useContextMenu();
   const table = React.useRef<HTMLTableElement>(null);
+  const scroll = React.useRef<HTMLDivElement>(null);
   const resizingColumn = React.useRef<{ index: number; x: number; widths: number[] }>();
   const [columnWidths, setColumnWidths] = useState(readColumnWidths);
   React.useEffect(() => {
@@ -214,6 +216,7 @@ export default function ServerList(p: Props) {
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [sort, setSort] = useState<{ field: typeof SORT_COLUMNS[number][0]; descending: boolean }>();
+  const [page, setPage] = useState(1);
   const groupedView = p.view === 'groups';
   const hasUngrouped = p.servers.some((server) => !server.group);
   const showUngrouped = hasUngrouped || (groupedView && p.servers.length > 0);
@@ -252,13 +255,26 @@ export default function ServerList(p: Props) {
   const shownGroups = groupedView ? groupNames.filter((name) =>
     draggedId || groupedRows.has(name) || (name || t("未分组")).toLowerCase().includes(keyword),
   ) : [];
-  const visibleRows = groupedView ? rows.filter((server) => !collapsed.has(server.group)) : rows;
+  const pageCount = Math.max(1, Math.ceil(rows.length / SERVER_PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const pageStart = (currentPage - 1) * SERVER_PAGE_SIZE;
+  const visibleRows = groupedView
+    ? rows.filter((server) => !collapsed.has(server.group))
+    : rows.slice(pageStart, pageStart + SERVER_PAGE_SIZE);
   const visibleIds = visibleRows.map((server) => server.id);
   const metrics = useServerMetrics(p.active, visibleIds);
   const latency = useServerLatency(p.active, visibleIds);
   const hasResults = groupedView ? shownGroups.length > 0 : rows.length > 0;
   const isEmpty = p.servers.length === 0 && (groupedView ? p.groups.length === 0 : activeGroup === null);
   const selected = new Set(p.checked);
+
+  React.useLayoutEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }, [currentPage]);
+
+  React.useEffect(() => {
+    if (page > pageCount) setPage(pageCount);
+  }, [page, pageCount]);
 
   React.useEffect(() => {
     const updateToday = () => setToday(localDay());
@@ -273,6 +289,7 @@ export default function ServerList(p: Props) {
   const updateSearch = (value: string) => {
     setFilter(value);
     setCollapsed(new Set());
+    setPage(1);
   };
 
   const toggleGroup = (group: string) => {
@@ -439,7 +456,10 @@ export default function ServerList(p: Props) {
               className="input input-sm"
               aria-label={t("服务器分组")}
               value={activeGroup === null ? '' : `group:${activeGroup}`}
-              onValueChange={(value) => setGroupFilter(value ? value.slice('group:'.length) : null)}
+              onValueChange={(value) => {
+                setGroupFilter(value ? value.slice('group:'.length) : null);
+                setPage(1);
+              }}
             >
               <option value="">{t("全部分组")}</option>
               {groupNames.map((name) => (
@@ -451,7 +471,7 @@ export default function ServerList(p: Props) {
         {p.toolbarActions}
       </div>
 
-      <div className="inventory-scroll">
+      <div className="inventory-scroll" ref={scroll}>
         {!hasResults && (
           <div className="empty-state">
             <div className="empty-icon" aria-hidden="true">
@@ -499,7 +519,7 @@ export default function ServerList(p: Props) {
                 onClick={latency.refresh}>{t("重新探测延迟")}</button>
             </div>
             <div className="server-cards" role="list" aria-label={t("服务器卡片")}>
-              {rows.map((server) => {
+              {visibleRows.map((server) => {
                 const status = serverStatus(server);
                 const probe = latency.results[server.id];
                 const daysToExpiry = (Date.parse(server.expiryDate) - today) / 86_400_000;
@@ -559,7 +579,10 @@ export default function ServerList(p: Props) {
                 </th>
                 {SORT_COLUMNS.map(([field, label], index) => (
                   <th key={field} scope="col" aria-sort={sort?.field === field ? (sort.descending ? 'descending' : 'ascending') : 'none'}>
-                    <button type="button" className="inventory-sort" onClick={() => setSort({ field, descending: sort?.field === field && !sort.descending })}>
+                    <button type="button" className="inventory-sort" onClick={() => {
+                      setSort({ field, descending: sort?.field === field && !sort.descending });
+                      setPage(1);
+                    }}>
                       {t(label)}
                       <span aria-hidden="true">{sort?.field === field ? (sort.descending ? '↓' : '↑') : '↕'}</span>
                     </button>
@@ -639,10 +662,19 @@ export default function ServerList(p: Props) {
                   )}
                 </tbody>
               );
-            }) : <tbody>{rows.map(renderServer)}</tbody>}
+            }) : <tbody>{visibleRows.map(renderServer)}</tbody>}
           </table>
         )}
       </div>
+      {!groupedView && pageCount > 1 && (
+        <nav className="inventory-pagination" aria-label={t("服务器列表分页")}>
+          <span role="status">{t("第 {0} 页 / 共 {1} 页 · {2} 台服务器", currentPage, pageCount, rows.length)}</span>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={currentPage === 1}
+            onClick={() => setPage(currentPage - 1)}>{t("上一页")}</button>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={currentPage === pageCount}
+            onClick={() => setPage(currentPage + 1)}>{t("下一页")}</button>
+        </nav>
+      )}
     </section>
   );
 }

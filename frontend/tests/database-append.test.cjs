@@ -77,7 +77,7 @@ test('Excel append maps a header, skips identity fields, stages 101 rows and ret
   const mappings = () => [...w.document.querySelectorAll('.db-paste-mapping [role=combobox]')];
   assert.deepEqual(mappings().map(item => item.textContent), ['跳过（使用默认值）', 'note', 'code', '跳过（使用默认值）']);
   await act(() => mappings()[3].click());
-  const list = w.document.querySelector('.db-paste-mapping .dropdown-options-inline');
+  const list = w.document.querySelector('.db-paste-mapping .dropdown-options');
   assert.ok(list);
   assert.doesNotMatch(list.textContent, /id|computed/);
   await act(() => mappings()[3].click());

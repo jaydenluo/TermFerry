@@ -1,3 +1,4 @@
+const { assertAnchoredPopup } = require('./anchored-popup.cjs');
 // Run with Playwright on NODE_PATH, as for database-navigation-layout.test.cjs.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -25,7 +26,7 @@ const assets = buildSync({
 }).outputFiles;
 
 for (const engine of [chromium, webkit]) {
-  test(engine.name() + ' sync dropdowns leave adjacent controls reachable', async (t) => {
+  test(engine.name() + ' sync dropdowns float without moving adjacent controls', async (t) => {
     const browser = await engine.launch();
     t.after(() => browser.close());
     for (const viewport of [{ width: 1100, height: 750 }, { width: 420, height: 560 }]) {
@@ -38,12 +39,13 @@ for (const engine of [chromium, webkit]) {
       await page.addScriptTag({ content: assets.find((file) => file.path.endsWith('.js')).text });
       for (const name of ['数据库连接', '同步方式']) {
         const trigger = page.getByRole('combobox', { name }).first();
-        await trigger.click();
-        const list = page.locator('.dropdown-options-inline');
-        await list.waitFor();
+        await trigger.scrollIntoViewIfNeeded();
         const next = page.locator(name === '同步方式' ? '.db-compare-actions' : '.db-sync-settings').first();
-        const [a, b, c] = await Promise.all([trigger.boundingBox(), list.boundingBox(), next.boundingBox()]);
-        assert.ok(a.y + a.height <= b.y + 1 && b.y + b.height <= c.y + 1);
+        const before = await next.boundingBox();
+        await trigger.click();
+        const list = page.locator('.dropdown-options');
+        await list.waitFor();
+        await assertAnchoredPopup(trigger, list, next, before);
         if (name === '数据库连接') assert.ok(await list.evaluate((el) => el.scrollHeight > el.clientHeight));
         await trigger.click({ trial: true });
         await list.getByRole('option').last().click({ trial: true });

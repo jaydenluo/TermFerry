@@ -169,6 +169,14 @@ func (s *Service) PreviewDatabaseTable(ctx context.Context, workspaceID string, 
 }
 
 func (s *Service) RunDatabaseQuery(ctx context.Context, workspaceID string, input DatabaseQueryInput) (result DatabaseQueryResult, err error) {
+	defer func() {
+		sanitizeDatabaseQueryResult(&result)
+		if err != nil {
+			if clean := SanitizeText(err.Error()); clean != err.Error() {
+				err = errors.New(clean)
+			}
+		}
+	}()
 	if input.Editor && (input.TransactionAction == "" || input.TransactionAction == "execute") && len(input.SQL) <= databaseMaxSQLBytes && strings.TrimSpace(input.SQL) != "" && s.db != nil {
 		finish := s.beginDatabaseSQLHistory(input)
 		defer func() { finish(result, err) }()
@@ -189,6 +197,19 @@ func (s *Service) RunDatabaseQuery(ctx context.Context, workspaceID string, inpu
 		}
 		return runDatabaseQuery(ctx, tx, engine, input)
 	})
+}
+
+func sanitizeDatabaseQueryResult(result *DatabaseQueryResult) {
+	result.TransactionError = SanitizeText(result.TransactionError)
+	for i := range result.Columns {
+		result.Columns[i].Name = SanitizeText(result.Columns[i].Name)
+	}
+	for i := range result.Results {
+		statement := &result.Results[i]
+		statement.SQL = SanitizeText(statement.SQL)
+		statement.Error = SanitizeText(statement.Error)
+		sanitizeDatabaseQueryResult(&statement.Result)
+	}
 }
 
 type databaseReadMode int
@@ -515,7 +536,7 @@ func collectDatabaseRows(ctx context.Context, limit int, serverLimitsRows bool, 
 		row := make([]*string, len(values))
 		rowSize := 3
 		for i, value := range values {
-			value, shortened := databaseCell(value, result.Columns[i].Type)
+			value, shortened := databaseOutputCell(value, result.Columns[i].Type, result.Columns[i].Name)
 			row[i] = value
 			result.Truncated = result.Truncated || shortened
 			encoded, err := json.Marshal(value)
@@ -541,6 +562,18 @@ func collectDatabaseRows(ctx context.Context, limit int, serverLimitsRows bool, 
 }
 
 func databaseCell(value any, dataType string) (*string, bool) {
+	return formatDatabaseCell(value, dataType, false)
+}
+
+func databaseOutputCell(value any, dataType, column string) (*string, bool) {
+	if value != nil && sensitiveField.MatchString(strings.TrimSpace(column)) {
+		hidden := "[redacted]"
+		return &hidden, false
+	}
+	return formatDatabaseCell(value, dataType, true)
+}
+
+func formatDatabaseCell(value any, dataType string, redact bool) (*string, bool) {
 	var text string
 	switch value := value.(type) {
 	case nil:
@@ -548,20 +581,22 @@ func databaseCell(value any, dataType string) (*string, bool) {
 	case []byte:
 		binary := strings.Contains(dataType, "BLOB") || strings.Contains(dataType, "BINARY") || dataType == "BYTEA" || !utf8.Valid(value)
 		if binary {
+			if redact && SanitizeText(string(value)) != string(value) {
+				text = "[redacted]"
+				return &text, false
+			}
 			maxBytes := (databaseMaxCellBytes - len("0x")) / 2
 			text = "0x" + hex.EncodeToString(value[:min(maxBytes, len(value))])
 			return &text, len(value) > maxBytes
 		}
-		length := min(databaseMaxCellBytes, len(value))
-		for length < len(value) && !utf8.RuneStart(value[length]) {
-			length--
-		}
-		text = string(value[:length])
-		return &text, length < len(value)
+		text = string(value)
 	case time.Time:
 		text = value.Format(time.RFC3339Nano)
 	default:
 		text = fmt.Sprint(value)
+	}
+	if redact {
+		text = SanitizeText(text)
 	}
 	if len(text) <= databaseMaxCellBytes {
 		return &text, false

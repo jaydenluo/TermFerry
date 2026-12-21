@@ -1,3 +1,6 @@
+import { useAIReferences } from './AIWorkspace';
+import type { DiagnosticAction } from './diagnosticEvidence';
+import { SectionCoverage } from './DiagnosticCards';
 import { diagnostic, t } from '../i18n';
 import React, { useEffect, useState } from 'react';
 import { Workspace } from '../api';
@@ -80,14 +83,17 @@ interface Props {
   host: string;
   active: boolean;
   hidden: boolean;
+  diagnosticRequest?: Extract<DiagnosticAction, { kind: 'monitor' }>;
 }
 
-export default function WorkspaceMonitor({ workspaceId, host, active, hidden }: Props) {
+export default function WorkspaceMonitor({ workspaceId, host, active, hidden, diagnosticRequest }: Props) {
   const [data, setData] = useState<{ sample: Sample; cpus: ReturnType<typeof cpuUsage>; history: Point[] }>();
   const [error, setError] = useState('');
+  const [dismissed, setDismissed] = useState<DiagnosticAction>();
+  const replay = diagnosticRequest !== dismissed ? diagnosticRequest?.section : undefined;
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || replay) return;
     let disposed = false;
     let pending: number | undefined;
     let previous: Sample | undefined;
@@ -114,7 +120,7 @@ export default function WorkspaceMonitor({ workspaceId, host, active, hidden }: 
       disposed = true;
       window.clearTimeout(pending);
     };
-  }, [workspaceId, active]);
+  }, [workspaceId, active, replay]);
 
   const sample = data?.sample;
   const history = data?.history ?? [];
@@ -124,8 +130,21 @@ export default function WorkspaceMonitor({ workspaceId, host, active, hidden }: 
   const received = sample?.network.reduce((total, item) => total + item.received, 0) ?? 0;
   const memoryUsage = sample && sample.memoryTotal > 0 ? sample.memoryUsed / sample.memoryTotal * 100 : undefined;
 
+  useAIReferences(sample && !hidden ? [{
+    id: JSON.stringify([workspaceId, 'monitor']), kind: 'metric', name: t("服务器监控"), source: host, workspaceId,
+    text: JSON.stringify({ cpuPercent: current?.cpu, memoryTotal: sample.memoryTotal, memoryUsed: sample.memoryUsed,
+      networkSentBytesPerSecond: current?.sent, networkReceivedBytesPerSecond: current?.received }),
+  }] : []);
+
   return (
     <section className="workspace-monitor" aria-label={t("服务器监控")} hidden={hidden}>
+      {replay ? <div className="monitor-scroll diagnostic-replay">
+        <h3>{t('原始指标回放')}</h3>
+        <p>{replay.source} · {replay.time} · {replay.zone}</p>
+        <button type="button" className="btn btn-sm" onClick={() => setDismissed(diagnosticRequest)}>{t('返回实时监控')}</button>
+        <SectionCoverage section={replay} />
+        <pre>{JSON.stringify(replay.data, null, 2)}</pre>
+      </div> :
       <div className="monitor-scroll">
         {error && <div className="monitor-message" role="status">{sample ? t("刷新失败，显示上次采集的数据。") : error}</div>}
         {!sample && !error && <div className="monitor-message" role="status">{t("正在读取服务器指标…")}</div>}
@@ -209,7 +228,7 @@ export default function WorkspaceMonitor({ workspaceId, host, active, hidden }: 
             </section>
           </>
         )}
-      </div>
+      </div>}
     </section>
   );
 }

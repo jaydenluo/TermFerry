@@ -7,7 +7,7 @@
 
 import { t } from './i18n';
 import * as WailsApp from '../wailsjs/go/main/App';
-import { service } from '../wailsjs/go/models';
+import { automation, service } from '../wailsjs/go/models';
 import type {
   AppInfo,
   RemoteEntry,
@@ -39,6 +39,14 @@ import type {
 } from './types';
 
 export const App = {
+  RevealAIModelKey: WailsApp.RevealAIModelKey,
+  RevealProxyPassword: WailsApp.RevealProxyPassword,
+  ListAIModels: WailsApp.ListAIModels,
+  DiscoverGPTModels: WailsApp.DiscoverGPTModels,
+  SaveAIModel: WailsApp.SaveAIModel,
+  DeleteAIModel: WailsApp.DeleteAIModel,
+  TestAIModel: WailsApp.TestAIModel,
+  CancelAIModelTest: WailsApp.CancelAIModelTest,
   GetServerMonitors: WailsApp.GetServerMonitors,
   ProbeServerLatency: WailsApp.ProbeServerLatency,
   SetWindowAppearance: (theme: 'light' | 'dark'): Promise<void> => WailsApp.SetWindowAppearance(theme),
@@ -75,6 +83,8 @@ export const App = {
   CancelServerConnectionTest: WailsApp.CancelServerConnectionTest,
   DeleteServer: (id: string): Promise<void> => WailsApp.DeleteServer(id),
   ImportServers: (inp: ImportServersInput): Promise<ImportResult> => WailsApp.ImportServers(inp),
+  PreviewServerImport: WailsApp.PreviewServerImport,
+  ImportServerText: (inp: Omit<service.ServerTextImportInput, "convertValues">) => WailsApp.ImportServerText(new service.ServerTextImportInput(inp)),
   ListAuthorizedKeys: (serverID: string): Promise<string[]> => WailsApp.ListAuthorizedKeys(serverID),
 
   // --- 密钥连通性测试 ---
@@ -99,6 +109,7 @@ export const App = {
   SetSchedule: (cfg: ScheduleConfig): Promise<void> => WailsApp.SetSchedule(cfg),
   RecentLogs: (limit: number): Promise<LogEntry[]> => WailsApp.RecentLogs(limit),
   RecentAudit: (limit: number): Promise<AuditLog[]> => WailsApp.RecentAudit(limit),
+  ClearHistory: (): Promise<void> => WailsApp.ClearHistory(),
   VaultAvailable: (): Promise<boolean> => WailsApp.VaultAvailable(),
   SavePassword: (serverID: string, password: string): Promise<void> =>
     WailsApp.SavePassword(serverID, password),
@@ -184,4 +195,68 @@ export const Workspace = {
   ResizeTerminal: (terminalID: string, cols: number, rows: number): Promise<void> =>
     WailsApp.TerminalResize(terminalID, cols, rows),
   WSURL: (): Promise<string> => WailsApp.TerminalWSURL(),
+};
+
+export type WorkspaceAIMode = 'ask' | 'diagnose' | 'plan' | 'agent';
+export type WorkspaceAIGrant = Pick<automation.AgentResourceSelection,
+  'kind' | 'workspaceId' | 'serverId' | 'account' | 'resourceId' | 'connectionId' | 'database' | 'schema'>;
+export type WorkspaceAIInput = Pick<service.AgentInput, 'images' | 'mode' | 'goal' | 'selected' | 'sensitive' | 'maxTurns'> & {
+  modelId?: string;
+  modelName?: string;
+  reasoningEffort?: string;
+  sourceServers: string[];
+  sourceWorkspaces: string[];
+  opsMemory?: Pick<service.OpsMemoryReference, 'scope' | 'ids'>;
+};
+export type WorkspaceAIUpdate = { phase: 'connecting' | 'receiving' | 'reading'; preview?: string; turn: number };
+
+export type WorkspaceAITask = {
+  id: string;
+  goal: string;
+  status: string;
+  active: boolean;
+  cancelRequested: boolean;
+  plan: string[];
+  selections: WorkspaceAIGrant[];
+  steps: {
+    name: string; arguments: string; resource: number; peer: number; status: string;
+    remote: boolean; evidence?: import("./workspace/diagnosticEvidence").DiagnosticEvidence;
+  }[];
+  log: { at: string; status: string; message?: string }[];
+  result: service.AgentRunResult;
+};
+
+// Preserve optional one-run authorization with both existing and regenerated
+// desktop bindings. Task selections contain identity only.
+function agentSelections(grants: WorkspaceAIGrant[]) {
+  return grants.map(grant => Object.assign(new automation.AgentResourceSelection(), grant));
+}
+
+export const WorkspaceAI = {
+  models: WailsApp.ListAIModels,
+  catalog: WailsApp.ConversationModelCatalog,
+  policy: WailsApp.GetAIPolicy,
+  run: (id: string, { opsMemory, ...input }: WorkspaceAIInput, grants: WorkspaceAIGrant[]) =>
+    WailsApp.RunAgent(id, new service.AgentInput({ ...input, opsMemory }), agentSelections(grants)),
+  stop: WailsApp.CancelAgentRun,
+  tasks: () => WailsApp.ListAgentTasks() as Promise<WorkspaceAITask[]>,
+  controlTask: WailsApp.ControlAgentTask,
+  resumeTask: (id: string, grants: WorkspaceAIGrant[]) => WailsApp.ResumeAgentTask(id, agentSelections(grants)),
+  subscribe(handler: (id: string, update: WorkspaceAIUpdate) => void): () => void {
+    const runtime = (window as unknown as { runtime?: {
+      EventsOn?(name: string, cb: (id: string, update: WorkspaceAIUpdate) => void): () => void;
+    } }).runtime;
+    return runtime?.EventsOn?.('agent:update', handler) ?? (() => {});
+  },
+};
+
+export const OpsMemory = {
+  localOnly: WailsApp.ProjectLocalOnly,
+  setLocalOnly: WailsApp.SetProjectLocalOnly,
+  search: WailsApp.SearchOpsMemories,
+  save: WailsApp.SaveOpsMemory,
+  forget: WailsApp.DeleteOpsMemory,
+  rule: WailsApp.GetOpsReleaseBackupRule,
+  preview: WailsApp.PreviewOpsReleaseBackupRule,
+  confirm: WailsApp.ConfirmOpsReleaseBackupRule,
 };

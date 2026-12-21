@@ -30,8 +30,9 @@ test('comparison retains selections through sync handoff and renders live progre
     { id: 'delete', kind: 'targetOnly', key: ['91'], sourceCount: 0, targetCount: 1, target: ['91', 'x'], columns: [] },
     { id: 'null-key', kind: 'nullKey', key: [null], sourceCount: 1, targetCount: 0, source: [null, 'conflict'], columns: [] },
   ];
-  const counts = (excluded) => ({
-    inserts: insertRows.filter(({ id }) => !excluded.includes(id)).length, updates: 1, deletes: 1, ddl: 0, conflicts: 1,
+  const counts = (included, excluded) => ({
+    inserts: insertRows.filter(({ id }) => included.includes(id) && !excluded.includes(id)).length,
+    updates: Number(included.includes('update') && !excluded.includes('update')), deletes: 0, ddl: 0, conflicts: 1,
   });
   window.go = { main: { App: {
     CompareDatabaseData: async (input) => {
@@ -44,20 +45,22 @@ test('comparison retains selections through sync handoff and renders live progre
     CancelDatabaseRequest: async () => {},
     PreviewDatabaseSync: async (input) => {
       requests.push({ type: 'preview', input });
-      const changed = fingerprint !== input.comparisonFingerprint;
-      const excluded = changed ? [] : [...input.excludedDifferenceIds];
+      if (fingerprint !== input.comparisonFingerprint) throw new Error('比较范围、行版本或所选差异已变化，请返回对比页重新审批');
+      const included = [...input.includedDifferenceIds];
+      const excluded = [];
       job = { id: fingerprint, status: 'ready', mode: 'difference', summary, keyColumns, columnMappings, comparison: input.comparison,
         source: input.comparison.source, target: { ...input.comparison.target, schema: 'resolved' },
-        comparisonFingerprint: fingerprint, comparisonChanged: changed, planned: counts(excluded), pending: counts(excluded),
-        selection: { selected: !changed, excluded, revision: 1 },
+        comparisonFingerprint: fingerprint, includedDifferenceIds: included, update: input.update, delete: input.delete,
+        planned: counts(included, excluded), pending: counts(included, excluded),
+        selection: { selected: true, excluded, revision: 1 },
         progress: { phase: 'ready', completedRows: 0, totalRows: 53, totalBatches: 3 },
-        operations: rows.slice(0, 50).map(({ id, kind, key }) => ({ id, kind, key, editable: true })) };
+        operations: rows.filter(({ id }) => included.includes(id)).map(({ id, kind, key }) => ({ id, kind, key, editable: true })) };
       return job;
     },
     SaveDatabaseSyncSelection: async (input) => {
       requests.push({ type: 'selection', input });
       job = { ...job, selection: { ...input, revision: input.revision + 1 }, comparisonChanged: !input.selected && job.comparisonChanged,
-        planned: counts(input.excluded), pending: counts(input.excluded) };
+        planned: counts(job.includedDifferenceIds, input.excluded), pending: counts(job.includedDifferenceIds, input.excluded) };
       return job;
     },
     RunDatabaseSync: async () => new Promise((resolve) => { finishRun = resolve; }),
@@ -122,6 +125,8 @@ test('comparison retains selections through sync handoff and renders live progre
   const form = compare.querySelector('form');
   await act(() => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
   assert.match(compare.textContent, /新增 51、更新 1、删除 1、冲突 1/);
+  assert.equal(firstCheck(compare).checked, false);
+  assert.equal(button(compare, '进入同步预览').disabled, true);
   await click(compare, firstCheck(compare));
   await click(compare, '下一页');
   await click(compare, firstCheck(compare));
@@ -130,10 +135,11 @@ test('comparison retains selections through sync handoff and renders live progre
   assert.match(compare.querySelector('.db-field-differences').textContent, /""/);
   assert.match(compare.querySelector('.db-field-differences').textContent, /缺列/);
   assert.match(compare.querySelector('.db-field-differences').textContent, /已截断/);
+  await click(compare, firstCheck(compare));
   await click(compare, '冲突');
   assert.match(compare.querySelector('.db-difference-tree').textContent, /空键/);
   assert.equal(firstCheck(compare), null);
-  assert.match(compare.textContent, /已选新增 49、更新 1、删除 1/);
+  assert.match(compare.textContent, /已选新增 2、更新 1、删除 0/);
   assert.ok(requests.every(({ type }) => type === 'compare'));
 
   await click(compare, '进入同步预览');
@@ -142,36 +148,37 @@ test('comparison retains selections through sync handoff and renders live progre
   await click(sync, '预览同步');
   assert.deepEqual(route(sync), [expectedRoute[0], expectedRoute[1] + '.resolved']);
   const preview = requests.find(({ type }) => type === 'preview').input;
-  assert.deepEqual([...preview.excludedDifferenceIds], ['insert-0', 'insert-50']);
+  assert.deepEqual([...preview.includedDifferenceIds], ['insert-0', 'insert-50', 'update']);
+  assert.equal(preview.excludedDifferenceIds, undefined);
   assert.equal(preview.comparisonFingerprint, 'first-snapshot');
-  assert.match(sync.querySelector('.db-sync-result summary').textContent, /待执行新增 49、更新 1、删除 1/);
+  assert.match(sync.querySelector('.db-sync-result summary').textContent, /待执行新增 2、更新 1、删除 0/);
   await click(sync, '读取差异详情');
-  assert.equal(firstCheck(sync).checked, false);
-  await click(sync, '下一页');
-  assert.equal(firstCheck(sync).checked, false);
-  await click(sync, firstCheck(sync));
-  assert.match(sync.querySelector('.db-sync-result summary').textContent, /待执行新增 50、更新 1、删除 1/);
-  await click(sync, '预览同步');
-  assert.deepEqual([...requests.at(-1).input.excludedDifferenceIds], ['insert-0'],
-    're-preview must retain a reselected row outside the operation sample');
-  await click(sync, '读取差异详情');
+  assert.equal(firstCheck(sync).checked, true);
+  assert.equal(sync.querySelectorAll('.db-difference-item input').length, 1);
 
   fingerprint = 'changed-snapshot';
   await click(sync, '更新');
   assert.match(sync.textContent, /请重新查询并确认选择/);
   assert.equal(button(sync, '开始同步').disabled, true);
   await click(sync, '预览同步');
-  assert.match(sync.textContent, /请核对新预览并重新勾选此表/);
+  assert.match(sync.textContent, /请返回对比页重新审批/);
   assert.equal(button(sync, '开始同步').disabled, true);
-  await click(sync, sync.querySelector('.db-sync-result-check'));
-  assert.equal(button(sync, '开始同步').disabled, false);
+  await act(() => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  assert.equal(firstCheck(compare).checked, false);
+  await click(compare, firstCheck(compare));
+  await click(compare, '进入同步预览');
+  await click(sync, '预览同步');
   assert.equal(finishRun, undefined);
   progress = { phase: 'checking', totalRows: 53, completedRows: 0, totalBatches: 3,
     checkedBatches: 1, concurrency: 1, rowsPerSecond: 0, bytesPerSecond: 0 };
   await click(sync, '开始同步');
+  await click(doc.querySelector('dialog'), '取消');
+  assert.equal(finishRun, undefined);
+  await click(sync, '开始同步');
   const confirmation = doc.querySelector('dialog p').textContent;
   assert.ok(confirmation.includes(expectedRoute.join(' → ') + '.resolved'));
   assert.match(confirmation, /orders → orders_copy/);
+  assert.match(confirmation, /匹配键字段 · id/);
   await click(doc, [...doc.querySelectorAll('button')].find((item) => item.textContent === '开始同步' && !item.disabled));
   assert.equal(typeof finishRun, 'function');
   await window.flush(async () => new Promise((resolve) => setTimeout(resolve, 600)));
@@ -191,4 +198,25 @@ test('comparison retains selections through sync handoff and renders live progre
   await act(() => pendingProgress({ ...job, status: 'running', progress }));
   assert.equal(sync.querySelector('progress').value, 53);
   assert.doesNotMatch(sync.querySelector('.db-sync-progress').textContent, /预计剩余/);
+
+  // A selection belongs to the exact comparison scope. Even when the
+  // fixture returns the same fingerprint, editing a key or endpoint must
+  // require the user to select rows again.
+  await fill(field(compare, '匹配键字段'), 'id');
+  assert.equal(button(compare, '进入同步预览'), undefined);
+  await act(() => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  assert.equal(firstCheck(compare).checked, false);
+  await click(compare, firstCheck(compare));
+  await fill(field(compare, 'Schema'), 'other_schema');
+  assert.equal(button(compare, '进入同步预览'), undefined);
+  await act(() => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  assert.equal(firstCheck(compare).checked, false);
+  await click(compare, firstCheck(compare));
+  await click(compare, '进入同步预览');
+  await click(sync, '预览同步');
+  assert.equal(button(sync, '开始同步').disabled, false);
+  await fill(field(sync, 'Schema'), 'another_schema');
+  assert.equal(button(sync, '开始同步').disabled, true);
+  assert.equal(field(sync, '源表').value, '');
+  assert.equal(button(sync, '预览同步').disabled, true);
 });

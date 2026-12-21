@@ -1,0 +1,23 @@
+.ops-memory-body {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  align-content: start;
+  gap: 10px;
+  padding: 8px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.ops-memory-fields {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  margin: 0;
+}
+.ops-memory-fields p { margin: 0; }
+.ops-memory-fields > label { display: grid; gap: 3px; }
+.ops-memory-fields .input { box-sizing: border-box; width: 100%; min-width: 0; }
+.ops-memory-fields fieldset { min-width: 0; margin: 0; border: 1px solid var(--border); }
+.ops-memory-fields > .btn { justify-self: start; white-space: normal; text-align: start; }
+.ops-memory-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.ops-memory-preview { padding: 8px; border: 1px solid var(--border); border-radius: 5px; }

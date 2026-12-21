@@ -1,0 +1,25 @@
+.ai-model-row, .ai-model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ai-model-row {
+  justify-content: space-between;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.ai-model-row > div { min-width: 0; }
+.ai-model-editor[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: hidden;
+}
+.ai-model-editor .modal-head { flex: none; }
+.ai-model-editor .modal-body { min-height: 0; }
+.ai-model-editor .field { margin-bottom: 12px; }
+.ai-model-editor .ai-key-link { align-self: flex-start; margin-top: 6px; }

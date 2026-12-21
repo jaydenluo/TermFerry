@@ -71,7 +71,7 @@ function useTransferRequest(workspaceId: string, visible: boolean, onBusyChange?
 
 function TransferFormat({ value, onChange, disabled }: { value: Format; onChange(value: Format): void; disabled: boolean }) {
   return <label className="db-transfer-field">{t('文件格式')}
-    <Dropdown inline value={value} disabled={disabled} aria-label={t('文件格式')} onValueChange={value => onChange(value as Format)}>
+    <Dropdown value={value} disabled={disabled} aria-label={t('文件格式')} onValueChange={value => onChange(value as Format)}>
       <option value="csv">CSV</option><option value="xlsx">Excel (.xlsx)</option>
       <option value="json">JSON</option><option value="sql">SQL</option>
     </Dropdown>
@@ -109,7 +109,7 @@ export function DatabaseExport({ workspaceId, visible, engine, sources, tableNam
     <div className="db-transfer-fields">
       <TransferFormat value={format} disabled={run.busy} onChange={setFormat} />
       {sources.length > 1 && <label className="db-transfer-field">{t('导出范围')}
-        <Dropdown inline aria-label={t('导出范围')} value={scope} onValueChange={setScope} disabled={run.busy}>
+        <Dropdown aria-label={t('导出范围')} value={scope} onValueChange={setScope} disabled={run.busy}>
           {sources.map(item => <option key={item.value} value={item.value} disabled={!item.data}>{item.label}</option>)}
         </Dropdown></label>}
       {format === 'sql' && <label className="db-transfer-field">{t('SQL 目标表')}
@@ -126,7 +126,6 @@ export function DatabaseExport({ workspaceId, visible, engine, sources, tableNam
 }
 
 type ImportProps = {
-  confirmApply?(count: number): Promise<boolean>;
   onBusyChange?: BusyListener;
   workspaceId: string; visible: boolean; target: TableTarget; engine: string; onImported(): void;
 };
@@ -138,7 +137,7 @@ export function DatabaseImport(props: ImportProps) {
   return <ImportPanel key={key} {...props} />;
 }
 
-function ImportPanel({ workspaceId, visible, target, engine, onImported, onBusyChange, confirmApply }: ImportProps) {
+function ImportPanel({ workspaceId, visible, target, engine, onImported, onBusyChange }: ImportProps) {
   const run = useTransferRequest(workspaceId, visible, onBusyChange);
   const [format, setFormat] = useState<Format>('csv');
   const [encoding, setEncoding] = useState('utf8');
@@ -192,7 +191,6 @@ function ImportPanel({ workspaceId, visible, target, engine, onImported, onBusyC
     setImported(undefined);
     setApprovedDigest('');
     try {
-      if (action === 'apply' && confirmApply && !await confirmApply(preview!.count)) return;
       if (run.current.current !== request) return;
       const response = await backend().ImportDatabaseData(workspaceId, path, {
         ...target, format, encoding, header, mapping, sourceColumns: metadata?.source ?? undefined, reviewOffset, reviewDigest: preview?.digest ?? '',
@@ -231,7 +229,7 @@ function ImportPanel({ workspaceId, visible, target, engine, onImported, onBusyC
     <div className="db-transfer-fields">
       <TransferFormat value={format} disabled={run.busy} onChange={value => { setFormat(value); resetMapping(); }} />
       {format !== 'xlsx' && <label className="db-transfer-field">{t('文件编码')}
-        <Dropdown inline aria-label={t('文件编码')} value={encoding} disabled={run.busy} onValueChange={value => { setEncoding(value); resetMapping(); }}>
+        <Dropdown aria-label={t('文件编码')} value={encoding} disabled={run.busy} onValueChange={value => { setEncoding(value); resetMapping(); }}>
           <option value="utf8">UTF-8</option><option value="gb18030">GB18030</option>
           <option value="utf16le">UTF-16 LE</option><option value="utf16be">UTF-16 BE</option>
         </Dropdown></label>}
@@ -248,7 +246,7 @@ function ImportPanel({ workspaceId, visible, target, engine, onImported, onBusyC
       {(engine === 'mysql' || engine === 'mariadb') && t('对非事务表的修改可能无法回滚。')}</p>}
     {!sql && metadata && <div className="db-transfer-fields db-transfer-mapping">
       {metadata.source?.map((column, index) => <label key={index} className="db-transfer-field">{column}
-        <Dropdown inline aria-label={t('映射源列 {0}', column)} value={mapping[index]} disabled={run.busy}
+        <Dropdown aria-label={t('映射源列 {0}', column)} value={mapping[index]} disabled={run.busy}
           onValueChange={value => { setMapping(current => current.map((old, i) => i === index ? value : old)); resetPreview(); }}>
           <option value="">{t('跳过此列')}</option>
           {(metadata.target ?? []).map(targetColumn => <option key={targetColumn.name} value={targetColumn.name}

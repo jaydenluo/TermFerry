@@ -41,6 +41,8 @@ type workspace struct {
 	serverID       string
 	transferTarget WorkspaceTransferTarget
 	disconnected   bool // protected by Service.wsMu
+	toolWatch      bool // protected by Service.wsMu
+	localOnly      bool // protected by Service.wsMu, blocks MCP/external grants
 	conn           *ssh.Client
 	sftp           *sshx.SFTPClient
 	auth           string
@@ -187,10 +189,17 @@ func (s *Service) WaitForWorkspaceDisconnect(workspaceID string) (error, bool) {
 	if err != nil {
 		return nil, false
 	}
-	err = ws.conn.Wait()
+	return s.waitForWorkspaceDisconnect(workspaceID, ws)
+}
+
+func (s *Service) waitForWorkspaceDisconnect(workspaceID string, ws *workspace) (error, bool) {
+	err := ws.conn.Wait()
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
-	ws.disconnected = true
+	if !ws.disconnected {
+		ws.disconnected = true
+		s.revokeWorkspaceToolsLocked(ws)
+	}
 	return err, s.workspaces[workspaceID] == ws
 }
 
@@ -201,6 +210,7 @@ func (s *Service) CloseWorkspace(workspaceID string) error {
 	delete(s.workspaces, workspaceID)
 	// 一并清掉该工作台的所有终端索引
 	if ok {
+		s.revokeWorkspaceToolsLocked(ws)
 		ws.mu.Lock()
 		for id := range ws.terminals {
 			delete(s.terminalIndex, id)

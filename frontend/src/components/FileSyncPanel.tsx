@@ -10,6 +10,7 @@ import ActionMenu from './ActionMenu';
 import { FileIcon, FolderIcon } from './FileIcons';
 import FileSyncDirection, { getSyncDirection, syncDirectionSettings } from './FileSyncDirection';
 import FileSyncTaskDialog, { newTask } from './FileSyncTaskDialog';
+import FileSyncUploadTree from './FileSyncUploadTree';
 import type { SyncTask } from './FileSyncTaskDialog';
 import type { ServerWithKeys } from '../types';
 import { useConfirmation } from './ConfirmationDialog';
@@ -229,7 +230,13 @@ function SyncChangeTable({ changes, directories, taskDirection, renderAction, re
   );
 }
 
-export default function FileSyncPanel({ servers, active }: { servers: ServerWithKeys[]; active: boolean }) {
+export default function FileSyncPanel({ servers, active, taskTarget, draftTarget, onDraftOpened }: {
+  servers: ServerWithKeys[];
+  active: boolean;
+  taskTarget?: { taskId: string; runId?: string };
+  draftTarget?: { serverId: string; path: string };
+  onDraftOpened?(): void;
+}) {
   const requestConfirmation = useConfirmation();
   const [tasks, setTasks] = useState<filesync.Task[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -243,6 +250,17 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [backups, setBackups] = useState<service.FileSyncBackup[]>([]);
+  const [backupError, setBackupError] = useState('');
+  const backupRuns = useMemo(() => {
+    const runs = new Map<string, service.FileSyncBackup[]>();
+    for (const backup of backups) {
+      const run = runs.get(backup.runId);
+      if (run) run.push(backup);
+      else runs.set(backup.runId, [backup]);
+    }
+    return Array.from(runs);
+  }, [backups]);
   const [rsyncHelp, setRsyncHelp] = useState<service.RsyncDependency>();
   const [installation, setInstallation] = useState<{ dependency: service.RsyncDependency; flow: string; cancelling: boolean }>();
   const installationCancelled = useRef(false);
@@ -260,12 +278,37 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
   const lastRun = useRef('');
   const runTask = useRef<string>();
   const listRevision = useRef(0);
+  const requestedTask = useRef<typeof taskTarget>();
+  const requestedRun = useRef<typeof taskTarget>();
+  const targetTaskRow = useRef<HTMLButtonElement>(null);
+  const targetProgress = useRef<HTMLElement>(null);
   const task = tasks.find(({ id }) => id === selectedId) ?? tasks[0];
   const taskId = task?.id;
   const previous = history?.taskId === taskId ? history?.result : undefined;
   const running = progress?.state === 'running';
+  const directUpload = !!(progress?.uploadDirectory || progress?.uploadFiles);
   const disabled = !!pending || running || confirmDeletion;
   const twoWay = task?.policy === 'two-way';
+  const canUploadDirectory = task && !twoWay && !task.left.needsLocalPath && !task.right.needsLocalPath &&
+    (task.direction === 'right' ? !task.left.serverId && !!task.right.serverId : !task.right.serverId && !!task.left.serverId);
+
+  useEffect(() => {
+    if (!active || !draftTarget) return;
+    setEditor({ ...newTask(), right: { serverId: draftTarget.serverId, path: draftTarget.path } });
+    onDraftOpened?.();
+  }, [active, draftTarget, onDraftOpened]);
+
+  useEffect(() => {
+    setBackups([]);
+    setBackupError('');
+    if (!active || !taskId) return;
+    let current = true;
+    void api.ListFileSyncBackups(taskId).then(
+      (items) => { if (current) setBackups(items ?? []); },
+      (failure) => { if (current) setBackupError(diagnostic(failure)); },
+    );
+    return () => { current = false; };
+  }, [active, taskId, running]);
   const changes = preview?.changes ?? [];
   const unresolved = changes.filter((change) => change.review && !Object.hasOwn(decisions, change.path)).length;
   const chosen = changes.filter((change) => selected.has(change.path));
@@ -399,6 +442,22 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
     setPreviewFilter('changes');
   }
 
+  useEffect(() => {
+    if (!active || !taskTarget || taskTarget === requestedTask.current || pending || confirmDeletion ||
+      !tasks.some(item => item.id === taskTarget.taskId)) return;
+    if (task?.id !== taskTarget.taskId) selectTask(taskTarget.taskId);
+    requestedTask.current = taskTarget;
+    targetTaskRow.current?.scrollIntoView({ block: 'nearest' });
+  }, [active, taskTarget, pending, confirmDeletion, tasks, task?.id]);
+
+  useEffect(() => {
+    if (!active || !taskTarget?.runId || taskTarget === requestedRun.current ||
+      taskTarget.runId !== progress?.id || task?.id !== taskTarget.taskId || !targetProgress.current) return;
+    requestedRun.current = taskTarget;
+    targetProgress.current.focus({ preventScroll: true });
+    targetProgress.current.scrollIntoView({ block: 'nearest' });
+  }, [active, taskTarget, task?.id, progress?.id]);
+
   async function perform(label: string, execute: () => Promise<void>) {
     if (action.current) return;
     action.current = true;
@@ -525,14 +584,15 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
 
   async function retryTransfer() {
     if (!progress?.retryable || !task) return;
-    await perform(t('正在重新比较并重试…'), async () => {
+    const retryLabel = t(directUpload ? '正在重试同步更新…' : '正在重新比较并重试…');
+    await perform(retryLabel, async () => {
       const flow = auth.begin();
       // Ignore the previous finished result while checking dependencies for this retry.
       authRun.current = { id: 'retry-' + flow, flow };
       let started = false;
       try {
         if (!await ensureRsync(task, flow)) return;
-        setPending(t('正在重新比较并重试…'));
+        setPending(retryLabel);
         const next = await api.RetryFileSync(progress.id, flow);
         authRun.current = { id: next.id, flow };
         runTask.current = task.id;
@@ -541,6 +601,50 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
         started = next.state === 'running';
       } finally {
         if (!started) { auth.stop(flow); authRun.current = undefined; }
+      }
+    });
+  }
+
+  function startUpload(selection: string | string[]) {
+    if (!task || !canUploadDirectory || disabled) return;
+    void perform(t('正在启动同步更新…'), async () => {
+      const flow = auth.begin();
+      let started = false;
+      authRun.current = { id: 'upload-' + flow, flow };
+      try {
+        if (!await ensureRsync(task, flow)) return;
+        setPending(t('正在启动同步更新…'));
+        const next = typeof selection === 'string'
+          ? await api.StartFileSyncUpload(task, selection, flow)
+          : await api.StartFileSyncFiles(task, selection, flow);
+        authRun.current = { id: next.id, flow };
+        runTask.current = task.id;
+        setProgress(next);
+        setPreview(undefined);
+        setScan(undefined);
+        started = true;
+      } finally {
+        if (!started) { auth.stop(flow); authRun.current = undefined; }
+      }
+    });
+  }
+
+  async function restoreBackup(backup: service.FileSyncBackup) {
+    if (!task || disabled) return;
+    if (!await requestConfirmation({
+      title: t('恢复远程文件'),
+      message: t('将「{0}」恢复到这次覆盖之前的版本。', backup.path),
+      actionLabel: t('恢复文件'),
+    })) return;
+    await perform(t('正在恢复远程文件…'), async () => {
+      const flow = auth.begin();
+      try {
+        await api.RestoreFileSyncBackup(task, backup.id, flow);
+        setPreview(undefined);
+        setScan(undefined);
+        setNotice(t('已恢复远程文件「{0}」。', backup.path));
+      } finally {
+        auth.stop(flow);
       }
     });
   }
@@ -600,6 +704,7 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                 : '';
               return (
                 <button type="button" className="sync-task" key={item.id} aria-pressed={task?.id === item.id}
+                  ref={item.id === taskTarget?.taskId ? targetTaskRow : undefined}
                   disabled={disabled} onClick={() => selectTask(item.id)}>
                   <span className="sync-task-heading">
                     <strong title={item.name}>{item.name}</strong>
@@ -695,6 +800,10 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                 <div className="btn-row sync-controls">{syncSelectedButton}</div>
                 <p className="sync-quiet">{t("新建同步任务后，即可比较目录并执行同步。")}</p>
               </div>
+            )}
+            {active && task && canUploadDirectory && (
+              <FileSyncUploadTree key={JSON.stringify([task.id, task.direction, task.left, task.right, task.include, task.exclude])}
+                task={task} disabled={disabled} onUpload={startUpload} onUploadFiles={startUpload} />
             )}
             {scan && task && (pending === "正在比较目录…" || !!error) && (
               <section className="sync-preview sync-scan-panel" aria-labelledby="sync-scan-title">
@@ -840,7 +949,7 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                 )}
               </section>
             )}
-            {!preview && previous?.comparedAt && pending !== "正在比较目录…" && (
+            {!preview && !(running && directUpload) && previous?.comparedAt && pending !== "正在比较目录…" && (
               <section className="sync-preview" aria-labelledby="sync-history-title">
                 <h2 id="sync-history-title">{t("上次比较结果")}</h2>
                 <p className="sync-quiet">
@@ -857,8 +966,11 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
               </section>
             )}
             {progress?.id && (running || (task && runTask.current === task.id)) && (
-              <section className="sync-preview">
-                <h2>{running ? t("正在同步") : t("最近执行结果")}</h2>
+              <section className="sync-preview" ref={targetProgress} tabIndex={-1}>
+                <h2>{running ? t(directUpload ? "正在同步更新" : "正在同步") : t("最近执行结果")}</h2>
+                {progress.uploadDirectory && (
+                  <div className="sync-quiet mono">{t('同步目录 {0}', progress.uploadDirectory === '.' ? t('任务根目录') : progress.uploadDirectory)}</div>
+                )}
                 <div role="status" className="sync-preview-tools">
                   <span>{(progress.paused && running ? t("暂停中，已开始的文件会先完成") : t(resultLabels[progress.state] ?? '—'))} · {progress.completed}/{progress.total} · {sizeLabel(progress.bytes)} / {sizeLabel(progress.totalBytes)}</span>
                   {!running && progress.retryable && <button type="button" className="btn btn-primary" disabled={disabled}
@@ -875,11 +987,31 @@ export default function FileSyncPanel({ servers, active }: { servers: ServerWith
                   <p className="sync-quiet">{t("请重新比较目录，确认尚未完成的变更。")}</p>
                 )}
                 {progress.current && <div className="sync-quiet mono">{progress.current}</div>}
-                {running && <progress max={progress.totalBytes || progress.total} value={progress.totalBytes ? progress.bytes : progress.completed} />}
+                {running && <progress max={progress.totalBytes || progress.total || 1}
+                  value={progress.total === 0 ? undefined : progress.totalBytes ? progress.bytes : progress.completed} />}
                 {progress.errors?.some((failure) => failure.includes('Permission denied (')) && (
                   <p className="alert alert-error">{t('SSH 登录认证失败，请检查登录账号和凭据。此错误发生在远程 rsync 启动之前。')}</p>
                 )}
                 {!!progress.errors?.length && <ul className="sync-errors">{progress.errors.map((failure, index) => <li key={index}>{diagnostic(failure)}</li>)}</ul>}
+              </section>
+            )}
+            {!!(backups.length || backupError) && (
+              <section className="sync-preview" aria-labelledby="sync-backups-title">
+                <h2 id="sync-backups-title">{t('覆盖备份记录')}</h2>
+                {backupError && <div role="alert">{backupError}</div>}
+                {!!backups.length && <div className="sync-backup-list">
+                  {backupRuns.map(([run, entries]) => (
+                    <details key={run} className="sync-backup-run">
+                      <summary>{new Date(entries[0].createdAt).toLocaleString(currentLanguage())}
+                        {' · '}{t('{0} 个文件', entries.length)}</summary>
+                      <ul>{entries.map((backup) => <li key={backup.id}>
+                        <span className="mono">{backup.path}</span>
+                        <button type="button" className="btn btn-ghost btn-sm" disabled={disabled}
+                          onClick={() => void restoreBackup(backup)}>{t('恢复文件')}</button>
+                      </li>)}</ul>
+                    </details>
+                  ))}
+                </div>}
               </section>
             )}
           </div>

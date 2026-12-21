@@ -103,6 +103,9 @@ export function DatabaseTunnel({ serverId, name, existing, children, onChange, o
           setError('');
           setAttempt(value => value + 1);
         }}>{t('重试连接')}</button>
-      </div> : <p role="status">{t('正在连接')} {name} · SSH…</p>}
+      </div> : <div className="workspace-connecting db-connecting" role="status">
+        <span className="workspace-connecting-icon" aria-hidden="true" />
+        <span className="workspace-connecting-text">{t('正在连接')} {name} · SSH…</span>
+      </div>}
   </div>;
 }

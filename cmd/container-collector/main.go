@@ -68,7 +68,13 @@ func run() error {
 		}
 		return saveConfig(config{interval, days, disk})
 	}
-	db, err := sql.Open("sqlite", "file:"+dataDir+"/metrics.db?_pragma=busy_timeout(3000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
+	dsn := "file:" + dataDir + "/metrics.db?_pragma=busy_timeout(3000)"
+	if len(os.Args) > 1 {
+		dsn += "&mode=ro"
+	} else {
+		dsn += "&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return err
 	}

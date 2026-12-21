@@ -19,6 +19,7 @@ import type {
 import ServerList from './components/ServerList';
 import type { ServerView } from './components/ServerList';
 import FileSyncPanel from './components/FileSyncPanel';
+import GlobalTaskCenter from './components/GlobalTaskCenter';
 import LogStream from './components/LogStream';
 import Sidebar from './components/Sidebar';
 import type { ViewMode } from './components/Sidebar';
@@ -53,6 +54,12 @@ import type { CommandLibrary } from './workspace/commandLibrary';
 import { readWorkspaceSession, saveWorkspaceSession } from './workspace/workspaceSession';
 import type { WorkspaceTab } from './workspace/workspaceSession';
 import './workspace/workspaceSession.css';
+import { AIWorkspace } from './workspace/AIWorkspace';
+import type { AIReference } from './workspace/AIWorkspace';
+import type { DiagnosticAction } from './workspace/diagnosticEvidence';
+import InspectionCenter, { sampleText } from './components/InspectionCenter';
+import type { InspectionRequest } from './components/InspectionCenter';
+import { DiagnoseInspection } from '../wailsjs/go/main/App';
 
 const DatabaseClient = React.lazy(() => import('./workspace/database/DatabaseWorkspace'));
 
@@ -181,6 +188,38 @@ function Inner() {
   };
 
   const [view, setView] = useState<ViewMode>('workspace');
+  const [keepDockerContext, setKeepDockerContext] = useState(false);
+  useLayoutEffect(() => {
+    if (view !== 'ai') setKeepDockerContext(view === 'containers');
+  }, [view]);
+  const [approvalCount, setApprovalCount] = useState(0);
+  const [taskTarget, setTaskTarget] = useState<{ id: string }>();
+  const [pendingChecks, setPendingChecks] = useState<InspectionRequest[]>([]);
+  const [inspectionRequest, setInspectionRequest] = useState<InspectionRequest>();
+  const [commandDraft, setCommandDraft] = useState<{ tabId: number; workspaceId: string; text: string }>();
+  const [reviews, setReviews] = useState<Record<string, string>>({});
+  const modelSettingsRequested = useRef(false);
+  useEffect(() => {
+    if (view !== 'settings' || !modelSettingsRequested.current) return;
+    modelSettingsRequested.current = false;
+    document.getElementById('ai-model-title')?.scrollIntoView({ block: 'start' });
+  }, [view]);
+
+  async function reviewInspection(id: string, request: InspectionRequest) {
+    const key = 'ai:' + id;
+    setReviews(current => ({ ...current, [key]: t('复测中…') }));
+    try {
+      const sample = await DiagnoseInspection(request.rule.id);
+      const comparison = t('执行前 {0}，复测 {1}', request.before, sampleText(sample));
+      setReviews(current => ({ ...current, [key]: comparison }));
+    } catch (error) {
+      const message = t('复测失败') + ' · ' + diagnostic(error);
+      setReviews(current => ({ ...current, [key]: message }));
+    }
+  }
+  const [inspectionAttention, setInspectionAttention] = useState(0);
+  const openAIPage = useCallback(() => setView('ai'), []);
+  const openInspectionPage = useCallback(() => setView('inspection'), []);
   const [logTab, setLogTab] = useState<'audit' | 'execution'>('audit');
   const [servers, setServers] = useState<ServerWithKeys[]>([]);
   const [savedGroups, setSavedGroups] = useState<string[]>([]);
@@ -384,6 +423,10 @@ function Inner() {
   const [databaseStartSlot, setDatabaseStartSlot] = useState<HTMLDivElement | null>(null);
   const [databaseTabSlot, setDatabaseTabSlot] = useState<HTMLDivElement | null>(null);
   const [databasePageTarget, setDatabasePageTarget] = useState<{ tabId: number; request?: DatabasePageRequest }>();
+  const [transferTaskTarget, setTransferTaskTarget] = useState<{ tabId: number; id: string }>();
+  const [syncTaskTarget, setSyncTaskTarget] = useState<{ taskId: string; runId?: string }>();
+  const [syncDraftTarget, setSyncDraftTarget] = useState<{ serverId: string; path: string }>();
+  const [diagnosticTarget, setDiagnosticTarget] = useState<{ tabId: number; action: DiagnosticAction }>();
   const connectionState = useCallback((id: string, state?: 'connecting' | 'failed') => {
     setConnectionStates(current => {
       const next = { ...current };
@@ -584,6 +627,49 @@ function Inner() {
     const host = databaseHosts.find(item => item.serverId === id);
     return { id, alias, workspaceId: (host && tunnelIds[host.id]) || (tab && connectedWorkspaceIds.current.get(tab.id)) };
   }).sort((a, b) => a.alias.localeCompare(b.alias, undefined, { numeric: true }));
+  const aiScope = databasePage ? 'database:' + (databasePageTab?.id ?? 0)
+    : (view === 'workspace' || view === 'containers') && currentWorkspace ? 'host:' + currentWorkspace.id : undefined;
+  const aiContexts = [
+    ...workspaceTabs.map(tab => ({
+      id: 'host:' + tab.id,
+      label: [tab.server.alias, tab.login?.username].filter(Boolean).join(' · '),
+      host: tab.server,
+      workspaceId: connectedWorkspaceIds.current.get(tab.id),
+    })),
+    { id: 'database:0', label: t('直连与本机数据库') },
+    ...databaseHosts.flatMap(tab => {
+      const server = serversById.get(tab.serverId);
+      return server ? [{ id: 'database:' + tab.id, label: t('数据库') + ' · ' + server.alias }] : [];
+    }),
+  ];
+  const aiHosts: AIReference[] = servers.map(server => ({
+    id: 'host:' + server.id, kind: 'host', name: server.alias, source: server.host,
+  }));
+  function navigateDiagnostic(action: DiagnosticAction) {
+    const unavailable = () => {
+      toast.error(t('证据对应的连接已不可用，请重新连接后采集证据。'));
+      return false;
+    };
+    if (action.kind === 'database' || action.kind === 'compare') {
+      const source = action.kind === 'compare' ? action.source : action.endpoint;
+      const matching = (endpoint: typeof source) => Object.entries(databaseWorkspaces).find(([, workspace]) =>
+        workspace.workspaceId === endpoint.workspaceId && workspace.endpoints.some(profile => profile.profileId === endpoint.connectionId));
+      const location = matching(source);
+      if (!location || (action.kind === 'compare' && !matching(action.target))) return unavailable();
+      const tabId = Number(location[0]);
+      setDatabasePageTarget({ tabId, request: { action: 'diagnostic', target: action } });
+      setDatabaseDirectorySelection(source.connectionId);
+      setView('databases');
+      return true;
+    }
+    const tab = workspaceTabs.find(item => item.serverId === action.serverId &&
+      connectedWorkspaceIds.current.get(item.id) === action.workspaceId);
+    if (!tab) return unavailable();
+    setDiagnosticTarget({ tabId: tab.id, action });
+    setWorkspaceSession(current => ({ ...current, activeId: tab.id }));
+    setView(action.kind === 'logs' || action.kind === 'trend' ? 'containers' : 'workspace');
+    return true;
+  }
   const macTitleBar = /Mac/.test(navigator.platform);
   const windowsTitleBar = /^Win/.test(navigator.platform);
   return (
@@ -651,9 +737,49 @@ function Inner() {
           version={info?.version}
           workspaceCount={workspaceTabs.length}
           runningTaskCount={tasks.filter((task) => task.state === 'running').length}
+          inspectionAttention={inspectionAttention} approvalCount={approvalCount}
           onViewChange={setView}
         />
         <main className="app-content" data-no-drag>
+        <AIWorkspace source={aiScope} contexts={aiContexts} active={view === 'ai'}
+          onOpen={openAIPage} hosts={aiHosts} onNavigate={navigateDiagnostic}
+          pendingChecks={pendingChecks} onInspect={request => setInspectionRequest({ ...request })}
+          inspectionRequest={inspectionRequest} reviews={reviews} onReview={reviewInspection}
+          onSettings={() => { modelSettingsRequested.current = true; setView('settings'); }}
+          onTask={id => { setTaskTarget({ id }); setView('tasks'); }}
+          onCommand={(workspaceId, text) => {
+            const tab = workspaceTabs.find(tab => connectedWorkspaceIds.current.get(tab.id) === workspaceId);
+            if (!tab) return toast.error(t('原工作台已断开连接。'));
+            setCommandDraft({ tabId: tab.id, workspaceId, text });
+            activateWorkspace(tab);
+          }}
+          taskPage={grants => <GlobalTaskCenter grants={grants} onNavigate={navigateDiagnostic} servers={servers}
+            active={view === 'tasks'} target={taskTarget} onAttention={setApprovalCount} reviews={reviews}
+            onTransfer={job => {
+              const tab = workspaceTabs.find(item => connectedWorkspaceIds.current.get(item.id) === job.workspaceId);
+              if (!tab) return false;
+              setTransferTaskTarget({ tabId: tab.id, id: job.id });
+              activateWorkspace(tab);
+              return true;
+            }}
+            onSync={(taskId, runId) => {
+              setSyncTaskTarget({ taskId, runId });
+              setView('sync');
+            }}
+            onBackup={jobId => {
+              setDatabasePageTarget({ tabId: 0, request: { action: 'backup-history', jobId } });
+              setDatabaseDirectorySelection(undefined);
+              setView('databases');
+            }} />}>
+          <InspectionCenter onPending={setPendingChecks} servers={servers} active={view === 'inspection'}
+            onAnalyze={request => { setInspectionRequest(request); setView('ai'); }}
+            onTerminal={serverId => {
+              const tab = workspaceTabs.find(item => item.serverId === serverId && !item.login);
+              if (tab) activateWorkspace(tab);
+              else if (serversById.has(serverId)) openWorkspace(serverId);
+              else toast.error(t('服务器已不可用'));
+            }}
+            onOpen={openInspectionPage} onAttentionChange={setInspectionAttention} />
           {(view === 'workspace' || databasePage || databaseHosts.length > 0 || databaseWorkspaces[0] || databasePageTarget?.tabId === 0 || workspaceTabs.length > 0) && (
             <div ref={databaseLayoutRef} data-directory-collapsed={hasDatabasePane && (directoryCollapsed || maximized)} className={`workspace-area${databasePage ? ' database-page-layout' : ''}`}
               style={databasePage ? { '--db-directory-width': `${directoryWidth}px` } as React.CSSProperties : undefined}
@@ -828,6 +954,9 @@ function Inner() {
                     login={login}
                     takePassword={takePassword}
                     connectRequest={containerConnectRequest?.tabId === id ? containerConnectRequest.sequence : undefined}
+                    diagnosticRequest={diagnosticTarget?.tabId === id ? diagnosticTarget.action : undefined}
+                    commandDraft={commandDraft?.tabId === id ? commandDraft : undefined}
+                    transferRequest={transferTaskTarget?.tabId === id ? transferTaskTarget : undefined}
                     onWorkspaceConnectionChange={(workspaceId) => {
                       if (workspaceId) connectedWorkspaceIds.current.set(id, workspaceId);
                       else connectedWorkspaceIds.current.delete(id);
@@ -839,6 +968,10 @@ function Inner() {
                       }
                     }}
                     onConnected={rememberServer}
+                    onCreateSyncTask={(path) => {
+                      setSyncDraftTarget({ serverId: server.id, path });
+                      setView('sync');
+                    }}
                     onDefaultPathChange={async () => { await refreshServers(); }}
                     onOpenContainers={() => setView('containers')}
                     onNotify={(kind, msg) => (kind === 'success' ? toast.success(msg) : toast.error(msg))}
@@ -881,8 +1014,8 @@ function Inner() {
                   </button>
                   <ActionMenu label={t("更多")}>
                     <button onClick={refreshAll}>{t("刷新列表")}</button>
-                    <button onClick={() => setShowImport(true)}>{t("批量导入")}</button>
                   </ActionMenu>
+                  <button className="btn btn-ghost" onClick={() => setShowImport(true)}>{t("批量导入")}</button>
                   <button className="btn btn-primary" onClick={() => addServer()}>{t("添加服务器")}</button>
                 </div>
               }
@@ -916,8 +1049,11 @@ function Inner() {
             />
           </section>
 
-          {view === 'containers' && currentWorkspace && (
-            <DockerDashboard serverId={currentWorkspace.server.id} onBack={() => setView('workspace')}
+          {(view === 'containers' || view === 'ai' && keepDockerContext) && currentWorkspace && (
+            <DockerDashboard visible={view === 'containers'} serverId={currentWorkspace.server.id} source={currentWorkspace.server.alias} onBack={() => setView('workspace')}
+              diagnosticRequest={diagnosticTarget?.tabId === currentWorkspace.id &&
+                (diagnosticTarget.action.kind === 'logs' || diagnosticTarget.action.kind === 'trend') ? diagnosticTarget.action : undefined}
+              onDismissDiagnostic={() => setDiagnosticTarget(undefined)}
               onConnect={() => connectContainerWorkspace(currentWorkspace)}
               operation={collector.operations[currentWorkspace.server.id]}
               onConfigure={(workspaceId, interval, days, diskIO) =>
@@ -928,7 +1064,8 @@ function Inner() {
             <KeyManager keys={keys} onRefresh={refreshData} onShowServers={() => setView('servers')} />
           )}
 
-          <FileSyncPanel servers={servers} active={view === 'sync'} />
+          <FileSyncPanel servers={servers} active={view === 'sync'} taskTarget={syncTaskTarget}
+            draftTarget={syncDraftTarget} onDraftOpened={() => setSyncDraftTarget(undefined)} />
 
 
           {view === 'settings' && (
@@ -977,7 +1114,15 @@ function Inner() {
               </div>
               <div className="logs-content" id="logs-audit-panel" role="tabpanel"
                 aria-labelledby="logs-audit-tab" hidden={logTab !== 'audit'}>
-                {logTab === 'audit' && <AuditPanel logs={audit} onRefresh={refreshAudit} />}
+                {logTab === 'audit' && <AuditPanel logs={audit} onRefresh={refreshAudit} onClear={async () => {
+                  try {
+                    await AppAPI.ClearHistory();
+                    setLogs([]);
+                    await refreshAudit();
+                  } catch (error) {
+                    toast.error(diagnostic(error));
+                  }
+                }} />}
               </div>
               <div className="logs-content" id="logs-execution-panel" role="tabpanel"
                 aria-labelledby="logs-execution-tab" hidden={logTab !== 'execution'}>
@@ -997,6 +1142,7 @@ function Inner() {
           )}
           <SponsorCard page={view === 'servers' || view === 'sync' || (view === 'workspace' &&
             !currentWorkspace?.started) ? view : undefined} />
+        </AIWorkspace>
         </main>
       </div>
 
@@ -1050,12 +1196,8 @@ function Inner() {
 
       {showImport && (
         <ImportDialog
-          vaultOk={info?.vaultOk ?? false}
           onClose={() => setShowImport(false)}
-          onImported={async () => {
-            setShowImport(false);
-            await refreshAll();
-          }}
+          onImported={async () => { await refreshAll(); }}
         />
       )}
     </div>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -85,8 +86,16 @@ func TestSavedDatabaseProfilesCanBeManagedWithoutSSH(t *testing.T) {
 	}
 	profile, err := svc.CreateDatabaseProfile(server.ID, DatabaseConnectionInput{
 		Profile:  DatabaseProfile{Name: "Original", Engine: DatabasePostgres, Username: "reader"},
-		Password: "fixture-password", RememberPassword: true,
+		Password: "fixture-password", RememberPassword: false,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Older clients persisted this optional flag inside the profile JSON.
+	if _, err := svc.db.SQL().Exec("UPDATE database_profiles SET profile=json_set(profile, '$.confirmWrites', json('true')) WHERE id=?", profile.ID); err != nil {
+		t.Fatal(err)
+	}
+	profile, err = svc.databaseProfile(server.ID, profile.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +103,10 @@ func TestSavedDatabaseProfilesCanBeManagedWithoutSSH(t *testing.T) {
 	profile, err = svc.UpdateSavedDatabaseProfile(server.ID, DatabaseConnectionInput{Profile: profile, RememberPassword: true})
 	if err != nil || profile.Name != "Edited offline" || !profile.HasPassword {
 		t.Fatalf("edit offline: %+v, %v", profile, err)
+	}
+	var stored string
+	if err := svc.db.SQL().QueryRow("SELECT profile FROM database_profiles WHERE id=?", profile.ID).Scan(&stored); err != nil || strings.Contains(stored, "confirmWrites") {
+		t.Fatalf("obsolete confirmation setting persisted after editing: %v", err)
 	}
 	if password, err := svc.GetSavedDatabaseProfilePassword(server.ID, profile.ID); err != nil || password != "fixture-password" {
 		t.Fatal("edit should preserve the locally saved password", err)
@@ -184,7 +197,7 @@ func TestDatabaseProfilesLocalPasswordAndExport(t *testing.T) {
 		t.Fatalf("saved profile failed: %+v, %v", saved, err)
 	}
 	var payload, password string
-	if err := svc.db.SQL().QueryRow("SELECT profile, password FROM database_profiles WHERE id=?", saved.ID).Scan(&payload, &password); err != nil || strings.Contains(payload, secret) || password != secret {
+	if err := svc.db.SQL().QueryRow("SELECT profile, hex(password) FROM database_profiles WHERE id=?", saved.ID).Scan(&payload, &password); err != nil || strings.Contains(payload, secret) || password == "" || strings.Contains(password, strings.ToUpper(fmt.Sprintf("%x", secret))) {
 		t.Fatalf("unexpected persisted profile or error: %v", err)
 	}
 	if value, err := svc.GetSavedDatabasePassword("fixture", saved.ID); err != nil || value != secret {

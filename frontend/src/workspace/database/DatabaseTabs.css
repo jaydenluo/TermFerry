@@ -7,24 +7,12 @@
 }
 .db-compact-head .db-mode-switch, .db-compact-head .db-mode-switch > .dropdown { display: contents; }
 .db-compact-head .db-mode-switch .dropdown-field { width: 78px; margin-block: 4px; }
-.db-compact-head .db-mode-switch .dropdown-options-inline {
-  order: 1;
-  flex: 1 0 100%;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr));
-  margin: 0 0 6px;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font-size: 12px;
-}
-.db-compact-head .dropdown-options-inline [role=option] { padding: 6px 9px; }
-.db-compact-head .dropdown-options-inline [role=option][aria-disabled=true] { grid-column: 1 / -1; opacity: 1; border-radius: 0; }
-.db-compact-head .dropdown-options-inline [role=option]:not([aria-disabled]):hover { color: var(--accent); }
+.db-compact-head .dropdown-options [role=option] { padding: 6px 9px; }
+.db-compact-head .dropdown-options [role=option][aria-disabled=true] { opacity: 1; border-radius: 0; }
+.db-compact-head .dropdown-options [role=option]:not([aria-disabled]):hover { color: var(--accent); }
 .db-compact-head .dropdown-control { min-height: 26px; height: 26px; font-size: 12px; }
-.db-compact-head .dropdown-options-inline [aria-disabled=true]:first-child { display: none; }
-.db-compact-head .dropdown-options-inline [aria-disabled=true] {
+.db-compact-head .dropdown-options [aria-disabled=true]:first-child { display: none; }
+.db-compact-head .dropdown-options [aria-disabled=true] {
   border-top: 1px solid var(--border);
   color: var(--text-3);
   font-size: 11px;
@@ -51,7 +39,6 @@
 }
 .db-status-target { flex: 1; min-width: 50px; overflow: hidden; text-overflow: ellipsis; }
 .db-status-bar .btn { border-color: transparent; background: transparent; flex: none; min-height: 22px; padding: 2px 5px; font-size: 11px; }
-.db-tool-jobs { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; font-size: 12px; color: var(--text-2); }
 .db-global-tabs, .db-directory-entry, .db-view-tabs, .db-mode-switch, .db-object, .db-list-object {
   user-select: none;
   -webkit-user-select: none;
@@ -73,7 +60,6 @@
 .db-toolbar-slot .db-view-tabs > button:not(.db-grid-tool) + .db-grid-tool { margin-inline-start: 8px; }
 .db-workspace .db-compact-head .dropdown-control { border-color: transparent; background: transparent; }
 .db-workspace .db-compact-head .dropdown-control:hover { background: var(--hover); }
-.db-workspace .db-tool-jobs { padding: 4px 0 8px; }
 .db-workspace { container-type: inline-size; }
 @container (max-width: 675px) {
   .db-toolbar-slot .db-grid-tool span { display: none; }

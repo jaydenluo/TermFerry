@@ -136,7 +136,7 @@
 .container-page-header h1 span { margin-inline-start: 8px; color: var(--text-3); font: 13px var(--mono); }
 .container-page-controls, .container-host-status { flex-wrap: wrap; }
 .container-control { gap: 6px; color: var(--text-2); font-size: 12px; }
-.container-control select { width: auto; max-width: min(280px, 55vw); }
+.container-list-toolbar .container-control .dropdown { width: 96px; }
 .container-host-status {
   justify-content: flex-end;
   gap: 4px 12px;
@@ -339,11 +339,6 @@
 .container-chart-picker summary { cursor: pointer; list-style: none; }
 .container-chart-picker summary::-webkit-details-marker { display: none; }
 .container-chart-picker-menu {
-  position: absolute;
-  z-index: 4;
-  inset-block-start: calc(100% + 6px);
-  inset-inline-start: 0;
-  width: min(360px, 70vw);
   padding: 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -358,7 +353,6 @@
   gap: 8px;
 }
 
-.container-chart-picker-options { max-height: min(320px, 45vh); overflow: auto; }
 .container-chart-picker-options label { padding: 5px 3px; cursor: pointer; }
 .container-chart-picker-options label:hover { background: var(--panel-2); }
 .container-chart-picker-options i { width: 8px; height: 8px; border-radius: 50%; flex: none; }

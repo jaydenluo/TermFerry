@@ -46,7 +46,10 @@ export const MOCK_BACKEND = `
   const tasks = [{ id: 't1', kind: 'provision', state: 'running', total: 12, completed: 7, failed: 1, startedAt: now, endedAt: null, summary: '' }];
 
   const groups = [];
+  let mcpEnabled = false;
   const api = {
+    GetMCPStatus: async () => ({enabled:mcpEnabled, sessions:[], workspaces:[], audit:[]}),
+    SetMCPEnabled: async (enabled) => { mcpEnabled = enabled; },
     GetServerMonitors: async (ids) => ids.map(serverId => ({ serverId, error: '暂无指标' })),
     ProbeServerLatency: async (ids) => ids.map((serverId, index) => ({ serverId, millis: 29 + index * 10 })),
     SetWindowAppearance: async () => {},
@@ -109,6 +112,22 @@ export const MOCK_BACKEND = `
     SetSchedule: async () => {},
     RecentLogs: async () => logs,
     RecentAudit: async () => audit,
+    ClearHistory: async () => { audit.splice(0); logs.splice(0); },
+    GetAIPolicy: async () => ({daily: '', perTask: '', rates: [], routes: []}),
+    AIUsage: async () => [],
+    ListAIModels: async () => [],
+    RevealAIModelKey: async () => "",
+    RevealProxyPassword: async () => "",
+    ListAgentTasks: async () => [],
+    SearchOpsMemories: async () => [],
+    ProjectLocalOnly: async () => false,
+    SetProjectLocalOnly: async () => { throw new Error('项目外发限制仅在桌面应用中可用'); },
+    GetOpsReleaseBackupRule: async () => null,
+    SaveOpsMemory: async () => { throw new Error('运维记忆仅在桌面应用中可用'); },
+    PreviewOpsReleaseBackupRule: async () => { throw new Error('生产发布规则仅在桌面应用中可用'); },
+    SaveAIModel: async () => { throw new Error('模型设置仅在桌面应用中可用'); },
+    DiscoverGPTModels: async () => { throw new Error('模型设置仅在桌面应用中可用'); },
+    ConversationModelCatalog: async () => [],
     VaultAvailable: async () => true,
     SavePassword: async () => {},
     ForgetPassword: async () => {},

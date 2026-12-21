@@ -1,3 +1,4 @@
+const { assertAnchoredPopup } = require('./anchored-popup.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { buildSync } = require('esbuild');
@@ -17,20 +18,33 @@ test('database navigation owns SSH independently and preserves tabs across serve
   const initialize = () => {
     localStorage.setItem('termferry.language','zh-CN');
     const servers = ['East','West'].map(id=>({id,alias:id,user:'admin',host:'localhost',port:22,connection:{},keys:[]}));
-    const profiles = servers.map(({id})=>({id,serverId:id,name:id+' DB',database:'shop',engine:'mysql',host:'localhost',port:3306,transport:'tcp',username:'sales',hasPassword:true,environment:'test'}));
+    const profiles = servers.map(({id})=>({id,serverId:id,name:id+' DB',database:'shop',engine:id==='East'?'postgres':'mysql',host:'localhost',port:3306,transport:'tcp',username:'sales',hasPassword:true,environment:'test'}));
     window.calls = [];
     window.runtime = new Proxy({EventsOnMultiple:()=>()=>{}}, {get:(obj,key)=>obj[key]||(()=>{})});
     const app = {
       ListServers:()=>servers, GetAppInfo:()=>({version:'test'}), GetSchedule:()=>({}),
       ListSavedDatabaseProfiles:()=>profiles, ListDatabaseProfiles:()=>profiles,
       OpenDatabaseTunnel:server=>({workspaceId:'ssh-'+server}),
-      OpenDatabaseConnection:()=>({version:'8.0',database:'shop'}),
-      ListDatabaseCatalog:()=>({database:'shop',databases:['shop', ...Array.from({length:12}, (_, i) => 'db_' + i)],tables:[{name:'orders',kind:'TABLE',schema:'shop'}]}),
+      OpenDatabaseConnection:async(workspace)=>{
+        if (workspace==='ssh-East' && window.deferDatabaseConnection) {
+          window.deferDatabaseConnection=false;
+          await new Promise((resolve,reject)=> {window.finishDatabaseConnection=resolve; window.failDatabaseConnection=reject;});
+        }
+        return {version:'8.0',database:'shop'};
+      },
+      ListDatabaseCatalog:(workspace,input)=>{
+        const database=input.database||'shop';
+        const pg=workspace==='ssh-East';
+        const schema=pg?(input.schema||'public'):database;
+        return {database,schema,databases:['shop', ...Array.from({length:12}, (_, i) => 'db_' + i)],
+          schemas:pg?['public','analytics']:[],tables:[{name:'orders',kind:'TABLE',schema},
+            ...(pg?[{name:'report',kind:'MATERIALIZED VIEW',schema}]:[])]};
+      },
       GetDatabaseTableStructure:()=>({columns:[],indexes:[],constraints:[]}),
       PreviewDatabaseTable:id=>({columns:[{name:'id',type:'int'},{name:'source',type:'text'}],rows:[['1',id]]}),
     };
     window.go={main:{App:new Proxy(app,{get:(obj,key)=>async(...args)=>{
-      window.calls.push([key,args[0]]);
+      window.calls.push([key,args[0],args[1]]);
       return obj[key] ? obj[key](...args) : [];
     }})}};
   };
@@ -49,18 +63,100 @@ test('database navigation owns SSH independently and preserves tabs across serve
     const dialog = page.locator('.db-profile-dialog');
     await dialog.locator('input:focus').waitFor();
     assert.equal(await dialog.locator('[name=database-transport]:checked').inputValue(), 'direct');
+    const typeControl = dialog.getByRole('combobox', {name:'数据库类型'});
+    const engineOptions = dialog.getByRole('listbox', {name:'数据库类型'});
+    const connectionName = dialog.getByRole('textbox', {name:'连接名称'});
+    assert.equal(await dialog.locator('.db-transport-option svg').count(), 4);
+    for (const [width, height, columns] of [[1240,760,5], [420,480,3]]) {
+      await page.setViewportSize({width,height});
+      const methods = await dialog.locator('.db-transport-option').evaluateAll(options => options.map(option => {
+        const { top, right, left } = option.getBoundingClientRect();
+        return { top, right, left };
+      }));
+      assert.equal(methods.length, 4);
+      assert.ok(methods.every((option, index) => option.top === methods[0].top &&
+        (index === 0 || option.left >= methods[index - 1].right)));
+      const fields = dialog.locator('.db-form-grid > .field:visible').filter({has:dialog.locator('.field-label')});
+      const alignment = await fields.evaluateAll(rows => rows.map(row => {
+        const label = row.querySelector('.field-label').getBoundingClientRect();
+        const control = row.querySelector('.dropdown-control, .pw-field, input:not([type=radio]), .db-transport-options').getBoundingClientRect();
+        return { label: label.right, input: control.left, aligned: label.top < control.bottom && label.bottom > control.top };
+      }));
+      assert.ok(alignment.every(row => row.label <= row.input && row.aligned));
+      assert.ok(alignment.every(row => Math.abs(row.input - alignment[0].input) < 1));
+      const before = await connectionName.boundingBox();
+      const triggerWidth = (await typeControl.boundingBox()).width;
+      assert.ok(triggerWidth <= 174 && triggerWidth < before.width);
+      await typeControl.click();
+      await engineOptions.waitFor();
+      assert.equal(await engineOptions.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length), columns);
+      assert.equal(await engineOptions.getByRole('option').count(), 10);
+      assert.equal(await engineOptions.locator('.db-engine-icon').count(), 10);
+      assert.deepEqual(await connectionName.boundingBox(), before);
+      await assertAnchoredPopup(typeControl, engineOptions);
+      assert.ok((await engineOptions.boundingBox()).width > triggerWidth);
+      if (process.env.TERMFERRY_ENGINE_SCREENSHOT) await page.screenshot({path:process.env.TERMFERRY_ENGINE_SCREENSHOT + '-' + width + '.png'});
+      await engineOptions.getByRole('option', {name:'PostgreSQL'}).click();
+      await engineOptions.waitFor({state:'hidden'});
+      assert.equal(await typeControl.locator('.db-engine-icon').getAttribute('data-engine'), 'postgres');
+      assert.equal(await connectionName.locator('..').locator('.db-engine-icon').count(), 0);
+      const help = dialog.getByRole('button', {name:'比较连接方式'});
+      await help.scrollIntoViewIfNeeded();
+      const transport = dialog.getByRole('radiogroup', {name:'连接方式'});
+      const transportBefore = await transport.boundingBox();
+      await help.click();
+      const helpPopup = dialog.getByRole('region', {name:'比较连接方式'});
+      await assertAnchoredPopup(help, helpPopup, transport, transportBefore);
+      await page.keyboard.press('Escape');
+      await helpPopup.waitFor({state:'hidden'});
+    }
+    const environments = dialog.getByRole('group', {name:'连接环境'});
+    const production = environments.getByRole('button', {name:'生产',exact:true});
+    await production.click();
+    assert.equal(await production.getAttribute('aria-pressed'), 'true');
+    assert.equal(await environments.locator('[aria-pressed=true]').count(), 1);
+    assert.equal(await dialog.getByRole('checkbox', {name:'写入前确认'}).count(), 0);
+    await page.setViewportSize({width:1240,height:760});
+    await typeControl.click();
+    await page.keyboard.press('Escape');
+    await engineOptions.waitFor({state:'hidden'});
     await page.keyboard.press('Escape');
     await dialog.waitFor({state:'hidden'});
-    await start.getByRole('button', {name:'从服务器发现'}).click();
-    await page.locator('.db-discovery-list').getByText('East').waitFor();
+    const discoverFromStart = start.getByRole('button', {name:'从服务器发现'});
+    const startBefore = await start.boundingBox();
+    await discoverFromStart.click();
+    const startPopup = page.locator('.db-discovery-list');
+    await startPopup.getByText('East').waitFor();
+    await assertAnchoredPopup(discoverFromStart, startPopup, start, startBefore);
     await page.keyboard.press('Escape');
-    await page.locator('.db-discovery-list').waitFor({state:'hidden'});
+    await startPopup.waitFor({state:'hidden'});
     const connectionSearch = page.getByLabel('搜索数据库连接');
     await connectionSearch.fill('no-such-server');
     await page.locator('.db-clear-search').click();
     assert.equal(await connectionSearch.inputValue(), '');
     for(const name of ['East','West']){
+      if (name==='East') await page.evaluate(()=>window.deferDatabaseConnection=true);
       await page.locator('.db-directory-entry').filter({hasText:name}).dblclick();
+      if (name==='East') {
+        const state = page.locator('.db-connection-state:visible');
+        const loading = state.getByRole('status');
+        await loading.waitFor();
+        const [area, indicator] = await Promise.all([state.boundingBox(), loading.boundingBox()]);
+        assert.ok(Math.abs(area.x+area.width/2-indicator.x-indicator.width/2)<2);
+        assert.ok(Math.abs(area.y+area.height/2-indicator.y-indicator.height/2)<2);
+        await loading.locator('.workspace-connecting-icon').waitFor();
+        assert.equal(await state.getByRole('button',{name:'连接数据库'}).count(),0);
+        await page.waitForFunction(()=>typeof window.failDatabaseConnection==='function');
+        await page.evaluate(()=>window.failDatabaseConnection(new Error('fixture connection failure')));
+        const connect = state.getByRole('button',{name:'连接数据库'});
+        await connect.waitFor();
+        assert.equal(await state.locator('.pw-field').count(),0);
+        assert.equal(await state.getByText('密码已保存在本机').count(),0);
+        assert.equal(await state.getByRole('button',{name:'输入其他密码'}).count(),0);
+        assert.match(await state.getByRole('alert').textContent(),/fixture connection failure/);
+        await connect.click();
+      }
+      await page.locator('.db-directory-catalog:visible details[data-group="TABLE"] > summary').click();
       await page.locator('.db-object:visible').first().dblclick();
       await page.locator('.db-grid:visible').filter({hasText:'ssh-'+name}).first().waitFor();
     }
@@ -92,6 +188,15 @@ test('database navigation owns SSH independently and preserves tabs across serve
     }
     if(process.env.TERMFERRY_SCREENSHOT) await page.screenshot({path:process.env.TERMFERRY_SCREENSHOT});
     const catalog = page.locator('.db-directory-catalog');
+    await page.getByRole('button', {name:'收起连接 East DB'}).click();
+    await catalog.waitFor({state:'hidden'});
+    await page.getByRole('button', {name:'展开连接 East DB'}).click();
+    await catalog.waitFor({state:'visible'});
+
+    const openTables = async () => {
+      const group = catalog.locator('details[data-group="TABLE"]');
+      if (!(await group.evaluate(element => element.open))) await group.locator('summary').click();
+    };
     const searchToggle = catalog.getByRole('button', {name:'筛选对象',exact:true});
     const objectFilter = catalog.getByRole('textbox', {name:'筛选对象'});
     await objectFilter.waitFor({state:'hidden'});
@@ -102,6 +207,8 @@ test('database navigation owns SSH independently and preserves tabs across serve
     await objectFilter.press('Escape');
     await objectFilter.waitFor({state:'hidden'});
     assert.equal(await searchToggle.evaluate(el => el === document.activeElement), true);
+    assert.equal(await catalog.locator('details[data-group="TABLE"]').evaluate(element => element.open), false);
+    await openTables();
     await catalog.getByRole('button', {name:'表 orders',exact:true}).waitFor();
     const toggle = page.locator('.db-tree-toggle');
     const filter = page.getByLabel('搜索数据库连接');
@@ -145,6 +252,7 @@ test('database navigation owns SSH independently and preserves tabs across serve
     await view('结构').click();
     await page.locator('.db-open-tab:has([aria-pressed=true]) .db-open-tab-close').click();
     await view('结构').waitFor({state:'hidden'});
+    await openTables();
     await catalog.getByRole('button', {name:'表 orders',exact:true}).dblclick();
     assert.equal(await view('结构').getAttribute('aria-pressed'), 'true');
     await page.locator('.db-open-tab-label[aria-pressed=false]').click();
@@ -155,24 +263,26 @@ test('database navigation owns SSH independently and preserves tabs across serve
     const discover = page.getByRole('button',{name:'发现数据库',exact:true});
     for (const width of [1240,680]) {
       await page.setViewportSize({width,height:620});
+      await discover.scrollIntoViewIfNeeded();
+      const filterBefore = await filter.boundingBox();
       await discover.click();
       const list = page.locator('.db-discovery-list');
-      const box = await list.boundingBox();
-      const trigger = await discover.boundingBox();
-      assert.ok(trigger.y + trigger.height <= box.y && box.y + box.height <= (await filter.boundingBox()).y);
+      await assertAnchoredPopup(discover, list, filter, filterBefore);
       await page.keyboard.press('Escape');
       await list.waitFor({state:'hidden'});
-      const database = catalog.getByRole('combobox', {name:'数据库',exact:true});
+      const database = catalog.getByRole('button', {name:'数据库 shop',exact:true});
+      await database.scrollIntoViewIfNeeded();
+      assert.equal(await database.getAttribute('aria-expanded'), 'true');
+      const schema = catalog.getByRole('button', {name:'Schema public',exact:true});
+      await schema.click();
+      assert.equal(await schema.getAttribute('aria-expanded'), 'false');
+      await schema.click();
+      assert.equal(await schema.getAttribute('aria-expanded'), 'true');
+      await catalog.locator('details[data-group="MATERIALIZED VIEW"]').waitFor();
       await database.click();
-      const options = catalog.getByRole('listbox');
-      await options.waitFor();
-      const menu = await options.boundingBox();
-      const control = await database.boundingBox();
-      const actions = await catalog.locator('.db-catalog-toolbar').boundingBox();
-      assert.ok(control.y + control.height <= menu.y && menu.y + menu.height <= actions.y);
-      assert.ok(await options.evaluate(el => el.scrollHeight > el.clientHeight));
-      await options.getByRole('option', {name:'shop',exact:true}).click();
-      await options.waitFor({state:'hidden'});
+      assert.equal(await database.getAttribute('aria-expanded'), 'false');
+      await database.click();
+      assert.equal(await database.getAttribute('aria-expanded'), 'true');
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
       if(width===680 && process.env.TERMFERRY_SCREENSHOT) await page.screenshot({path:'/tmp/tf-narrow.png'});
     }
@@ -180,6 +290,13 @@ test('database navigation owns SSH independently and preserves tabs across serve
     await discover.click();
     await filter.click();
     await page.locator('.db-discovery-list').waitFor({state:'hidden'});
+    await catalog.getByRole('button', {name:'数据库 db_1',exact:true}).click();
+    await catalog.getByRole('button', {name:'Schema public',exact:true}).waitFor();
+    await catalog.getByRole('button', {name:'Schema analytics',exact:true}).click();
+    await page.waitForFunction(() => document.querySelector('[aria-label="Schema analytics"]')?.getAttribute('aria-expanded') === 'true');
+    await catalog.locator('details[data-group="TABLE"] > summary').click();
+    await catalog.getByRole('button', {name:'表 orders',exact:true}).dblclick();
+    await page.waitForFunction(() => window.calls.some(([key,workspace,input]) => key==='PreviewDatabaseTable' && workspace==='ssh-East' && input?.database==='db_1' && input?.schema==='analytics' && input?.table==='orders'));
     assert.equal(await page.getByText(/返回工作台|打开 SSH 工作台/).count(),0);
     await page.locator('.db-status-bar:visible').getByText('断开数据库').click();
     await page.waitForFunction(()=>window.calls.some(([k,id])=>k==='CloseWorkspace'&&id==='ssh-East'));
@@ -191,6 +308,7 @@ test('database navigation owns SSH independently and preserves tabs across serve
     await loadApp();
     await nav('数据库');
     await page.locator('.db-directory-entry').filter({hasText:'East'}).dblclick();
+    await openTables();
     await catalog.getByRole('button', {name:'表 orders',exact:true}).dblclick();
     await view('结构').click();
     await divider.press('ArrowRight');
@@ -204,6 +322,7 @@ test('database navigation owns SSH independently and preserves tabs across serve
     await toggle.waitFor();
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     await toggle.click();
+    await openTables();
     await catalog.getByRole('button', {name:'表 orders',exact:true}).dblclick();
     assert.equal(await view('结构').getAttribute('aria-pressed'), 'true');
     assert.deepEqual(errors,[]);

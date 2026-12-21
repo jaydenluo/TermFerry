@@ -1,3 +1,4 @@
+const { assertAnchoredPopup } = require('./anchored-popup.cjs');
 // Run with node --test frontend/tests/database-navigation-layout.test.cjs and Playwright on NODE_PATH.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -40,34 +41,24 @@ test('tools and bottom TLS dropdown remain reachable in normal and narrow window
     for (const dialog of [false, true]) {
       await page.evaluate((modal) => window.render(modal), dialog);
       const trigger = page.locator(dialog ? '[role=combobox][aria-label="TLS"]' : '.db-mode-switch [role=combobox]');
-      await trigger.click();
-      const list = page.locator('.dropdown-options-inline');
-      await list.waitFor();
+      await trigger.scrollIntoViewIfNeeded();
       const next = page.locator(dialog ? '.db-profile-dialog .modal-footer' : '.db-workspace-body');
-      const [a, b, c] = await Promise.all([trigger.boundingBox(), list.boundingBox(), next.boundingBox()]);
-      assert.ok(a.y + a.height <= b.y + 1 && b.y + b.height <= c.y + 1);
-      if (!dialog) {
-        const items = list.locator('[role=option]:not([aria-disabled])');
-        const first = await items.first().boundingBox();
-        const second = await items.nth(1).boundingBox();
-        assert.ok(first.y === second.y && first.x + first.width <= second.x);
-        assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth));
-        if (viewport.width === 420) {
-          await page.setViewportSize({ width: 420, height: 340 });
-          assert.ok(await list.evaluate(el => el.scrollHeight > el.clientHeight));
-          await items.last().click({ trial: true });
-          await page.setViewportSize(viewport);
-        }
-      } else {
-        const safety = await page.locator('.db-profile-safety').boundingBox();
-        assert.ok(b.y + b.height <= safety.y + 1);
+      const before = await next.boundingBox();
+      await trigger.click();
+      const list = page.locator('.dropdown-options');
+      await list.waitFor();
+      await assertAnchoredPopup(trigger, list, next, before);
+      if (!dialog && viewport.width === 420) {
+        await page.setViewportSize({ width: 420, height: 340 });
+        await assertAnchoredPopup(trigger, list);
+        await list.locator('[role=option]:not([aria-disabled])').last().click({ trial: true });
+        await page.setViewportSize(viewport);
       }
-      await trigger.click({ trial: true });
       await list.getByRole('option').last().click({ trial: true });
       await page.keyboard.press('Escape');
       await list.waitFor({ state: 'hidden' });
       await trigger.click();
-      await page.locator(dialog ? '.modal-footer button' : '.db-status-bar').first().click();
+      await trigger.click();
       await list.waitFor({ state: 'hidden' });
     }
     await page.close();

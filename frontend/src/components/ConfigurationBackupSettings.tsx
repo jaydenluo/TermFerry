@@ -183,7 +183,7 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
       warnings.push(t("配置已导入，但保存收藏目录失败。") + ' ' + diagnostic(err));
     }
     if (result.credentialCleanupFailures) {
-      warnings.push(t("配置已替换，但有 {0} 台旧服务器的密码未能从系统钥匙串移除。", result.credentialCleanupFailures));
+      warnings.push(t("配置已替换，但有 {0} 台旧服务器的本地凭据未能移除。", result.credentialCleanupFailures));
     }
     setError(warnings.join(' '));
     const summary = [

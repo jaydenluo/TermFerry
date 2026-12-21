@@ -639,6 +639,22 @@ func (r *AuditRepo) List(limit int) ([]model.AuditLog, error) {
 	return out, rows.Err()
 }
 
+// ClearOperationalHistory removes both logs in one transaction.
+func (db *DB) ClearOperationalHistory() error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM audit_logs`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM log_entries`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // --- 执行日志流 ---
 
 // LogRepo 是执行日志流仓储。

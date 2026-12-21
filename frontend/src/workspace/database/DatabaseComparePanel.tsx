@@ -7,7 +7,7 @@ import Dropdown from '../../components/Dropdown';
 import { copyMenuText } from '../../components/ContextMenu';
 import { diagnostic, t } from '../../i18n';
 import type { ConnectedDatabaseWorkspace } from './types';
-import { DatabaseRowDifferences, DifferenceCounts, differenceCounts, differenceKinds } from './DatabaseRowDifferences';
+import { DatabaseRowDifferences, DifferenceCounts, differenceKinds } from './DatabaseRowDifferences';
 import type { DifferenceExclusions, DifferenceKind } from './DatabaseRowDifferences';
 import './DatabaseComparePanel.css';
 
@@ -20,7 +20,7 @@ export type DatabaseCompareHandoff = {
   tables: {
     input: service.DatabaseDataCompareInput;
     fingerprint: string;
-    excluded: DifferenceExclusions;
+    approved: DifferenceExclusions;
     remove?: boolean;
   }[];
   update: boolean;
@@ -76,15 +76,16 @@ export function parseMappings(text: string): Mapping[] {
   });
 }
 
-export default function DatabaseComparePanel({ workspaces, workspaceId, profileId, onSync }: {
+export default function DatabaseComparePanel({ workspaces, workspaceId, profileId, onSync, initial }: {
   workspaces: ConnectedDatabaseWorkspace[];
   workspaceId: string;
   profileId: string;
   onSync(handoff: DatabaseCompareHandoff): void;
+  initial?: { source: Endpoint; target: Endpoint };
 }) {
-  const [mode, setMode] = useState<Mode>('structure');
-  const [source, setSource] = useState(() => makeEndpoint(workspaces, workspaceId, profileId));
-  const [target, setTarget] = useState(() => makeEndpoint(workspaces, workspaces.find((item) => item.workspaceId !== workspaceId)?.workspaceId || workspaceId));
+  const [mode, setMode] = useState<Mode>(initial ? 'data' : 'structure');
+  const [source, setSource] = useState(() => initial?.source ?? makeEndpoint(workspaces, workspaceId, profileId));
+  const [target, setTarget] = useState(() => initial?.target ?? makeEndpoint(workspaces, workspaces.find((item) => item.workspaceId !== workspaceId)?.workspaceId || workspaceId));
   const [tableMappings, setTableMappings] = useState('');
   const [keyColumns, setKeyColumns] = useState('');
   const [columnMappings, setColumnMappings] = useState('');
@@ -162,10 +163,10 @@ export default function DatabaseComparePanel({ workspaces, workspaceId, profileI
             const previous = rows.find((row) => row.id === id);
             const same = previous?.fingerprint === result.fingerprint;
             dataChanged ||= !!previous?.fingerprint && !same;
-            results.push({ id, input: comparison, result, fingerprint: result.fingerprint, excluded: same ? previous.excluded : {} });
+            results.push({ id, input: comparison, result, fingerprint: result.fingerprint, approved: same ? previous.approved : {} });
           } catch (failure) {
             if (request.canceled) throw failure;
-            results.push({ id, input: comparison, fingerprint: '', excluded: {}, error: diagnostic(failure) });
+            results.push({ id, input: comparison, fingerprint: '', approved: {}, error: diagnostic(failure) });
           }
         }
         if (pending.current === request && !request.canceled) {
@@ -204,16 +205,14 @@ export default function DatabaseComparePanel({ workspaces, workspaceId, profileI
     void compare();
   }
 
-  const candidates = rows.filter((row) => row.result?.comparisonMode === 'full');
+  const candidates = rows.filter((row) => row.result?.comparisonMode === 'full' && Object.keys(row.approved).length > 0);
   const canTransfer = sameEngine && candidates.length > 0 && !rows.some((row) => row.stale);
   function transfer() {
-    const tables = candidates.map(({ input, fingerprint, excluded, result }) => ({
-      input, fingerprint, excluded, remove: !!result?.canDelete,
-    }));
+    if (!canTransfer) return;
     onSync({
-      tables,
-      update: candidates.some(({ result, excluded }) => result && selectedCounts(result, excluded).changed > 0),
-      remove: candidates.some(({ result, excluded }) => result?.canDelete && selectedCounts(result, excluded).targetOnly > 0),
+      tables: candidates.map(({ input, fingerprint, approved, result }) => ({ input, fingerprint, approved, remove: !!result?.canDelete })),
+      update: candidates.some(({ approved }) => Object.values(approved).includes('changed')),
+      remove: candidates.some(({ approved }) => Object.values(approved).includes('targetOnly')),
     });
   }
 
@@ -271,7 +270,7 @@ export default function DatabaseComparePanel({ workspaces, workspaceId, profileI
             onClick={transfer}>{t('进入同步预览')}</button></header>
           {changed && <p role="status">{t('差异已变化，受影响表的选择已重置，请重新确认。')}</p>}
           {rows.map((row) => {
-            const counts = row.result && selectedCounts(row.result, row.excluded);
+            const counts = row.result && selectedCounts(row.approved);
             return <details key={row.id} className="db-compare-difference" open={rows.length === 1 || undefined}>
               <summary>{row.input.source.table} → {row.input.target.table}
                 {row.result && <span><DifferenceCounts summary={row.result.summary} /></span>}</summary>
@@ -289,14 +288,14 @@ export default function DatabaseComparePanel({ workspaces, workspaceId, profileI
                     const kind = difference.kind as DifferenceKind;
                     if (!(kind in differenceKinds) || kind === 'conflict' || (kind === 'targetOnly' && !row.result?.canDelete)) return undefined;
                     return {
-                      checked: !row.excluded[difference.id], editable: true,
+                      checked: !!row.approved[difference.id], editable: true,
                       toggle(checked) {
                         setRows((current) => current.map((item) => {
                           if (item.id !== row.id) return item;
-                          const excluded = { ...item.excluded };
-                          if (checked) delete excluded[difference.id];
-                          else excluded[difference.id] = kind;
-                          return { ...item, excluded };
+                          const approved = { ...item.approved };
+                          if (checked) approved[difference.id] = kind;
+                          else delete approved[difference.id];
+                          return { ...item, approved };
                         }));
                       },
                     };
@@ -328,7 +327,7 @@ export function EndpointPanel({ title, endpoint, workspaces, engine, mode, busy,
   return <fieldset className="db-compare-endpoint db-form-grid" disabled={busy}>
     <legend>{title}</legend>
     <label className="field db-form-wide"><span className="field-label">{t('数据库连接')}</span>
-      <Dropdown inline aria-label={t('数据库连接')} disabled={busy} value={selected?.key ?? ''}
+      <Dropdown aria-label={t('数据库连接')} disabled={busy} value={selected?.key ?? ''}
         onValueChange={(value) => {
           const next = options.find(item => item.key === value);
           onChange(makeEndpoint(workspaces, next?.workspaceId ?? '', next?.profile.profileId));
@@ -412,8 +411,10 @@ function StructureDifferences({ result, showEqual, onShowEqual }: {
   </section>;
 }
 
-function selectedCounts(result: service.DatabaseDataCompareResult, excluded: DifferenceExclusions) {
-  const counts = differenceCounts(result.summary);
-  for (const kind of Object.values(excluded)) counts[kind]--;
+function selectedCounts(approved: DifferenceExclusions) {
+  const counts = { sourceOnly: 0, changed: 0, targetOnly: 0 };
+  for (const kind of Object.values(approved)) {
+    if (kind !== 'conflict') counts[kind]++;
+  }
   return counts;
 }

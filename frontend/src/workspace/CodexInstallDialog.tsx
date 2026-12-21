@@ -1,3 +1,5 @@
+import { useAnchoredPopup } from '../components/useAnchoredPopup';
+import PasswordToggle from '../components/PasswordToggle';
 import { diagnostic, t } from '../i18n';
 import { useEffect, useId, useRef, useState } from 'react';
 import { CanDownloadCodexInstaller, CancelCodexInstallation, DeleteCodexAPIKey, GetCodexInstallation, InstallCodex, ReadCodexAPIKey, RemoveCodex, RepairCodexCommand, SetCodexCopyPatch, SaveCodexAPIKey } from '../../wailsjs/go/main/App';
@@ -35,6 +37,19 @@ export default function CodexInstallDialog({ info, open, onClose, onInstallingCh
   const [apiKey, setAPIKey] = useState('');
   const [showAPIKey, setShowAPIKey] = useState(false);
   const [showAddresses, setShowAddresses] = useState(false);
+  const addressField = useRef<HTMLDivElement>(null);
+  const addressOptions = useRef<HTMLUListElement>(null);
+  useAnchoredPopup(showAddresses, addressField, addressOptions, { maxHeight: 180 });
+
+  useEffect(() => {
+    if (!showAddresses) return;
+    function dismissOutside(event: PointerEvent) {
+      if (event.target instanceof Node && !addressField.current?.contains(event.target) &&
+          !addressOptions.current?.contains(event.target)) setShowAddresses(false);
+    }
+    document.addEventListener('pointerdown', dismissOutside);
+    return () => document.removeEventListener('pointerdown', dismissOutside);
+  }, [showAddresses]);
   const [deletingAddress, setDeletingAddress] = useState<string>();
   const keyRequest = useRef(0);
   const addressId = useId();
@@ -311,7 +326,7 @@ export default function CodexInstallDialog({ info, open, onClose, onInstallingCh
                 }
               }}>
                 <label className="field-label" htmlFor={addressId}>{t("API 地址")}</label>
-                <div className="dropdown">
+                <div className="dropdown" ref={addressField}>
                   <input id={addressId} className="input dropdown-control" type="url" required={!version} value={baseURL}
                     placeholder={version ? t("留空沿用现有地址") : defaultAddress}
                     onChange={(event) => {
@@ -326,7 +341,7 @@ export default function CodexInstallDialog({ info, open, onClose, onInstallingCh
                   </button>
                 </div>
                 {showAddresses && (
-                  <ul id={addressId + '-history'} className="codex-address-history" aria-label={t("API 地址历史")}>
+                  <ul ref={addressOptions} id={addressId + '-history'} className="codex-address-history anchored-popup" aria-label={t("API 地址历史")}>
                     {[defaultAddress, ...addresses.filter((address) => address !== defaultAddress)].map((address) => (
                       <li key={address}>
                         <button type="button" className="codex-address-option" aria-current={address === baseURL || undefined}
@@ -346,17 +361,9 @@ export default function CodexInstallDialog({ info, open, onClose, onInstallingCh
                   <input id={apiKeyId} className="input" type={showAPIKey ? 'text' : 'password'} required
                     autoComplete="off" spellCheck={false} value={apiKey}
                     onChange={(event) => { keyRequest.current++; setAPIKey(event.target.value); }} />
-                  <button type="button" className="pw-eye" aria-controls={apiKeyId}
-                    aria-label={showAPIKey ? t("隐藏 API Key") : t("显示 API Key")}
-                    title={showAPIKey ? t("隐藏 API Key") : t("显示 API Key")}
-                    onClick={() => setShowAPIKey((visible) => !visible)}>
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z" />
-                      <circle cx="12" cy="12" r="2.5" />
-                      {showAPIKey && <path d="m3 3 18 18" />}
-                    </svg>
-                  </button>
+                  <PasswordToggle inputId={apiKeyId} visible={showAPIKey}
+                    label={t(showAPIKey ? "隐藏 API Key" : "显示 API Key")}
+                    onToggle={() => setShowAPIKey(visible => !visible)} />
                 </div>
               </div>
               {!version && <label className="field"><span className="field-label">{t("模型 ID（可选）")}</span>

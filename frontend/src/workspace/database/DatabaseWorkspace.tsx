@@ -8,12 +8,14 @@ import type { service } from '../../../wailsjs/go/models';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { diagnostic, t } from '../../i18n';
 import Dropdown from '../../components/Dropdown';
+import ActionMenu from '../../components/ActionMenu';
 import DatabaseDiscovery from './DatabaseDiscovery';
 import DatabaseEngineIcon from './DatabaseEngineIcon';
 import DatabaseExplorer from './DatabaseExplorer';
 import DatabaseBackupPanel from './DatabaseBackupPanel';
 import DatabaseComparePanel from './DatabaseComparePanel';
 import type { DatabaseCompareHandoff } from './DatabaseComparePanel';
+import type { DiagnosticAction } from '../diagnosticEvidence';
 import DatabaseSpacePanel from './DatabaseSpacePanel';
 import DatabaseCleanupPanel from './DatabaseCleanupPanel';
 import DatabaseSyncPanel from './DatabaseSyncPanel';
@@ -21,7 +23,7 @@ import DatabaseDorisPanel from './DatabaseDorisPanel';
 import DatabaseCrossPanel from './DatabaseCrossPanel';
 import DatabaseCDCPanel from './DatabaseCDCPanel';
 import DatabaseProfileForm, { newDatabaseProfile } from './DatabaseProfileForm';
-import DatabasePasswordToggle from './DatabasePasswordToggle';
+import PasswordToggle from '../../components/PasswordToggle';
 import { databaseEnvironment } from './DatabaseEnvironment';
 import { CloseQueryDialog, databaseTabLabel, WorkspaceTabs, type WorkspaceTabItem } from './DatabaseTabs';
 import type { DatabaseTab, QueryTab, QueryTransaction, TableTarget } from './DatabaseTabs';
@@ -73,16 +75,19 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
   const [profiles, setProfiles] = useState<service.DatabaseProfile[]>([]);
   const [loadedProfileRevision, setLoadedProfileRevision] = useState<number>();
   const [mode, setMode] = useState<'browse' | Tool>('browse');
+  const [catalogBackup, setCatalogBackup] = useState<{ mode: 'backup'; database: string }>();
   const [comparisonHandoff, setComparisonHandoff] = useState<DatabaseCompareHandoff>();
+  const [diagnosticComparison, setDiagnosticComparison] = useState<Extract<DiagnosticAction, { kind: 'compare' }>>();
+  const [diagnosticComparisonRevision, setDiagnosticComparisonRevision] = useState(0);
   const [toolOwners, setToolOwners] = useState<Partial<Record<Tool, string>>>({});
   const [openTools, setOpenTools] = useState<Tool[]>([]);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
-  const [showJobs, setShowJobs] = useState(false);
   const [running, setRunning] = useState<Record<string, boolean>>({});
   const reportTool = useCallback((tool: string, busy: boolean) => {
     setRunning(previous => ({ ...previous, [tool]: busy }));
   }, []);
-  function openTool(next: Tool) {
+  function openTool(next: Tool, database?: string) {
+    if (next === 'backup' && !running.backup) setCatalogBackup(database ? { mode: 'backup', database } : undefined);
     setOpenTools(current => current.includes(next) ? current : [...current, next]);
     if (running[next] && toolOwners[next]) select(toolOwners[next]!);
     else setToolOwners(previous => ({ ...previous, [next]: selectedId }));
@@ -95,7 +100,6 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const passwordInputId = useId();
-  const [enterPassword, setEnterPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -108,6 +112,7 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
   const nextDraft = useRef(0);
   const lastDockerRequest = useRef<DockerDatabaseRequest>();
   const lastPageRequest = useRef<{ request: DatabasePageRequest; workspaceId: string }>();
+  const [backupHistoryRequest, setBackupHistoryRequest] = useState<Extract<DatabasePageRequest, { action: 'backup-history' }>>();
   const currentWorkspace = useRef<string>();
   const currentConnectionVersions = useRef(connectionVersions);
   const reportEndpoints = useRef(onDatabaseEndpointsChange);
@@ -207,7 +212,6 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
     setSessions({});
     setPassword('');
     setShowPassword(false);
-    setEnterPassword(false);
     setBusy(false);
   }, [workspaceId, connected]);
 
@@ -227,7 +231,6 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
     setDraft(undefined);
     setPassword('');
     setShowPassword(false);
-    setEnterPassword(false);
     setError('');
   }
 
@@ -273,7 +276,6 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
       setSelectedId(profile.id);
       setPassword('');
       setShowPassword(false);
-      setEnterPassword(false);
       if (info.hasPassword && !profile.hasPassword) {
         setProfiles((current) => current.map((item) => item.id === profile.id ? { ...item, hasPassword: true } : item));
         onProfilesChanged(profile.id);
@@ -324,14 +326,15 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
     setTabs(current => current.map(tab => tab.id === id && tab.kind === 'table' ? { ...tab, view } : tab));
   }
 
-  function openTable(target: TableTarget) {
+  function openTable(target: TableTarget, preferredView?: 'data' | 'structure') {
     const id = JSON.stringify([target.connectionId, target.database, target.schema, target.table]);
     let view: 'data' | 'structure' = 'data';
     try {
       if (localStorage.getItem('termferry.database-table-view.' + id) === 'structure') view = 'structure';
     } catch { /* Open data by default. */ }
     setTabs((current) => current.some((tab) => tab.id === id)
-      ? current : [...current, { ...target, id, kind: 'table', view }]);
+      ? preferredView ? current.map(tab => tab.id === id && tab.kind === 'table' ? { ...tab, view: preferredView } : tab) : current
+      : [...current, { ...target, id, kind: 'table', view: preferredView ?? view }]);
     activateTab(target.connectionId, id);
   }
 
@@ -457,6 +460,46 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
   useEffect(() => {
     if (!active || !connected || busy || !pageRequest || (lastPageRequest.current?.request === pageRequest &&
       lastPageRequest.current.workspaceId === workspaceId)) return;
+    if ('action' in pageRequest && pageRequest.action === 'backup-history') {
+      lastPageRequest.current = { request: pageRequest, workspaceId };
+      setOpenTools(current => current.includes('backup') ? current : [...current, 'backup']);
+      setCatalogBackup(undefined);
+      setBackupHistoryRequest(pageRequest);
+      setMode('backup');
+      return;
+    }
+    if ('action' in pageRequest && pageRequest.action === 'diagnostic') {
+      const action = pageRequest.target;
+      const endpoint = action.kind === 'compare' ? action.source : action.endpoint;
+      if (endpoint.workspaceId !== workspaceId || !liveSessions[endpoint.connectionId]) return;
+      lastPageRequest.current = { request: pageRequest, workspaceId };
+      select(endpoint.connectionId);
+      if (action.kind === 'compare') {
+        if (running.compare) {
+          setError(t('请先完成或取消当前数据库比较。'));
+          return;
+        }
+        setDiagnosticComparison(action);
+        setDiagnosticComparisonRevision(value => value + 1);
+        setToolOwners(previous => ({ ...previous, compare: endpoint.connectionId }));
+        setOpenTools(current => current.includes('compare') ? current : [...current, 'compare']);
+        setMode('compare');
+      } else {
+        setMode('browse');
+        if (action.query) {
+          const engine = profiles.find(profile => profile.id === endpoint.connectionId)?.engine;
+          if (engine !== 'mysql' && engine !== 'postgres') return;
+          const quote = (name: string) => engine === 'mysql' ? '\x60' + name + '\x60' : '"' + name + '"';
+          const relation = (engine === 'postgres' ? 'ONLY ' : '') + quote(endpoint.schema) + '.' + quote(endpoint.table);
+          const prefix = action.query.explain ? (engine === 'postgres' ? 'EXPLAIN (FORMAT JSON) ' : 'EXPLAIN FORMAT=JSON ') : '';
+          const sql = prefix + 'SELECT ' + action.query.columns.map(quote).join(', ') + ' FROM ' + relation + ' LIMIT ' + (action.query.limit + 1);
+          openQuery(endpoint.connectionId, endpoint.database, endpoint.schema, undefined, sql);
+        } else if (endpoint.table) {
+          openTable(endpoint, action.structure ? 'structure' : undefined);
+        }
+      }
+      return;
+    }
     if ('profileId' in pageRequest) {
       if (loadedProfileRevision !== profileRevision) return;
       const profile = profiles.find(({ id }) => id === pageRequest.profileId);
@@ -508,7 +551,7 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
       <div className="db-mode-switch" role="group" aria-label={t('数据库视图')}>
         {mode !== 'browse' && <button className="btn btn-sm btn-ghost" type="button"
           onClick={() => setMode('browse')}>{t('浏览数据库')}</button>}
-        <Dropdown inline aria-label={t('工具')} value="browse" onValueChange={(value) => openTool(value as Tool)}>
+        <Dropdown aria-label={t('工具')} value="browse" onValueChange={(value) => openTool(value as Tool)}>
           <option value="browse" disabled>{t('工具')}</option>
           <option value="group-transfer" disabled>{t('比较与迁移')}</option>
           <option value="compare">{t('比较数据库')}</option>
@@ -523,15 +566,14 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
           <option value="space">{t('空间统计')}</option>
           <option value="cleanup">{t('历史数据清理')}</option>
         </Dropdown>
-        {!!openTools.length && <button type="button" className="btn btn-sm btn-ghost" aria-expanded={showJobs}
-          onClick={() => setShowJobs(value => !value)}>{t('任务中心')}{openTools.some(tool => running[tool]) && ' · ' + openTools.filter(tool => running[tool]).length}</button>}
+        {!!openTools.length && <ActionMenu label={t('工具作业') + (openTools.some(tool => running[tool]) ? ' · ' + openTools.filter(tool => running[tool]).length : '')}>
+          {openTools.map(tool => <button key={tool} type="button" onClick={() => {
+            const owner = toolProfile(tool).profile;
+            if (owner) select(owner.id);
+            setMode(tool);
+          }}>{t(toolLabels[tool])} · {t(running[tool] ? '运行中' : '空闲')}</button>)}
+        </ActionMenu>}
       </div>
-      {showJobs && !!openTools.length && <div className="db-tool-jobs">
-        {openTools.map(tool => <button key={tool} type="button" className="btn btn-sm btn-ghost"
-          onClick={() => { const owner = toolProfile(tool).profile; if (owner) select(owner.id); setMode(tool); setShowJobs(false); }}>
-          {t(toolLabels[tool])} · {t(running[tool] ? '运行中' : '空闲')}
-        </button>)}
-      </div>}
     </header>
     <WorkspaceTabs workspaceId={workspaceId} items={tabItems} enabled={visible && active} />
     <div className={`db-workspace-body${databasePage ? ' db-workspace-body-embedded' : ''}`}>
@@ -563,13 +605,15 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
           onClick={() => { setError(''); setReload((value) => value + 1); }}>{t('刷新连接')}</button>
       </aside>
       <div className="db-workspace-content">
-        {error && <p className="alert alert-error db-workspace-error" role="alert">{error}</p>}
+        {error && !(connected && selected && !currentSession && mode === 'browse' && !discovering) &&
+          <p className="alert alert-error db-workspace-error" role="alert">{error}</p>}
         <ToolActivity.Provider value={reportTool}>
         {visited.backup && <DatabaseBackupPanel workspaceId={workspaceId} active={active && mode === 'backup'}
           visible={mode === 'backup'} profile={backup.profile} connection={nativeBackupConnection}
+          historyRequest={backupHistoryRequest} transfer={catalogBackup}
           onBrowse={() => setMode('browse')} />}
         {visited.compare && <div className="db-tool-panel" hidden={mode !== 'compare'}>
-          <DatabaseComparePanel workspaces={databaseWorkspaces} workspaceId={workspaceId} profileId={toolOwners.compare ?? ''}
+          <DatabaseComparePanel key={diagnosticComparisonRevision} initial={diagnosticComparison} workspaces={databaseWorkspaces} workspaceId={workspaceId} profileId={toolOwners.compare ?? ''}
             onSync={(handoff) => { setComparisonHandoff(handoff); openTool('sync'); }} />
         </div>}
         {visited.sync && <DatabaseSyncPanel workspaces={databaseWorkspaces} workspaceId={workspaceId} profileId={toolOwners.sync ?? ''} visible={mode === 'sync'} handoff={comparisonHandoff} />}
@@ -600,25 +644,24 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
         </div> : discovering && mode === 'browse' ? <DatabaseDiscovery key={workspaceId} workspaceId={workspaceId} profiles={profiles}
           onSelect={(profile) => profile.id ? chooseProfile(profile) : edit(profile)} />
           : selected ? <>
-          {!currentSession && <form className="db-open-form" onSubmit={connect}>
-              {!isLocalDatabase(selected.engine) && (!selected.hasPassword || enterPassword) && <div className="field">
+          {!currentSession && <div className="db-connection-state">
+            {busy ? <div className="workspace-connecting db-connecting" role="status">
+              <span className="workspace-connecting-icon" aria-hidden="true" />
+              <span className="workspace-connecting-text">{t('正在连接…')}</span>
+            </div> : <form className="db-open-form" onSubmit={connect}>
+              {!isLocalDatabase(selected.engine) && !selected.hasPassword && <div className="field">
                 <label className="field-label" htmlFor={passwordInputId}>{t('数据库密码')}</label>
                 <div className="pw-field">
                   <input id={passwordInputId} className="input" type={showPassword ? 'text' : 'password'} autoComplete="off"
                     value={password} disabled={busy} onChange={(event) => setPassword(event.target.value)} />
-                  <DatabasePasswordToggle inputId={passwordInputId} visible={showPassword} disabled={busy}
+                  <PasswordToggle inputId={passwordInputId} visible={showPassword} disabled={busy}
                     onToggle={() => setShowPassword((visible) => !visible)} />
                 </div>
               </div>}
-              {selected.hasPassword && !enterPassword && <span className="db-open-saved">{t('密码已保存在本机')}</span>}
-              <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? t('正在连接…') : t('连接数据库')}</button>
-              {selected.hasPassword && <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => {
-                setEnterPassword(!enterPassword);
-                setPassword('');
-                setShowPassword(false);
-                setError('');
-              }}>{t(enterPassword ? '使用已保存的密码' : '输入其他密码')}</button>}
+              {error && <p className="alert alert-error" role="alert">{error}</p>}
+              <button className="btn btn-primary" type="submit">{t('连接数据库')}</button>
             </form>}
+          </div>}
         </> : <div className="db-empty">
           <h2>{t('选择数据库连接')}</h2>
           <p>{t('选择已保存的连接，或为这台服务器添加一个数据库。')}</p>
@@ -627,15 +670,16 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
         {profiles.filter(({ id }) => liveSessions[id]).map((profile) => {
           const shown = !discovering && selectedId === profile.id;
           return <DatabasePolicy.Provider key={JSON.stringify([workspaceId, profile.id, liveSessions[profile.id].version])}
-            value={{ readOnly: !!profile.readOnly, confirmWrites: !!profile.confirmWrites }}>
+            value={{ readOnly: !!profile.readOnly }}>
             <DatabaseExplorer toolbar={toolbar}
             workspaceId={workspaceId} connection={liveSessions[profile.id].info} profileId={profile.id} engine={profile.engine}
-            profileName={profile.name}
+            profileName={profile.name} account={profile.username} serverId={profile.serverId || ''}
             shown={shown} visible={shown && visible && active && mode === 'browse'}
             directory={databasePage && catalogSlot?.dataset.profileId === profile.id && shown && mode === 'browse' ? catalogSlot : undefined}
             tabs={tabs.filter(({ connectionId }) => connectionId === profile.id)} activeTab={activeTabs[profile.id]}
             drafts={sqlDrafts.filter(({ connectionId }) => connectionId === profile.id)}
             onOpenTable={openTable} onOpenQuery={(database, schema, draft, sql) => openQuery(profile.id, database, schema, draft, sql)}
+            onOpenBackup={database => openTool('backup', database)}
             onShowObjects={() => activateTab(profile.id)}
             onTableView={rememberTableView}
             onTransactionChange={updateTransaction}

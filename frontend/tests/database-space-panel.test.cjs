@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { buildSync } = require('../node_modules/esbuild');
-const { JSDOM } = require('jsdom');
+const { testDOM } = require('./test-dom.cjs');
 
 test('space ranking, drill-down, missing values and cancelled requests', async (t) => {
   const bundle = buildSync({
@@ -18,7 +18,7 @@ test('space ranking, drill-down, missing values and cancelled requests', async (
     ` },
     bundle: true, write: false, jsx: 'automatic', loader: { '.css': 'empty' },
   }).outputFiles[0].text;
-  const { window } = new JSDOM('<div id="root"></div>', { url: 'https://localhost/', runScripts: 'outside-only' });
+  const { window } = testDOM('<div id="root"></div>', { url: 'https://localhost/', runScripts: 'outside-only' });
   t.after(() => window.close());
   window.MessageChannel = class { port1 = {}; port2 = { postMessage: () => setImmediate(this.port1.onmessage) }; };
   window.HTMLCanvasElement.prototype.getContext = () => null;

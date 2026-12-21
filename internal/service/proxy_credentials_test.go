@@ -67,6 +67,9 @@ func TestServerProxyCredentialsStayInVault(t *testing.T) {
 	if target.Route.Proxy.User.Username() != "user" || password != "p@ss" {
 		t.Fatal("SSH route did not retrieve the saved proxy credentials")
 	}
+	if value, err := svc.RevealProxyPassword(profile.ID); err != nil || value != "p@ss" {
+		t.Fatalf("could not reveal only the proxy password: %v", err)
+	}
 	input.Connection.ProxyURL = "socks5://other.test:1080"
 	if err := svc.UpdateServer(input); err == nil {
 		t.Fatal("changing to a new proxy should require its own credentials")

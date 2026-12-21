@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useAnchoredPopup } from '../components/useAnchoredPopup';
+import { referenceText, useAIReferences, useAIWorkspace } from './AIWorkspace';
+import type { AIReference } from './AIWorkspace';
+import { copyMenuText, useContextMenu } from '../components/ContextMenu';
+import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { GetContainerWorkspaceID, GetLiveContainerSamples, GetDockerContainerLogs, ListDockerContainers, ConfigureRemoteCollector, QueryRemoteCollectorRequest, CancelContainerQuery } from '../../wailsjs/go/main/App';
@@ -9,6 +13,8 @@ import CopyButton from '../components/CopyButton';
 import Dropdown from '../components/Dropdown';
 import { diagnostic, t } from '../i18n';
 import './DockerDashboard.css';
+import { DiagnosticTrend, SectionCoverage } from './DiagnosticCards';
+import type { DiagnosticAction } from './diagnosticEvidence';
 
 type Container = Awaited<ReturnType<typeof ListDockerContainers>>[number];
 
@@ -33,7 +39,10 @@ async function queryCollector(signal: AbortSignal, workspaceId: string, containe
   }
 }
 
+const DockerPageVisible = createContext(true);
+
 function useDockerPoll<T>(load: (signal: AbortSignal) => Promise<T>, active: boolean, interval: number) {
+  const pageVisible = useContext(DockerPageVisible);
   const [data, setData] = useState<T>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -46,7 +55,7 @@ function useDockerPoll<T>(load: (signal: AbortSignal) => Promise<T>, active: boo
   }, []);
 
   useEffect(() => {
-    if (!active || !visible) return;
+    if (!active || !visible || !pageVisible) return;
     const controller = new AbortController();
     let timer: number | undefined;
 
@@ -72,22 +81,65 @@ function useDockerPoll<T>(load: (signal: AbortSignal) => Promise<T>, active: boo
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [load, active, visible, interval, request]);
+  }, [load, active, visible, pageVisible, interval, request]);
 
   return { data, error, busy, refresh: () => setRequest((value) => value + 1) };
 }
 
-function DockerLogs({ workspaceId, container, active, goBack }: {
+function containerReference(workspaceId: string, source: string, container: Container): AIReference {
+  return { id: JSON.stringify([workspaceId, 'container', container.id]), kind: 'container', name: container.name,
+    source, workspaceId, detail: container.id, text: referenceText(JSON.stringify({ state: container.state, image: container.image, status: container.status })) };
+}
+
+function DockerLogs({ workspaceId, source, container, active, goBack }: {
   workspaceId: string;
   container: Container;
+  source: string;
   active: boolean;
   goBack(): void;
 }) {
+  const ai = useAIWorkspace();
+  const contextMenu = useContextMenu();
+  const [selectedLog, setSelectedLog] = useState<AIReference>();
+  useAIReferences([containerReference(workspaceId, source, container), ...(selectedLog ? [selectedLog] : [])]);
   const [live, setLive] = useState(true);
   const log = useRef<HTMLPreElement>(null);
   const stickToTail = useRef(true);
   const load = useCallback(() => GetDockerContainerLogs(workspaceId, container.id), [workspaceId, container.id]);
   const { data, error, busy, refresh } = useDockerPoll(load, active, live ? 2000 : 0);
+
+  const capture = useCallback((): AIReference | undefined => {
+    const node = log.current;
+    const selection = window.getSelection();
+    if (!node || !selection?.rangeCount || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    if (!node.contains(range.startContainer) || !node.contains(range.endContainer)) return;
+    const text = referenceText(range.toString());
+    if (!text) return;
+    const prefix = range.cloneRange();
+    prefix.selectNodeContents(node);
+    prefix.setEnd(range.startContainer, range.startOffset);
+    const start = prefix.toString().length;
+    const full = node.textContent ?? '';
+    const lineStart = full.lastIndexOf('\n', start - 1) + 1;
+    const end = start + range.toString().trimEnd().length;
+    const nextLine = full.indexOf('\n', end);
+    const lines = full.slice(lineStart, nextLine === -1 ? undefined : nextLine);
+    const timestamps = [...lines.matchAll(/^(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))(?=\s)/gm)]
+      .map(match => match[1]);
+    const from = timestamps[0], until = timestamps[timestamps.length - 1];
+    return { ...containerReference(workspaceId, source, container), id: JSON.stringify([workspaceId, 'log', container.id]),
+      kind: 'log', text, window: from ? { from, until } : undefined };
+  }, [workspaceId, source, container]);
+  useEffect(() => {
+    if (!ai) return;
+    const onSelection = () => {
+      const entry = capture();
+      if (entry) setSelectedLog(entry);
+    };
+    document.addEventListener('selectionchange', onSelection);
+    return () => document.removeEventListener('selectionchange', onSelection);
+  }, [ai, capture]);
 
   useLayoutEffect(() => {
     const node = log.current;
@@ -111,7 +163,17 @@ function DockerLogs({ workspaceId, container, active, goBack }: {
       {error && <p className="docker-dashboard-message" role="alert">{error}</p>}
       {data?.truncated && <p className="docker-dashboard-message">{t("输出过长，显示日志末尾。")}</p>}
       {data?.text ? (
-        <pre className="docker-log-output" ref={log} aria-label={t("容器日志")} tabIndex={0} onScroll={(event) => {
+        <pre className="docker-log-output" ref={log} aria-label={t("容器日志")} tabIndex={0}
+          onContextMenu={event => {
+            const entry = capture();
+            if (!ai || !entry) return;
+            setSelectedLog(entry);
+            contextMenu(event, t('容器日志'), [[
+              { label: t('复制'), run: () => copyMenuText(entry.text ?? '') },
+              { label: t('用 AI 解释选区'), run: () => ai.attach(entry, true) },
+              { label: t('添加到 AI 引用'), run: () => ai.attach(entry) },
+            ]]);
+          }} onScroll={(event) => {
           const node = event.currentTarget;
           stickToTail.current = node.scrollHeight - node.scrollTop - node.clientHeight < 28;
         }}>{data.text}</pre>
@@ -333,7 +395,8 @@ const containerColumns = [
   { id: 'ports', label: '端口', width: 38 },
 ] as const;
 
-function LiveContainers({ workspaceId, statusTarget }: {
+function LiveContainers({ workspaceId, source, statusTarget }: {
+  source: string;
   workspaceId: string;
   statusTarget: HTMLDivElement | null;
 }) {
@@ -360,6 +423,7 @@ function LiveContainers({ workspaceId, statusTarget }: {
   const loadSamples = useCallback(() => GetLiveContainerSamples(workspaceId), [workspaceId]);
   const containers = useDockerPoll(loadContainers, !selected, 5000);
   const samples = useDockerPoll(loadSamples, !selected, 10_000);
+  useAIReferences((containers.data ?? []).map(container => containerReference(workspaceId, source, container)));
   const latest = samples.data ?? [];
   const lastTime = samples.error ? undefined : latest[0]?.time;
   const stats = new Map(latest.map((sample) => [sample.id, sample]));
@@ -392,7 +456,7 @@ function LiveContainers({ workspaceId, statusTarget }: {
   };
 
   if (selected) {
-    return <DockerLogs workspaceId={workspaceId} container={selected} active goBack={() => setSelected(undefined)} />;
+    return <DockerLogs workspaceId={workspaceId} source={source} container={selected} active goBack={() => setSelected(undefined)} />;
   }
 
   return <>
@@ -411,9 +475,9 @@ function LiveContainers({ workspaceId, statusTarget }: {
       </div>
       <strong className="container-list-count">{t("{0} 个容器", visibleContainers.length)}</strong>
       <label className="container-control">{t("排序")}
-        <select className="input input-sm" value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}>
+        <Dropdown aria-label={t("排序")} className="input input-sm" value={sort} onValueChange={(value) => setSort(value as typeof sort)}>
           <option value="name">{t("名称")}</option><option value="cpu">CPU</option><option value="memory">{t("内存")}</option>
-        </select>
+        </Dropdown>
       </label>
     </div>
     {!containers.error && !currentContainers.length &&
@@ -583,7 +647,8 @@ function CollectorSettings({ interval, days, diskIO, changing, onSave }: {
   </form>;
 }
 
-function ContainerCharts({ workspaceId, serverId, statusTarget, operation, onConfigure }: CollectorActions & {
+function ContainerCharts({ workspaceId, serverId, source, statusTarget, operation, onConfigure }: CollectorActions & {
+  source: string;
   workspaceId: string;
   serverId: string;
   statusTarget: HTMLDivElement | null;
@@ -611,6 +676,10 @@ function ContainerCharts({ workspaceId, serverId, statusTarget, operation, onCon
   const [minutes, setMinutes] = useState(preferences.minutes);
   const [excludedIds, setExcludedIds] = useState(preferences.excludedIds);
   const picker = useRef<HTMLDetailsElement>(null);
+  const pickerTrigger = useRef<HTMLElement>(null);
+  const pickerMenu = useRef<HTMLDivElement>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  useAnchoredPopup(pickerOpen, pickerTrigger, pickerMenu, { minWidth: 280, maxHeight: 360 });
   const [messageTarget, setMessageTarget] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     try {
@@ -619,7 +688,7 @@ function ContainerCharts({ workspaceId, serverId, statusTarget, operation, onCon
   }, [preferencesKey, minutes, excludedIds]);
   useEffect(() => {
     const dismiss = (event: PointerEvent) => {
-      if (event.target instanceof Node && picker.current && !picker.current.contains(event.target)) picker.current.open = false;
+      if (event.target instanceof Node && picker.current && !picker.current.contains(event.target)) setPickerOpen(false);
     };
     document.addEventListener('pointerdown', dismiss);
     return () => document.removeEventListener('pointerdown', dismiss);
@@ -639,6 +708,11 @@ function ContainerCharts({ workspaceId, serverId, statusTarget, operation, onCon
     }));
   }, [state?.latest, containers.data]);
   const selectedContainers = useMemo(() => chartContainers.filter(({ id }) => !excludedIds.has(id)), [chartContainers, excludedIds]);
+  useAIReferences(chartContainers.map(container => ({
+    kind: 'metric', name: container.label, source, workspaceId,
+    id: JSON.stringify([workspaceId, 'container-metric', container.id]),
+    detail: t('历史周期') + ' · ' + minutes + ' ' + t('分钟'),
+  })));
   const latest = state?.latest ?? [];
 
   if (!ready || !state) {
@@ -672,19 +746,22 @@ function ContainerCharts({ workspaceId, serverId, statusTarget, operation, onCon
     <ContainerHostStatus target={statusTarget} label={t("采集器运行中")} lastTime={lastTime} />
     <div className="container-chart-toolbar">
       <div className="container-page-controls">
-        {chartContainers.length > 0 && <details ref={picker} className="container-chart-picker"
+        {chartContainers.length > 0 && <details ref={picker} className="container-chart-picker" open={pickerOpen}
           onBlur={(event) => {
-            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setPickerOpen(false);
           }} onKeyDown={(event) => {
             if (event.key === 'Escape' && event.currentTarget.open) {
-              event.preventDefault();event.stopPropagation();event.currentTarget.open = false;
+              event.preventDefault();event.stopPropagation();setPickerOpen(false);
               event.currentTarget.querySelector('summary')?.focus();
             }
           }}>
-          <summary className="btn btn-ghost btn-sm">
+          <summary ref={pickerTrigger} className="btn btn-ghost btn-sm" onClick={event => {
+            event.preventDefault();
+            setPickerOpen(current => !current);
+          }}>
             {selectedContainers.length === chartContainers.length ? t("全部容器") : t("已选 {0} 个容器", selectedContainers.length)}
           </summary>
-          <div className="container-chart-picker-menu">
+          <div ref={pickerMenu} className="container-chart-picker-menu anchored-popup">
             <div className="container-chart-picker-actions">
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => setExcludedIds(new Set())}>{t("全选")}</button>
               <button type="button" className="btn btn-ghost btn-sm"
@@ -732,10 +809,14 @@ function ContainerCharts({ workspaceId, serverId, statusTarget, operation, onCon
 
 const containerViewKey = 'termferry.container-view';
 
-export default function DockerDashboard({ serverId, onBack, onConnect, operation, onConfigure }: CollectorActions & {
+export default function DockerDashboard({ serverId, source = serverId, visible = true, onBack, onConnect, operation, onConfigure, diagnosticRequest, onDismissDiagnostic }: CollectorActions & {
   serverId: string;
+  source?: string;
+  visible?: boolean;
   onBack(): void;
   onConnect(): void;
+  diagnosticRequest?: Extract<DiagnosticAction, { kind: 'logs' | 'trend' }>;
+  onDismissDiagnostic?(): void;
 }) {
   const [tab, setTab] = useState<'list' | 'charts'>(() => {
     try {
@@ -747,6 +828,7 @@ export default function DockerDashboard({ serverId, onBack, onConnect, operation
   const [statusTarget, setStatusTarget] = useState<HTMLDivElement | null>(null);
 
   function selectTab(next: typeof tab) {
+    onDismissDiagnostic?.();
     setTab(next);
     try {
       localStorage.setItem(containerViewKey, next);
@@ -755,7 +837,7 @@ export default function DockerDashboard({ serverId, onBack, onConnect, operation
     }
   }
 
-  return <section className="docker-dashboard" aria-label={t("容器")}>
+  return <DockerPageVisible.Provider value={visible}><section className="docker-dashboard" hidden={!visible} aria-label={t("容器")}>
     <header className="container-page-header">
       <div className="container-page-title">
         <button type="button" className="btn btn-ghost" onClick={onBack}>
@@ -769,15 +851,26 @@ export default function DockerDashboard({ serverId, onBack, onConnect, operation
       </div>
       <div className="container-host-status" ref={setStatusTarget} />
     </header>
-    <div className={`container-page-content container-page-content-${tab}`}>
-      <ConnectedContainerView key={serverId} serverId={serverId} tab={tab} onConnect={onConnect} statusTarget={statusTarget}
+    {diagnosticRequest ? <section className="diagnostic-replay" aria-label={t('诊断证据回放')}>
+      <div className="docker-dashboard-toolbar">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onDismissDiagnostic}>{t('返回实时容器视图')}</button>
+      </div>
+      <h2>{diagnosticRequest.containerName} · {diagnosticRequest.containerId.slice(0, 12)}</h2>
+      <p>{diagnosticRequest.section.source} · {diagnosticRequest.section.window?.from} – {diagnosticRequest.section.window?.until}</p>
+      <SectionCoverage section={diagnosticRequest.section} />
+      {diagnosticRequest.kind === 'trend' ? <DiagnosticTrend section={diagnosticRequest.section} /> :
+        <pre className="docker-log-output" aria-label={t('容器日志')}>{typeof diagnosticRequest.section.data === 'string' ?
+          diagnosticRequest.section.data : t('无观测数据')}</pre>}
+    </section> : <div className={`container-page-content container-page-content-${tab}`}>
+      <ConnectedContainerView key={serverId} serverId={serverId} source={source} tab={tab} onConnect={onConnect} statusTarget={statusTarget}
         operation={operation} onConfigure={onConfigure} />
-    </div>
-  </section>;
+    </div>}
+  </section></DockerPageVisible.Provider>;
 }
 
-function ConnectedContainerView({ serverId, tab, onConnect, statusTarget, operation, onConfigure }: CollectorActions & {
+function ConnectedContainerView({ serverId, source, tab, onConnect, statusTarget, operation, onConfigure }: CollectorActions & {
   serverId: string;
+  source: string;
   tab: 'list' | 'charts';
   onConnect(): void;
   statusTarget: HTMLDivElement | null;
@@ -792,9 +885,9 @@ function ConnectedContainerView({ serverId, tab, onConnect, statusTarget, operat
         <p>{t("连接服务器后可查看 Docker 容器。")}</p>
         <button type="button" className="btn btn-primary" onClick={onConnect}>{t("马上连接")}</button>
       </div>
-      : tab === 'list' ? <LiveContainers key={workspaceId} workspaceId={workspaceId} statusTarget={statusTarget}
+      : tab === 'list' ? <LiveContainers key={workspaceId} workspaceId={workspaceId} source={source} statusTarget={statusTarget}
         />
-      : <ContainerCharts key={workspaceId} workspaceId={workspaceId} serverId={serverId} statusTarget={statusTarget}
+      : <ContainerCharts key={workspaceId} workspaceId={workspaceId} source={source} serverId={serverId} statusTarget={statusTarget}
         operation={operation} onConfigure={onConfigure} />}
   </>;
 }

@@ -1,0 +1,19 @@
+.mcp-settings { overflow-wrap: anywhere; }
+.mcp-settings h3 { margin: 16px 0 8px; font-size: 13px; }
+.mcp-row, .mcp-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.mcp-row { justify-content: space-between; padding: 8px 0; }
+.mcp-row > div { min-width: 0; }
+.mcp-settings p { margin: 5px 0; }
+.mcp-preview, .mcp-session { border: 1px solid var(--border); border-radius: 6px; padding: 12px; margin: 10px 0; }
+.mcp-diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px; margin: 10px 0; }
+.mcp-settings pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; border: 1px solid var(--border); border-radius: 4px; max-height: 220px; overflow: auto; font-size: 11px; }
+.mcp-grant { display: grid; gap: 8px; margin-top: 8px; }
+.mcp-workspace { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mcp-audit { margin-top: 12px; max-height: 360px; overflow: auto; }
+.mcp-audit > div { padding-top: 8px; }
+.mcp-audit small { display: block; }
+.mcp-resource { border-top: 1px solid var(--border); padding: 4px 0; }
+.mcp-grant { grid-template-columns: minmax(0, 1fr); margin-bottom: 12px; }
+.mcp-grant .dropdown, .mcp-grant .field { min-width: 0; width: 100%; }
+.mcp-grant .dropdown-options [role="option"] span { white-space: normal; overflow-wrap: anywhere; }
+.mcp-grant .settings-toggle { align-items: flex-start; }

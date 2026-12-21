@@ -10,7 +10,11 @@ export type DatabaseContainer = {
 export type DockerDatabaseRequest = { workspaceId: string; container: DatabaseContainer };
 export type DatabaseConnectionServer = { id: string; alias: string; workspaceId?: string };
 
-export type DatabasePageRequest = { profileId: string; takePassword?: () => string } | { action: 'discover' };
+import type { DiagnosticAction } from '../diagnosticEvidence';
+
+export type DatabasePageRequest = { profileId: string; takePassword?: () => string } | { action: 'discover' }
+  | { action: 'backup-history'; jobId: string }
+  | { action: 'diagnostic'; target: Extract<DiagnosticAction, { kind: 'database' | 'compare' }> };
 
 export type OpenDatabaseEndpoint = { profileId: string; name: string; engine: string; database: string };
 export type ConnectedDatabaseWorkspace = { workspaceId: string; name: string; endpoints: OpenDatabaseEndpoint[] };
