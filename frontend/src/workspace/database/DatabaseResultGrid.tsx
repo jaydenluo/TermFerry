@@ -11,7 +11,7 @@ import { formatDatabaseClipboard, maxPasteBytes, parseDatabaseClipboard } from '
 import { rowIdentity, type DraftRows } from './databaseEdits';
 import { ColumnResize, columnMeasurer, columnWidth, displayOrder, useColumnSizes, useGridLayout, type GridColumns } from './databaseGridLayout';
 
-export function Grid({ columns, rows, emptyMessage = t('没有返回数据。'), sortedColumn, descending, resultRows = false, cellEditable, cellTitle, cellChanged, cellSelected, cellDeleted, cellMatch, onEditCell, visible = true, sizing, keyboardCell }: {
+export function Grid({ columns, rows, emptyMessage = t('没有返回数据。'), sortedColumn, descending, resultRows = false, cellEditable, cellTitle, cellChanged, cellSelected, cellDeleted, cellMatch, onEditCell, onOpenRow, visible = true, sizing, keyboardCell }: {
   columns: ReactNode[];
   rows: ReactNode[][];
   emptyMessage?: string;
@@ -25,6 +25,7 @@ export function Grid({ columns, rows, emptyMessage = t('没有返回数据。'),
   cellMatch?(row: number, column: number): string | undefined;
   cellDeleted?(row: number, column: number): boolean;
   onEditCell?(event: MouseEvent<HTMLTableCellElement>, row: number, column: number): void;
+  onOpenRow?(index: number): void;
   visible?: boolean;
   sizing?: GridColumns;
   keyboardCell?: GridPosition;
@@ -68,7 +69,8 @@ export function Grid({ columns, rows, emptyMessage = t('没有返回数据。'),
       <thead><tr>{columns.map((column, index) => <th key={index} scope="col"
         style={sizes && { left: sizes.cells[index].left }} data-pinned={sizes?.cells[index].left !== undefined || undefined}
         aria-sort={index === sortedColumn ? (descending ? 'descending' : 'ascending') : undefined}>{column}</th>)}</tr></thead>
-      <tbody>{rows.map((cells, index) => <tr key={index}>
+      <tbody>{rows.map((cells, index) => <tr key={index}
+        onDoubleClick={onOpenRow && (() => onOpenRow(index))}>
         {cells.map((cell, column) => {
           const editable = cellEditable?.(index, column);
           const left = sizes?.cells[column].left;

@@ -2,6 +2,7 @@ package native
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -9,6 +10,37 @@ import (
 
 	"termferry/internal/sshx"
 )
+
+type LocalUploadItem struct {
+	Path   string `json:"path"`
+	Name   string `json:"name"`
+	Folder bool   `json:"folder"`
+}
+
+// InspectLocalUploadItems determines the type of each dropped local path.
+func (a *Native) InspectLocalUploadItems(paths []string) ([]LocalUploadItem, error) {
+	items := make([]LocalUploadItem, 0, len(paths))
+	seen := make(map[string]bool)
+	for _, path := range paths {
+		if !filepath.IsAbs(path) {
+			return nil, fmt.Errorf("invalid local path: %q", path)
+		}
+		path = filepath.Clean(path)
+		if seen[path] {
+			continue
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("unsupported upload source: %s", path)
+		}
+		seen[path] = true
+		items = append(items, LocalUploadItem{Path: path, Name: filepath.Base(path), Folder: info.IsDir()})
+	}
+	return items, nil
+}
 
 type Native struct {
 	ctx func() context.Context
@@ -28,6 +60,41 @@ func (a *Native) PickLocalFile(title string) (string, error) {
 	return wailsruntime.OpenFileDialog(a.ctx(), wailsruntime.OpenDialogOptions{
 		Title: title,
 	})
+}
+
+type LocalUploadListing struct {
+	Path   string            `json:"path"`
+	Parent string            `json:"parent"`
+	Items  []LocalUploadItem `json:"items"`
+}
+
+// ListLocalUploadItems supplies the upload chooser with one directory level.
+func (a *Native) ListLocalUploadItems(directory string) (LocalUploadListing, error) {
+	if directory == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return LocalUploadListing{}, err
+		}
+		directory = home
+	}
+	path, err := filepath.Abs(directory)
+	if err != nil {
+		return LocalUploadListing{}, err
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return LocalUploadListing{}, err
+	}
+	result := LocalUploadListing{Path: path, Parent: filepath.Dir(path), Items: []LocalUploadItem{}}
+	for _, entry := range entries {
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			continue
+		}
+		result.Items = append(result.Items, LocalUploadItem{
+			Path: filepath.Join(path, entry.Name()), Name: entry.Name(), Folder: entry.IsDir(),
+		})
+	}
+	return result, nil
 }
 
 // PickLocalPrivateKey 选择 SSH 私钥文件并返回路径。

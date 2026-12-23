@@ -142,11 +142,6 @@ export function onLog(handler: (entry: LogEntry) => void): () => void {
   });
 }
 
-/** 弹出系统对话框选择本机文件（上传用）。 */
-export function pickLocalFile(): Promise<string> {
-  return WailsApp.PickLocalFile(t("选择要上传的文件"));
-}
-
 export function pickLocalFolder(): Promise<string> {
   return WailsApp.PickLocalFolder(t("选择要上传的文件夹"));
 }

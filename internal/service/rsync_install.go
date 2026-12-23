@@ -164,7 +164,7 @@ func (s *Service) rsyncDependency(ctx context.Context, serverID string, install 
 }
 
 func (s *Service) CheckFileSyncRsync(ctx context.Context, task filesync.Task, prompt AuthPrompt) ([]RsyncDependency, error) {
-	if task.Transport != "rsync" && task.Transport != "direct" {
+	if (task.Left.ServerID == "" && task.Right.ServerID == "") || (task.Transport != "rsync" && task.Transport != "direct") {
 		return []RsyncDependency{}, nil
 	}
 	ids := []string{}

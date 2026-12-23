@@ -77,3 +77,25 @@ func (a *Settings) ImportConfigurationSections(contents string, sections service
 	}
 	return a.svc.ImportConfigurationSections(backup, sections, replace)
 }
+
+func (a *Settings) SaveEncryptedConfiguration(path, local, passphrase string) error {
+	contents, err := a.svc.EncryptConfiguration(local, passphrase)
+	if err != nil {
+		return err
+	}
+	return a.SaveConfigurationBackup(path, contents)
+}
+
+func (a *Settings) PreviewEncryptedConfiguration(contents, passphrase string) (string, error) {
+	if len(contents) > maxConfigurationBackupSize {
+		return "", fmt.Errorf("无效的配置备份文件")
+	}
+	return service.PreviewEncryptedConfiguration(contents, passphrase)
+}
+
+func (a *Settings) ImportEncryptedConfiguration(contents, passphrase string, sections service.ConfigurationSections, replace, restore bool) (*service.ConfigurationImport, error) {
+	if len(contents) > maxConfigurationBackupSize {
+		return nil, fmt.Errorf("无效的配置备份文件")
+	}
+	return a.svc.ImportEncryptedConfiguration(contents, passphrase, sections, replace, restore)
+}

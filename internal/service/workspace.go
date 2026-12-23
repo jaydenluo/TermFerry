@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"path"
@@ -60,7 +61,7 @@ type workspace struct {
 
 // OpenWorkspace 建立（或复用）与服务器的连接，返回工作台信息。
 func (s *Service) OpenWorkspace(serverID string, password string) (*WorkspaceInfo, error) {
-	return s.openWorkspace(serverID, serverID, password, "", "", nil)
+	return s.openWorkspace(context.Background(), serverID, serverID, password, "", "", nil, nil)
 }
 
 // OpenWorkspaceSession 为同一服务器建立一个独立的工作台连接。
@@ -101,10 +102,14 @@ func (s *Service) OpenDatabaseTunnel(serverID, password string, prompt AuthPromp
 
 // OpenWorkspaceForUser 使用指定账号，留空时使用已设置的默认账号。
 func (s *Service) OpenWorkspaceForUser(serverID, password, username, keyID string, prompt AuthPrompt) (*WorkspaceInfo, error) {
-	return s.openWorkspace("workspace-"+uuid.NewString(), serverID, password, username, keyID, prompt)
+	return s.OpenWorkspaceContext(context.Background(), serverID, password, username, keyID, prompt, nil)
 }
 
-func (s *Service) openWorkspace(workspaceID, serverID, password, username, keyID string, prompt AuthPrompt) (*WorkspaceInfo, error) {
+func (s *Service) OpenWorkspaceContext(ctx context.Context, serverID, password, username, keyID string, prompt AuthPrompt, progress sshx.ConnectionProgress) (*WorkspaceInfo, error) {
+	return s.openWorkspace(ctx, "workspace-"+uuid.NewString(), serverID, password, username, keyID, prompt, progress)
+}
+
+func (s *Service) openWorkspace(ctx context.Context, workspaceID, serverID, password, username, keyID string, prompt AuthPrompt, progress sshx.ConnectionProgress) (*WorkspaceInfo, error) {
 	srv, err := s.servers.Get(serverID)
 	if err != nil {
 		return nil, err
@@ -113,10 +118,14 @@ func (s *Service) openWorkspace(workspaceID, serverID, password, username, keyID
 	if err != nil {
 		return nil, err
 	}
-	return s.openWorkspaceConnection(workspaceID, srv, password, prompt)
+	return s.openWorkspaceConnectionContext(ctx, workspaceID, srv, password, prompt, progress)
 }
 
 func (s *Service) openWorkspaceConnection(workspaceID string, srv *model.Server, password string, prompt AuthPrompt) (*WorkspaceInfo, error) {
+	return s.openWorkspaceConnectionContext(context.Background(), workspaceID, srv, password, prompt, nil)
+}
+
+func (s *Service) openWorkspaceConnectionContext(ctx context.Context, workspaceID string, srv *model.Server, password string, prompt AuthPrompt, progress sshx.ConnectionProgress) (*WorkspaceInfo, error) {
 	s.wsMu.Lock()
 	if ws, ok := s.workspaces[workspaceID]; ok {
 		s.wsMu.Unlock()
@@ -124,17 +133,20 @@ func (s *Service) openWorkspaceConnection(workspaceID string, srv *model.Server,
 	}
 	s.wsMu.Unlock()
 
-	conn, auth, hostKey, err := s.dialWorkspace(srv, password, prompt)
+	conn, auth, hostKey, err := s.dialWorkspaceContext(ctx, srv, password, prompt, sshx.Options{Progress: progress})
 	if err != nil {
 		return nil, err
 	}
-
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	progress.Report("sftp")
 	sftpClient, err := sshx.NewSFTPClient(conn)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 
+	progress.Report("directory")
 	startDir := srv.Connection.DefaultPath
 	if startDir == "" || startDir == "~" {
 		startDir = sftpClient.HomeDir()
@@ -142,6 +154,10 @@ func (s *Service) openWorkspaceConnection(workspaceID string, srv *model.Server,
 		startDir = path.Join(sftpClient.HomeDir(), strings.TrimPrefix(startDir, "~/"))
 	}
 
+	if !stop() || ctx.Err() != nil {
+		_ = conn.Close()
+		return nil, ctx.Err()
+	}
 	ws := &workspace{
 		serverID:       srv.ID,
 		transferTarget: WorkspaceTransferTarget{ServerID: srv.ID, Alias: srv.Alias, Host: srv.Host, Port: srv.Port, User: srv.User, HostKey: hostKey},
@@ -311,7 +327,7 @@ func (s *Service) ReadRemoteFile(workspaceID, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data, err := ws.sftp.ReadFile(path)
+	data, err := ws.sftp.ReadTextFile(path)
 	if err != nil {
 		return "", err
 	}
@@ -352,7 +368,7 @@ func (s *Service) WriteRemoteFileIfUnchanged(workspaceID, path, content, expecte
 	if err != nil {
 		return RemoteFileSaveResult{}, err
 	}
-	current, err := ws.sftp.ReadFile(path)
+	current, err := ws.sftp.ReadTextFile(path)
 	if err != nil {
 		return RemoteFileSaveResult{}, err
 	}

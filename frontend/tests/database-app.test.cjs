@@ -37,11 +37,11 @@ test('database navigation owns SSH independently and preserves tabs across serve
         const pg=workspace==='ssh-East';
         const schema=pg?(input.schema||'public'):database;
         return {database,schema,databases:['shop', ...Array.from({length:12}, (_, i) => 'db_' + i)],
-          schemas:pg?['public','analytics']:[],tables:[{name:'orders',kind:'TABLE',schema},
+          schemas:pg?['public','analytics']:[],tables:[{name:'orders',kind:'TABLE',schema},{name:'payments',kind:'TABLE',schema},
             ...(pg?[{name:'report',kind:'MATERIALIZED VIEW',schema}]:[])]};
       },
       GetDatabaseTableStructure:()=>({columns:[],indexes:[],constraints:[]}),
-      PreviewDatabaseTable:id=>({columns:[{name:'id',type:'int'},{name:'source',type:'text'}],rows:[['1',id]]}),
+      PreviewDatabaseTable:(id,input)=>({columns:[{name:'id',type:'int'},{name:'source',type:'text'}],rows:[['1',id+'/'+input.table]]}),
     };
     window.go={main:{App:new Proxy(app,{get:(obj,key)=>async(...args)=>{
       window.calls.push([key,args[0],args[1]]);
@@ -134,6 +134,16 @@ test('database navigation owns SSH independently and preserves tabs across serve
     await connectionSearch.fill('no-such-server');
     await page.locator('.db-clear-search').click();
     assert.equal(await connectionSearch.inputValue(), '');
+    const objects = page.locator('.db-tab-row .db-objects-tab');
+    const tabs = page.locator('.db-global-tabs .db-open-tab-label');
+    const activeTab = tabs.and(page.locator('[aria-pressed=true]'));
+    const view = name => page.locator('.db-view-tabs:visible').getByRole('button', {name,exact:true});
+    const openFromList = async name => {
+      await page.locator('.db-list-object:visible').filter({hasText:name}).dblclick();
+      await page.getByRole('cell', {name:'ssh-East/'+name,exact:true}).waitFor();
+      assert.match(await activeTab.innerText(), new RegExp(name));
+      assert.equal(await view('数据').getAttribute('aria-pressed'), 'true');
+    };
     for(const name of ['East','West']){
       if (name==='East') await page.evaluate(()=>window.deferDatabaseConnection=true);
       await page.locator('.db-directory-entry').filter({hasText:name}).dblclick();
@@ -155,16 +165,55 @@ test('database navigation owns SSH independently and preserves tabs across serve
         assert.equal(await state.getByRole('button',{name:'输入其他密码'}).count(),0);
         assert.match(await state.getByRole('alert').textContent(),/fixture connection failure/);
         await connect.click();
+        await objects.waitFor();
+        assert.equal(await objects.getAttribute('aria-pressed'), 'true');
+        await openFromList('orders');
+        await view('结构').click();
+        await objects.click();
+        assert.equal(await tabs.count(), 1);
+        await openFromList('payments');
+        assert.equal(await tabs.count(), 2);
+        await tabs.filter({hasText:'orders'}).click();
+        assert.equal(await view('结构').getAttribute('aria-pressed'), 'true');
+        await objects.click();
+        assert.equal(await activeTab.count(), 0);
+        await openFromList('orders');
+        assert.equal(await tabs.count(), 2);
+        await tabs.filter({hasText:'payments'}).click();
+        await page.locator('.db-open-tab:has([aria-pressed=true]) .db-open-tab-close').click();
+        await page.getByRole('cell', {name:'ssh-East/orders',exact:true}).waitFor();
+        assert.equal(await tabs.count(), 1);
+        await view('结构').click();
       }
-      await page.locator('.db-directory-catalog:visible details[data-group="TABLE"] > summary').click();
-      await page.locator('.db-object:visible').first().dblclick();
-      await page.locator('.db-grid:visible').filter({hasText:'ssh-'+name}).first().waitFor();
+      const tables = page.locator('.db-directory-catalog:visible details[data-group="TABLE"]');
+      if (!await tables.evaluate(element => element.open)) await tables.locator('summary').click();
+      await page.getByRole('button', {name:'表 orders',exact:true}).dblclick();
+      await page.getByRole('cell', {name:'ssh-'+name+'/orders',exact:true}).waitFor();
+      assert.equal(await objects.count(), 1);
+      assert.equal(await tabs.count(), name==='East' ? 1 : 2);
+      assert.match(await activeTab.getAttribute('title'), new RegExp(name+' DB.*orders'));
     }
     await nav('工作台');
     assert.equal(await page.locator('.ws-server-tab').count(),0);
     await nav('数据库');
     await page.locator('.db-global-tabs .db-open-tab-label').first().click();
     await page.locator('.db-grid:visible').filter({hasText:'ssh-East'}).first().waitFor();
+    assert.deepEqual(await tabs.locator('.db-tab-name').allTextContents(), ['orders', 'orders']);
+    assert.match(await tabs.first().innerText(), /East DB/);
+    assert.match(await tabs.last().innerText(), /West DB/);
+    await page.setViewportSize({width:760,height:620});
+    const scroll = page.locator('.db-global-tabs .db-tab-scroll');
+    assert.ok(await scroll.evaluate(el => el.scrollWidth > el.clientWidth));
+    const objectsBefore = await objects.boundingBox();
+    for (const host of ['West', 'East']) {
+      await page.keyboard.press('Control+Tab');
+      await page.getByRole('cell', {name:'ssh-'+host+'/orders',exact:true}).waitFor();
+      const bar = await scroll.boundingBox();
+      const current = await page.locator('.db-open-tab:has([aria-pressed=true])').boundingBox();
+      assert.ok(current.x >= bar.x - 1 && current.x + current.width <= bar.x + bar.width + 1);
+      assert.equal((await objects.boundingBox()).x, objectsBefore.x);
+    }
+    await page.setViewportSize({width:1240,height:760});
     await page.mouse.move(0, 0);
     for (const theme of ['light', 'dark']) {
       const styles = await page.evaluate(theme => {
@@ -213,7 +262,6 @@ test('database navigation owns SSH independently and preserves tabs across serve
     const toggle = page.locator('.db-tree-toggle');
     const filter = page.getByLabel('搜索数据库连接');
     const grid = page.locator('.db-grid:visible').first();
-    const activeTab = page.locator('.db-open-tab-label[aria-pressed=true]');
     const sidebar = page.locator('.app-sidebar');
     const divider = page.locator('.db-directory-divider');
     await divider.press('ArrowRight');
@@ -248,16 +296,17 @@ test('database navigation owns SSH independently and preserves tabs across serve
     assert.match(await grid.innerText(), /ssh-East/);
     await sidebar.waitFor();
     await page.keyboard.press('Escape');
-    const view = name => page.locator('.db-view-tabs:visible').getByRole('button', {name,exact:true});
     await view('结构').click();
     await page.locator('.db-open-tab:has([aria-pressed=true]) .db-open-tab-close').click();
     await view('结构').waitFor({state:'hidden'});
     await openTables();
     await catalog.getByRole('button', {name:'表 orders',exact:true}).dblclick();
-    assert.equal(await view('结构').getAttribute('aria-pressed'), 'true');
+    assert.equal(await view('数据').getAttribute('aria-pressed'), 'true');
+    await view('结构').click();
     await page.locator('.db-open-tab-label[aria-pressed=false]').click();
     assert.equal(await view('数据').getAttribute('aria-pressed'), 'true');
     await page.locator('.db-open-tab-label[aria-pressed=false]').click();
+    assert.equal(await view('结构').getAttribute('aria-pressed'), 'true');
     await view('数据').click();
     await grid.filter({hasText:'ssh-East'}).waitFor();
     const discover = page.getByRole('button',{name:'发现数据库',exact:true});
@@ -324,7 +373,7 @@ test('database navigation owns SSH independently and preserves tabs across serve
     await toggle.click();
     await openTables();
     await catalog.getByRole('button', {name:'表 orders',exact:true}).dblclick();
-    assert.equal(await view('结构').getAttribute('aria-pressed'), 'true');
+    assert.equal(await view('数据').getAttribute('aria-pressed'), 'true');
     assert.deepEqual(errors,[]);
   } catch(e) {
     console.error(errors.slice(0,4), (await page.locator('body').innerText()).slice(0,550));

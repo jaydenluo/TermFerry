@@ -32,3 +32,18 @@
   margin-inline-start: auto;
   font-family: var(--mono);
 }
+
+.configuration-backup-dialog .backup-passphrase {
+  display: grid;
+  gap: 12px;
+}
+
+.backup-passphrase label:not(.checkbox-inline) {
+  display: grid;
+  gap: 6px;
+}
+
+.backup-passphrase p {
+  margin: 0;
+  line-height: 1.6;
+}

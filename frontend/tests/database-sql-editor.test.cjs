@@ -11,9 +11,9 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { buildSync } = require('esbuild');
-const { chromium } = require('playwright');
+const { chromium, webkit } = require('playwright');
 
-test('SQL completion and formatting with an isolated PostgreSQL instance', { timeout: 60_000 }, async (t) => {
+async function postgresWorkspace(t, routines = false, views = false) {
   const socket = createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');
   const { port } = socket.address();
@@ -43,6 +43,22 @@ test('SQL completion and formatting with an isolated PostgreSQL instance', { tim
   psql('other', 'CREATE TABLE other_items (other_field text); GRANT SELECT ON other_items TO reader');
   psql('restricted', 'REVOKE SELECT ON pg_catalog.pg_namespace FROM PUBLIC');
 
+  if (routines) {
+    psql('postgres', 'GRANT CREATE ON SCHEMA public TO reader');
+    psql('postgres', `CREATE FUNCTION lookup(x integer) RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS 'SELECT x + 1';
+      CREATE FUNCTION lookup(x text) RETURNS text LANGUAGE sql AS $$ SELECT COALESCE(x, 'null value') $$;
+      CREATE PROCEDURE double_it(INOUT x integer) LANGUAGE sql AS 'SELECT x * 2';`, 'reader');
+    if (psql('postgres', "SELECT 1 FROM pg_available_extensions WHERE name='pgcrypto'").trim()) {
+      psql('postgres', 'CREATE EXTENSION pgcrypto');
+    }
+  }
+  if (views) {
+    psql('postgres', `CREATE TABLE public.view_items (id integer primary key, note text);
+      INSERT INTO public.view_items VALUES (1, 'one'), (2, 'two');
+      CREATE VIEW public.item_view AS SELECT id, note FROM public.view_items;
+      CREATE MATERIALIZED VIEW public.item_mv AS SELECT id, note FROM public.view_items WITH DATA;
+      GRANT SELECT ON public.view_items, public.item_view, public.item_mv TO reader;`);
+  }
   const binary = process.env.TERMFERRY_TAB_TEST_BINARY;
   assert.ok(binary);
   const fixture = spawn(binary, ['-test.run=^TestDatabaseTabsBrowserFixture$'], {
@@ -66,7 +82,7 @@ test('SQL completion and formatting with an isolated PostgreSQL instance', { tim
   fixture.on('exit', (code) => {
     for (const { reject } of pending.values()) reject(Error('Database fixture exited with code ' + code));
   });
-  let holdColumns;
+  let holdColumns, holdRoutine;
   const call = (method, ...args) => {
     calls.push({ method, args });
     const response = new Promise((resolve, reject) => {
@@ -74,6 +90,11 @@ test('SQL completion and formatting with an isolated PostgreSQL instance', { tim
       pending.set(id, { resolve, reject });
       fixture.stdin.write(JSON.stringify({ id, method, args }) + '\n');
     });
+    if (holdRoutine && method === 'GetDatabaseRoutine') {
+      const hold = holdRoutine;
+      holdRoutine = undefined;
+      return response.then(async result => { await hold; return result; });
+    }
     if (holdColumns && method === 'GetDatabaseTableStructure' && args[1].schema === 'public') {
       const hold = holdColumns;
       return response.then(async (result) => { await hold; return result; });
@@ -102,7 +123,7 @@ test('SQL completion and formatting with an isolated PostgreSQL instance', { tim
     ` },
     bundle: true, write: false, jsx: 'automatic', loader: { '.css': 'empty', '.svg': 'dataurl' },
   }).outputFiles[0].text;
-  const browser = await chromium.launch({ executablePath: process.env.TERMFERRY_CHROMIUM, args: ['--no-sandbox'] });
+  const browser = (routines || views) && process.env.TERMFERRY_LAYOUT === 'webkit' ? await webkit.launch() : await chromium.launch({ executablePath: process.env.TERMFERRY_CHROMIUM, args: ['--no-sandbox'] });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1250, height: 800 } });
   page.setDefaultTimeout(4500);
@@ -121,11 +142,19 @@ test('SQL completion and formatting with an isolated PostgreSQL instance', { tim
     window.runtime = { ClipboardSetText: async (text) => { window.copiedResult = text; return true; } };
     window.go = { main: { App: new Proxy({}, { get: (_, method) => (...args) => window.callDatabase(method, ...args) }) } };
   }, profile.id);
-  for (const css of ['style.css', 'workspace/database/DatabaseWorkspace.css']) {
+  const styles = ['style.css', 'workspace/database/DatabaseWorkspace.css'];
+  if (routines) styles.push(...['DatabaseDirectory', 'DatabaseGridTools', 'DatabaseRoutines'].map(name => 'workspace/database/' + name + '.css'));
+  if (views) styles.push('workspace/database/DatabaseViews.css');
+  for (const css of styles) {
     await page.addStyleTag({ content: readFileSync(join(__dirname, '../src', css), 'utf8') });
   }
   await page.addScriptTag({ content: bundle });
   const button = (name) => page.getByRole('button', { name, exact: true });
+  return { page, button, psql, errors, calls, call, profile, hold: promise => { holdColumns = promise; }, delayRoutine: promise => { holdRoutine = promise; } };
+}
+
+test('SQL completion and formatting with an isolated PostgreSQL instance', { timeout: 60_000 }, async (t) => {
+  const { page, button, psql, errors, calls, call, profile, hold } = await postgresWorkspace(t);
   const editor = page.getByRole('textbox', { name: 'SQL 查询语句' });
   const suggestions = page.getByRole('listbox', { name: 'SQL 补全' });
   const edit = (text, position = text.length, anchor = position) => page.evaluate(({ text, position, anchor }) => {
@@ -154,7 +183,7 @@ test('SQL completion and formatting with an isolated PostgreSQL instance', { tim
   const title = await page.locator('.db-open-tab-label').first().getAttribute('title');
 
   let release;
-  holdColumns = new Promise((resolve) => { release = resolve; });
+  hold(new Promise((resolve) => { release = resolve; }));
   const query = 'SELECT i. FROM items AS i';
   await edit(query, 'SELECT i.'.length);
   await complete();
@@ -165,7 +194,7 @@ test('SQL completion and formatting with an isolated PostgreSQL instance', { tim
   await complete();
   await suggestions.getByRole('option', { name: /sales_field/ }).waitFor();
   release();
-  holdColumns = undefined;
+  hold(undefined);
   await t.waitFor(() => calls.some(({ method, args }) => method === 'CancelDatabaseRequest' && args[1] ===
     calls.find(({ method, args }) => method === 'GetDatabaseTableStructure' && args[1].schema === 'public').args[2]));
   assert.equal(await suggestions.getByRole('option', { name: /public_field/ }).count(), 0);
@@ -307,5 +336,171 @@ FROM line 2$tag$ AS literal FROM public.items WHERE public_field='fixture' -- ke
   await page.getByRole('dialog').getByRole('button', { name: '回滚并关闭', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '放弃草稿', exact: true }).click();
   assert.equal(psql('postgres', 'SELECT n FROM public.tx_items WHERE id=1').trim(), '10');
+  assert.deepEqual(errors, []);
+});
+
+test('PostgreSQL routine browser targets a single overload through the desktop bindings', { timeout: 60_000 }, async t => {
+  const { page, button, psql, errors, calls, delayRoutine } = await postgresWorkspace(t, true);
+  const panel = page.locator('.db-routines');
+  const table = panel.locator('tbody');
+  const info = panel.locator('.db-routine-info');
+  const dialog = page.locator('.db-routine-dialog');
+  const action = name => dialog.getByRole('button', { name, exact: true });
+  const tree = page.locator('details[data-group=FUNCTION]');
+  const row = name => table.getByRole('button', { name, exact: true });
+  const query = sql => psql('postgres', sql).trim();
+  await button('连接数据库').click();
+  await tree.locator('summary').click();
+  await info.locator('dd').first().waitFor();
+  if (await row('armor(bytea)').count()) {
+    await row('armor(bytea)').click();
+    await info.getByText('pgcrypto', { exact: true }).waitFor();
+    if (process.env.TERMFERRY_ROUTINE_SCREENSHOT) await page.screenshot({ path: process.env.TERMFERRY_ROUTINE_SCREENSHOT + 'armor.png' });
+    assert.ok(await button('删除函数').isDisabled());
+    assert.ok(await button('编辑定义').isDisabled());
+    assert.equal(await table.locator('button').filter({ hasText: 'armor(' }).filter({ hasNotText: 'dearmor(' }).count(), 2);
+  }
+  await row('lookup(x text)').click();
+  await info.getByText(/SELECT COALESCE/).waitFor();
+  assert.equal(await tree.locator('.db-routine[aria-pressed=true] span[title]').getAttribute('title'), 'lookup(x text)');
+  const before = calls.length;
+  let release;
+  delayRoutine(new Promise(resolve => { release = resolve; }));
+  await tree.getByRole('button', { name: 'lookup(x integer)' }).click();
+  await t.waitFor(() => calls.slice(before).some(c => c.method === 'GetDatabaseRoutine' && c.args[1].rawName === 'lookup'));
+  await row('lookup(x text)').click();
+  await info.getByText(/SELECT COALESCE/).waitFor();
+  release();
+  await button('DDL').click();
+  await button('复制 DDL').click();
+  assert.match(await page.evaluate(() => window.copiedResult), /lookup\(x text\)/);
+  await button('属性').click();
+  await panel.getByRole('searchbox').fill('reader');
+  assert.equal(await table.locator('tr').count(), 2);
+  await panel.getByRole('searchbox').fill('');
+  await panel.getByRole('columnheader', { name: '名称' }).getByRole('button').click();
+  assert.equal(await panel.locator('th').first().getAttribute('aria-sort'), 'descending');
+  for (const width of [1250, 715]) {
+    await page.setViewportSize({ width, height: 720 });
+    const [grid, right] = await Promise.all([panel.locator('.db-routine-table').boundingBox(), info.boundingBox()]);
+    assert.ok(width === 1250 ? grid.x + grid.width <= right.x + 1 : grid.y + grid.height <= right.y + 1);
+    assert.ok(grid.width > 200 && grid.height > 100 && right.height > 100);
+    if (process.env.TERMFERRY_ROUTINE_SCREENSHOT) await page.screenshot({ path: process.env.TERMFERRY_ROUTINE_SCREENSHOT + width + '.png' });
+  }
+  await page.setViewportSize({ width: 1250, height: 800 });
+  await button('运行').click();
+  const arg = dialog.getByRole('textbox');
+  await arg.fill("O'Brien");
+  await action('运行').click();
+  await dialog.getByRole('cell', { name: "O'Brien" }).waitFor();
+  await dialog.getByRole('checkbox').check();
+  await action('运行').click();
+  await dialog.getByRole('cell', { name: 'null value' }).waitFor();
+  await action('关闭').click();
+  await row('lookup(x integer)').click();
+  await button('编辑定义').click();
+  const code = dialog.locator('.cm-content');
+  await code.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('CREATE OR REPLACE FUNCTION public.lookup(x integer) RETURNS integer LANGUAGE sql AS $$ SELECT x + 2; $$;');
+  await action('保存定义').click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(query('SELECT lookup(40)'), '42');
+  await button('删除函数').click();
+  assert.match(await dialog.locator('pre').innerText(), /lookup"\(x integer\) RESTRICT/);
+  await action('确认删除').click();
+  await row('lookup(x integer)').waitFor({ state: 'detached' });
+  assert.equal(query("SELECT lookup('still here'::text)"), 'still here');
+  await button('新建函数').click();
+  await dialog.getByLabel('名称').fill('triple');
+  await dialog.getByLabel('返回类型').fill('integer');
+  await action('新增参数').click();
+  for (const [width, height] of [[1250, 800], [405, 470], [560, 320]]) {
+    await page.setViewportSize({width, height});
+    const mode = dialog.getByRole('combobox', {name: '参数模式'});
+    const popup = dialog.getByRole('listbox', {name: '参数模式'});
+    await mode.scrollIntoViewIfNeeded();
+    const before = await action('新增参数').boundingBox();
+    await mode.click();
+    await popup.waitFor();
+    await assertAnchoredPopup(mode, popup, action('新增参数'), before);
+    await popup.getByRole('option', {name: 'IN', exact: true}).click();
+  }
+  await page.setViewportSize({width:1250, height:800});
+  await dialog.getByLabel('参数名').fill('n');
+  await dialog.getByLabel('参数类型').fill('integer');
+  await action('编辑定义').click();
+  assert.match(await code.innerText(), /"triple"\("n" integer\)/);
+  await code.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('CREATE FUNCTION "public"."triple"("n" integer) RETURNS integer LANGUAGE sql AS $$ SELECT n * 3 $$;');
+  await action('保存定义').click();
+  await row('triple(n integer)').waitFor();
+  assert.equal(query('SELECT triple(14)'), '42');
+  await tree.locator('.db-routine[aria-pressed=true]').filter({hasText:'triple'}).waitFor();
+  await page.locator('details[data-group=PROCEDURE] summary').click();
+  await info.getByText(/SELECT x \* 2/).waitFor();
+  await button('运行').click();
+  await arg.fill('21');
+  await action('运行').click();
+  await dialog.getByRole('cell', { name: '42' }).waitFor();
+  await action('关闭').click();
+  await button('对象').click();
+  await panel.waitFor({ state: 'hidden' });
+  assert.deepEqual(errors, []);
+});
+
+test('PostgreSQL object list opens distinct tables and restores the original data without reloading', { timeout: 60_000 }, async t => {
+  const { page, button, calls, errors, psql } = await postgresWorkspace(t, false, true);
+  psql('postgres', "INSERT INTO sales.items VALUES ('sales row')");
+  const tabs = page.locator('.db-open-tab-label');
+  const objects = page.locator('.db-objects-tab');
+  const listItem = name => page.locator('.db-grid-output .db-list-object').filter({ hasText: name });
+  const cell = name => page.getByRole('cell', { name, exact: true }).waitFor();
+  await button('连接数据库').click();
+  await listItem(/^items$/).dblclick();
+  await cell('fixture');
+  await objects.click();
+  assert.equal(await listItem(/^items$/).getAttribute('aria-current'), 'true');
+  await page.locator('.db-grid-output').getByRole('row').filter({ hasText: 'view_items' }).getByRole('cell').nth(1).dblclick();
+  await cell('two');
+  await button('Schema sales').click();
+  await listItem(/^items$/).press('Enter');
+  await cell('sales row');
+  assert.equal(await tabs.count(), 3);
+  const first = page.locator('.db-open-tab-label[title$="public.items"]');
+  await first.click();
+  await cell('fixture');
+  await objects.click();
+  await listItem(/^items$/).dblclick();
+  await cell('fixture');
+  assert.equal(await tabs.count(), 3);
+  assert.deepEqual(calls.filter(c => c.method === 'PreviewDatabaseTable').map(c => [c.args[1].schema, c.args[1].table]),
+    [['public','items'], ['public','view_items'], ['sales','items']]);
+  assert.deepEqual(errors, []);
+});
+
+test('PostgreSQL view browser opens ordinary and materialized views as read-only data', { timeout: 60_000 }, async t => {
+  const { page, button, errors } = await postgresWorkspace(t, false, true);
+  const panel = page.locator('.db-views');
+  await button('连接数据库').click();
+  const viewGroup = page.locator('details[data-group=VIEW]');
+  await viewGroup.locator('summary').click();
+  await panel.waitFor();
+  await panel.getByRole('button', { name: 'item_view', exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'DDL', exact: true }).click();
+  await panel.locator('pre').getByText(/CREATE VIEW/).waitFor();
+  await panel.getByRole('button', { name: '打开数据', exact: true }).click();
+  await page.getByRole('cell', { name: 'one', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '导入', exact: true }).count(), 0);
+
+  await button('对象').click();
+  const materializedGroup = page.locator('details[data-group="MATERIALIZED VIEW"]');
+  await materializedGroup.locator('summary').click();
+  await panel.waitFor();
+  await panel.getByRole('button', { name: 'item_mv', exact: true }).waitFor();
+  await panel.getByText('已填充', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: '打开数据', exact: true }).click();
+  await page.getByRole('cell', { name: 'two', exact: true }).waitFor();
   assert.deepEqual(errors, []);
 });

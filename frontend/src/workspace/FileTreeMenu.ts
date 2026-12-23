@@ -21,8 +21,7 @@ const actions = [
     { id: 'copyPath', label: '复制绝对路径' },
   ],
   [
-    { id: 'uploadFile', label: '上传文件…' },
-    { id: 'uploadFolder', label: '上传文件夹…' },
+    { id: 'upload', label: '上传…' },
     { id: 'createSyncTask', label: '创建同步任务…' },
     { id: 'download', label: '下载到本机…' },
   ],

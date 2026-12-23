@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   GetConfigurationBackup, ImportConfigurationSections, PickLocalFile, PickSavePath,
   ReadConfigurationBackup, SaveConfigurationBackup,
+  SaveEncryptedConfiguration, PreviewEncryptedConfiguration, ImportEncryptedConfiguration,
 } from '../../wailsjs/go/main/App';
 import { diagnostic, t } from '../i18n';
 import { commandText, defaultGroup } from '../workspace/commandLibrary';
@@ -27,6 +28,7 @@ interface LocalConfiguration {
 }
 
 interface Preview {
+  passwordCount?: number;
   contents: string;
   servers: number;
   groups: number;
@@ -124,9 +126,25 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
 
+  const [mode, setMode] = useState<'export' | 'unlock'>();
+  const [encrypted, setEncrypted] = useState('');
+  const [includePasswords, setIncludePasswords] = useState(true);
+  const [passphrase, setPassphrase] = useState('');
+  const [repeat, setRepeat] = useState('');
+
+  function resetDialog() {
+    setMode(undefined);
+    setPreview(undefined);
+    setEncrypted('');
+    setPassphrase('');
+    setRepeat('');
+    setError('');
+    setIncludePasswords(true);
+  }
+
   React.useEffect(() => {
-    if (preview && dialog.current && !dialog.current.open) dialog.current.showModal();
-  }, [preview]);
+    if ((mode || preview) && dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, [mode, preview]);
 
   async function run(action: () => Promise<void>) {
     if (inFlight.current) return;
@@ -153,7 +171,9 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
       shortcuts: commandLibrary.shortcuts.map(({ name, command, group }) => ({ name, command, group })),
       favorites: readFavorites(backup.servers.map(({ id }) => id)),
     };
-    await SaveConfigurationBackup(path, JSON.stringify({ ...backup, ...local }, null, 2));
+    if (includePasswords) await SaveEncryptedConfiguration(path, JSON.stringify(local), passphrase);
+    else await SaveConfigurationBackup(path, JSON.stringify({ ...backup, ...local }, null, 2));
+    resetDialog();
     setStatus(t("配置备份已导出"));
   }
 
@@ -162,7 +182,17 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
     if (!path) return;
     setReplace(false);
     setSections(allSections);
-    setPreview(parseBackup(await ReadConfigurationBackup(path)));
+    const contents = await ReadConfigurationBackup(path);
+    if (JSON.parse(contents)?.version === 2) {
+      setEncrypted(contents);
+      setMode('unlock');
+    } else setPreview(parseBackup(contents));
+  }
+
+  async function unlockBackup() {
+    const contents = await PreviewEncryptedConfiguration(encrypted, passphrase);
+    setPreview({ ...parseBackup(contents), passwordCount: JSON.parse(contents).passwordCount });
+    setMode(undefined);
   }
 
   async function importBackup(backup: Preview) {
@@ -170,8 +200,11 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
       throw new Error(t("无效的配置备份文件"));
     }
     const { servers, groups, tasks } = sections;
-    const result = await ImportConfigurationSections(backup.contents, { servers, groups, tasks }, replace);
-    setPreview(undefined);
+    const selection = { servers, groups, tasks };
+    const result = encrypted
+      ? await ImportEncryptedConfiguration(encrypted, passphrase, selection, replace, includePasswords && servers)
+      : await ImportConfigurationSections(backup.contents, selection, replace);
+    resetDialog();
     if (sections.shortcuts) {
       onCommandLibraryChange((current) => mergeShortcuts(
         replace ? { ...current, shortcuts: [], groups: [], collapsedGroups: [] } : current, backup.local));
@@ -189,6 +222,7 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
     const summary = [
       t("所选配置已导入。"),
       sections.servers && t("导入 {0} 台服务器。", result.servers),
+      result.passwords > 0 && t("恢复 {0} 个密码。", result.passwords),
       sections.tasks && t("导入 {0} 个同步任务。", result.tasks),
       result.skipped > 0 && t("跳过 {0} 条服务器或同步任务记录。", result.skipped),
     ].filter(Boolean).join(' ');
@@ -203,18 +237,56 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
       <div className="settings-heading configuration-backup-heading">
         <div>
           <h2 id="configuration-backup-title">{t("配置备份与迁移")}</h2>
-          <p>{t("迁移服务器、分组、收藏目录、快捷命令和同步任务。密码、私钥及 API 密钥需要重新配置。")}</p>
+          <p>{t("迁移服务器、分组、收藏目录、快捷命令和同步任务。可加密迁移登录密码和数据库密码。私钥及 API 密钥需另行配置。")}</p>
         </div>
         <div className="configuration-backup-actions">
-          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void run(exportBackup)}>{t("导出配置备份")}</button>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => { resetDialog(); setStatus(''); setMode('export'); }}>{t("导出配置备份")}</button>
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void run(selectBackup)}>{t("导入配置备份")}</button>
         </div>
       </div>
-      {!preview && error && <p className="settings-save-error" role="alert">{error}</p>}
+      {!preview && !mode && error && <p className="settings-save-error" role="alert">{error}</p>}
       {status && <p className="tone-ok" role="status">{status}</p>}
+      {mode && (
+        <dialog ref={dialog} className="file-action-dialog configuration-backup-dialog" aria-labelledby="backup-title"
+          onCancel={(event) => { event.preventDefault(); if (!busy) resetDialog(); }}>
+          <header className="modal-head"><h2 id="backup-title">{mode === 'export' ? t("导出配置备份") : t("解锁配置备份")}</h2></header>
+          <form className="modal-body backup-passphrase" onSubmit={(event) => {
+            event.preventDefault();
+            void run(mode === 'export' ? exportBackup : unlockBackup);
+          }}>
+            {mode === 'export' && <label className="checkbox-inline">
+              <input type="checkbox" checked={includePasswords} disabled={busy} onChange={event => {
+                setIncludePasswords(event.target.checked);
+                setError('');
+              }} />
+              {t("包含已保存的服务器和数据库密码")}
+            </label>}
+            {includePasswords ? <>
+              <p>{mode === 'export' ? t("整个备份将加密。口令至少 8 个字符，遗忘后无法恢复。") : t("输入导出时设置的备份口令以预览内容。")}</p>
+              <label>{t("备份口令")}
+                <input type="password" autoFocus autoComplete="off" value={passphrase} disabled={busy} onChange={event => setPassphrase(event.target.value)} />
+              </label>
+              {mode === 'export' && <>
+                <label>{t("确认备份口令")}
+                  <input type="password" autoComplete="off" value={repeat} disabled={busy} onChange={event => setRepeat(event.target.value)} />
+                </label>
+                {repeat && repeat !== passphrase && <p className="settings-save-error">{t("两次输入的口令不一致")}</p>}
+              </>}
+            </> : <p>{t("将导出不含已保存密码的明文 JSON 文件。")}</p>}
+            {error && <p className="settings-save-error" role="alert">{error}</p>}
+            <footer className="modal-footer">
+              <button type="button" className="btn btn-ghost" disabled={busy} onClick={resetDialog}>{t("取消")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy || (includePasswords && (!passphrase ||
+                (mode === 'export' && (Array.from(passphrase.trim()).length < 8 || repeat !== passphrase))))}>
+                {mode === 'export' ? t("导出配置备份") : t("解锁配置备份")}
+              </button>
+            </footer>
+          </form>
+        </dialog>
+      )}
       {preview && (
         <dialog ref={dialog} className="file-action-dialog configuration-backup-dialog" aria-labelledby="configuration-preview-title"
-          onCancel={(event) => { event.preventDefault(); if (!busy) setPreview(undefined); }}>
+          onCancel={(event) => { event.preventDefault(); if (!busy) resetDialog(); }}>
           <header className="modal-head"><h2 id="configuration-preview-title">{t("预览配置备份")}</h2></header>
           <div className="modal-body">
             <label className="checkbox-inline">
@@ -243,10 +315,16 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
                   <span className="configuration-backup-count">{count}</span>
                 </label>
               ))}
+              {encrypted && <label className="checkbox-inline">
+                <input type="checkbox" disabled={busy || !sections.servers} checked={sections.servers && includePasswords}
+                  onChange={event => setIncludePasswords(event.target.checked)} />
+                {t("随服务器恢复登录密码和数据库密码")}
+                <span className="configuration-backup-count">{preview.passwordCount}</span>
+              </label>}
             </div>
             {error && <p className="settings-save-error" role="alert">{error}</p>}
             <footer className="modal-footer">
-              <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setPreview(undefined)}>{t("取消")}</button>
+              <button type="button" className="btn btn-ghost" disabled={busy} onClick={resetDialog}>{t("取消")}</button>
               <button type="button" className={replace ? "btn btn-danger" : "btn btn-primary"} disabled={busy || !Object.values(sections).some(Boolean)} onClick={() => void run(() => importBackup(preview))}>{replace ? t("确认替换并导入") : t("确认导入")}</button>
             </footer>
           </div>

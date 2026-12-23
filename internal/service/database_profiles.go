@@ -473,7 +473,7 @@ func (s *Service) GetSavedDatabaseProfilePassword(serverID, profileID string) (s
 	return s.databasePassword(context.Background(), profile, "")
 }
 
-func (s *Service) prepareDatabaseProfileImport(existing, importing []model.Server, incoming []DatabaseProfile, serverIDs map[string]string, replace bool) ([]store.DatabaseProfileRecord, []DatabaseProfile, error) {
+func (s *Service) prepareDatabaseProfileImport(existing, importing []model.Server, incoming []DatabaseProfile, serverIDs map[string]string, replace bool, passwords map[string]string) ([]store.DatabaseProfileRecord, []DatabaseProfile, error) {
 	direct, err := s.listDatabaseProfiles("")
 	if err != nil {
 		return nil, nil, err
@@ -503,6 +503,7 @@ func (s *Service) prepareDatabaseProfileImport(existing, importing []model.Serve
 			return err
 		}
 		records = append(records, store.DatabaseProfileRecord{ID: profile.ID, ServerID: profile.ServerID, JSON: encoded, EncryptedPassword: s.credentials.SealDatabasePassword(profile.ID, password)})
+		profile.HasPassword = password != ""
 		profilesByServer[profile.ServerID] = append(profilesByServer[profile.ServerID], profile)
 		return nil
 	}
@@ -538,14 +539,19 @@ func (s *Service) prepareDatabaseProfileImport(existing, importing []model.Serve
 			return nil, nil, err
 		}
 		profile.ID, profile.ServerID = uuid.NewString(), target
-		if slices.ContainsFunc(profilesByServer[target], func(current DatabaseProfile) bool {
+		if idx := slices.IndexFunc(profilesByServer[target], func(current DatabaseProfile) bool {
 			probe := profile
 			probe.ID, probe.HasPassword = current.ID, current.HasPassword
 			return probe == current
-		}) {
+		}); idx >= 0 {
+			existingProfile := &profilesByServer[target][idx]
+			if password := passwords[draft.ID]; password != "" && !existingProfile.HasPassword {
+				records = append(records, store.DatabaseProfileRecord{ID: existingProfile.ID, PasswordOnly: true, EncryptedPassword: s.credentials.SealDatabasePassword(existingProfile.ID, password)})
+				existingProfile.HasPassword = true
+			}
 			continue
 		}
-		if err := add(profile, ""); err != nil {
+		if err := add(profile, passwords[draft.ID]); err != nil {
 			return nil, nil, err
 		}
 	}

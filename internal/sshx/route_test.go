@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -84,7 +85,19 @@ func TestDialRetriesEarlyHandshakeClosure(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
+			var steps []string
+			opts.Progress = func(stage string) { steps = append(steps, stage) }
 			client, fingerprint, err := DialContext(ctx, target, opts)
+			expected := []string{"network", "handshake", "hostkey"}
+			if tc.fail != ErrHostKeyMismatch {
+				expected = append(expected, "auth")
+			}
+			if tc.dropFirst {
+				expected = append([]string{"network", "handshake"}, expected...)
+			}
+			if !slices.Equal(steps, expected) {
+				t.Errorf("connection steps %v, want %v", steps, expected)
+			}
 			if client != nil {
 				defer client.Close()
 			}

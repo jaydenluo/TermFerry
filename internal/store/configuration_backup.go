@@ -1,6 +1,12 @@
 package store
 
-import "termferry/internal/model"
+import (
+	"context"
+	"database/sql/driver"
+
+	"termferry/internal/model"
+	"termferry/internal/vault"
+)
 
 // ImportConfiguration merges or replaces groups, server profiles and sync tasks in one transaction.
 func (d *DB) ImportConfiguration(groups []string, servers []model.Server, syncKey, syncTasks, comparisonPrefix string, replace bool) ([]string, error) {
@@ -15,6 +21,8 @@ type ConfigurationImportOptions struct {
 	ReplaceGroups    bool
 	ReplaceTasks     bool
 	DatabaseProfiles []DatabaseProfileRecord
+	CredentialPath   string
+	ServerPasswords  map[string][]byte
 }
 
 // DatabaseProfileRecord carries connection metadata and any locally retained encrypted password.
@@ -22,10 +30,28 @@ type DatabaseProfileRecord struct {
 	ID, ServerID      string
 	JSON              []byte
 	EncryptedPassword []byte
+	PasswordOnly      bool
 }
 
 func (d *DB) ImportConfigurationSections(groups []string, servers []model.Server, syncKey, syncTasks, comparisonPrefix string, options ConfigurationImportOptions) ([]string, error) {
-	tx, err := d.sql.Begin()
+	ctx := context.Background()
+	conn, err := d.sql.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	// The local vault has its own SQLite file. Pin this connection until both writes finish.
+	if len(options.ServerPasswords) > 0 {
+		if _, err := conn.ExecContext(ctx, "ATTACH DATABASE ? AS imported_vault", options.CredentialPath); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if _, err := conn.ExecContext(ctx, "DETACH DATABASE imported_vault"); err != nil {
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			}
+		}()
+	}
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +94,18 @@ func (d *DB) ImportConfigurationSections(groups []string, servers []model.Server
 			return nil, err
 		}
 	}
+	for id, secret := range options.ServerPasswords {
+		if _, err := tx.Exec(`INSERT INTO imported_vault.credentials(namespace,account,secret) VALUES(?,?,?) ON CONFLICT(namespace,account) DO UPDATE SET secret=excluded.secret WHERE ? OR credentials.secret IS NULL`, vault.Server, id, secret, options.ReplaceServers); err != nil {
+			return nil, err
+		}
+	}
 	for _, profile := range options.DatabaseProfiles {
+		if profile.PasswordOnly {
+			if _, err := tx.Exec("UPDATE database_profiles SET password=? WHERE id=? AND password=''", profile.EncryptedPassword, profile.ID); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if _, err := tx.Exec("INSERT INTO database_profiles (id,server_id,profile,password) VALUES (?,NULLIF(?, ''),?,coalesce(?, ''))", profile.ID, profile.ServerID, profile.JSON, profile.EncryptedPassword); err != nil {
 			return nil, err
 		}

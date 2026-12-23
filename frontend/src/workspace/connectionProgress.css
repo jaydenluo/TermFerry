@@ -1,0 +1,82 @@
+.file-action-dialog.ssh-progress {
+  width: min(760px, calc(100vw - 28px));
+  max-height: calc(100vh - 28px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.ssh-progress header, .ssh-progress footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 20px;
+  justify-content: space-between;
+}
+.ssh-progress header { border-bottom: 1px solid var(--border); }
+.ssh-progress h2 { margin: 0 0 4px; font-size: 16px; }
+.ssh-progress code, .ssh-trace .waiting { color: var(--text-2); }
+.ssh-progress header button {
+  color: var(--text-2);
+  background: none;
+  border: none;
+  font-size: 21px;
+  cursor: pointer;
+}
+.ssh-progress form { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); padding: 16px 20px 0; }
+.ssh-trace { display: grid; grid-template-columns: 155px minmax(0, 1fr); gap: 12px; }
+.ssh-trace ol { display: grid; margin: 0; padding: 4px 0; }
+.ssh-trace li { display: flex; align-items: center; gap: 10px; position: relative; }
+.ssh-trace li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: calc(50% + 11px);
+  height: calc(100% - 22px);
+  left: 8px;
+  width: 2px;
+  background: var(--border);
+}
+.ssh-trace li.done::after { background: var(--accent); }
+.ssh-trace li b {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  line-height: 1;
+}
+.ssh-trace .waiting b { border: 2px solid var(--border-strong); transform: scale(.7); }
+.ssh-trace .done b { background: var(--accent); color: var(--panel); }
+.ssh-trace .running { color: var(--accent); font-weight: 600; }
+.ssh-trace li.failed { color: var(--danger); font-weight: 600; }
+.ssh-trace .failed b { background: var(--danger); color: var(--panel); }
+.ssh-trace-log {
+  height: clamp(200px, 36vh, 268px);
+  overflow: auto;
+  padding: 14px;
+  border-radius: 7px;
+  background: #10161d;
+  color: #e2eaf3;
+  font: 12px/2 var(--mono);
+  user-select: text;
+}
+.ssh-trace-log > div { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; }
+.ssh-trace-log time { color: #95a7bb; }
+.ssh-trace-log small { color: #86d8be; font-size: inherit; }
+.ssh-trace-log .failed { color: #ff9292; white-space: pre-wrap; }
+.ssh-progress-error {
+  padding: 9px 12px;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-radius: 6px;
+  line-height: 1.6;
+  user-select: text;
+}
+.ssh-progress footer { margin: 0 -20px; border-top: 1px solid var(--border); justify-content: flex-end; flex-wrap: wrap; }
+.ssh-progress footer > :first-child { margin-right: auto; }
+@media (max-width: 640px) {
+  .ssh-trace { grid-template-columns: minmax(0, 1fr); }
+  .ssh-trace ol { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .ssh-trace li::after { display: none; }
+  .ssh-progress footer { gap: 6px; padding: 12px; }
+}

@@ -155,6 +155,8 @@ func TestDatabaseTabsBrowserFixture(t *testing.T) {
 		"ListDatabaseProfiles": app.ListDatabaseProfiles, "OpenDatabaseConnection": app.OpenDatabaseConnection,
 		"CloseDatabaseConnection": app.CloseDatabaseConnection, "ListDatabaseCatalog": app.ListDatabaseCatalog,
 		"GetDatabaseTableStructure": app.GetDatabaseTableStructure, "PreviewDatabaseTable": app.PreviewDatabaseTable,
+		"ListDatabaseViews": app.ListDatabaseViews, "GetDatabaseView": app.GetDatabaseView, "ChangeDatabaseView": app.ChangeDatabaseView,
+		"GetDatabaseRoutine": app.GetDatabaseRoutine, "ExecuteDatabaseRoutine": app.ExecuteDatabaseRoutine,
 		"RunDatabaseQuery": app.RunDatabaseQuery, "CancelDatabaseRequest": app.CancelDatabaseRequest,
 		"UpdateDatabaseCellsInTab":  app.UpdateDatabaseCellsInTab,
 		"ListDatabaseBackupPresets": app.ListDatabaseBackupPresets,

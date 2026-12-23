@@ -9,7 +9,7 @@ import type { service } from '../../wailsjs/go/models';
 import ActionMenu from './ActionMenu';
 import { FileIcon, FolderIcon } from './FileIcons';
 import FileSyncDirection, { getSyncDirection, syncDirectionSettings } from './FileSyncDirection';
-import FileSyncTaskDialog, { newTask } from './FileSyncTaskDialog';
+import FileSyncTaskDialog, { fileSyncTransportLabel, newTask } from './FileSyncTaskDialog';
 import FileSyncUploadTree from './FileSyncUploadTree';
 import type { SyncTask } from './FileSyncTaskDialog';
 import type { ServerWithKeys } from '../types';
@@ -17,7 +17,6 @@ import { useConfirmation } from './ConfirmationDialog';
 import RsyncInstallHelp from './RsyncInstallHelp';
 import RsyncInstallingDialog from './RsyncInstallingDialog';
 
-const transportLabels: Record<string, string> = { sftp: 'SFTP 加速', rsync: 'rsync 差量传输', direct: '服务器直传' };
 const resultLabels: Record<string, string> = { running: '运行中', success: '成功', failed: '部分或全部失败', cancelled: '已取消' };
 const actionLabels: Record<string, string> = { copy: '新增', replace: '覆盖', delete: '删除', mkdir: '创建文件夹', conflict: '文件冲突' };
 
@@ -554,6 +553,7 @@ export default function FileSyncPanel({ servers, active, taskTarget, draftTarget
   }, [installation?.flow, installation?.cancelling]);
 
   async function ensureRsync(syncTask: SyncTask, flow: string): Promise<boolean> {
+    if (!syncTask.left.serverId && !syncTask.right.serverId) return true;
     if (!['rsync', 'direct'].includes(syncTask.transport)) return true;
     setPending(t('正在检查 rsync…'));
     const missing = await api.CheckFileSyncRsync(new filesync.Task(syncTask), flow);
@@ -790,7 +790,7 @@ export default function FileSyncPanel({ servers, active, taskTarget, draftTarget
                     })} />
                 </div>
                 <div className="sync-quiet">
-                  {twoWay ? t('双向同步') : task.policy === 'mirror' ? t("文件镜像") : t("增量更新")} · {t(transportLabels[task.transport] ?? transportLabels.sftp ?? '—')}
+                  {twoWay ? t('双向同步') : task.policy === 'mirror' ? t("文件镜像") : t("增量更新")} · {t(fileSyncTransportLabel(task))}
                   {(task.include || task.exclude) && t(" · 已配置过滤规则")}
                   {task.syncEmptyDirectories && t(" · 同步空文件夹")}
                 </div>
@@ -972,7 +972,7 @@ export default function FileSyncPanel({ servers, active, taskTarget, draftTarget
                   <div className="sync-quiet mono">{t('同步目录 {0}', progress.uploadDirectory === '.' ? t('任务根目录') : progress.uploadDirectory)}</div>
                 )}
                 <div role="status" className="sync-preview-tools">
-                  <span>{(progress.paused && running ? t("暂停中，已开始的文件会先完成") : t(resultLabels[progress.state] ?? '—'))} · {progress.completed}/{progress.total} · {sizeLabel(progress.bytes)} / {sizeLabel(progress.totalBytes)}</span>
+                  <span>{(progress.paused && running ? t("已暂停") : t(resultLabels[progress.state] ?? '—'))} · {progress.completed}/{progress.total} · {sizeLabel(progress.bytes)} / {sizeLabel(progress.totalBytes)}</span>
                   {!running && progress.retryable && <button type="button" className="btn btn-primary" disabled={disabled}
                     onClick={() => void retryTransfer()}>{t('重试未完成项')}</button>}
                   {running && <button type="button" className="btn btn-ghost" disabled={changingPause || cancelRequested}

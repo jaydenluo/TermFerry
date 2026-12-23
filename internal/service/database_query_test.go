@@ -147,8 +147,12 @@ func testDatabaseQueryCatalog(t *testing.T, engine, driver, dsn string) {
 	}
 	defer tx.Rollback()
 	catalog, err := listDatabaseCatalog(ctx, tx, engine, DatabaseCatalogInput{Database: database, Schema: schema, IncludeRoutines: true})
-	if engine == "postgres" && (!slices.Contains(catalog.Routines, DatabaseCatalogTable{Schema: schema, Name: "lookup(integer)", Kind: "FUNCTION"}) ||
-		!slices.Contains(catalog.Routines, DatabaseCatalogTable{Schema: schema, Name: "refresh_data()", Kind: "PROCEDURE"})) {
+	hasRoutine := func(name, kind string) bool {
+		return slices.ContainsFunc(catalog.Routines, func(r DatabaseRoutine) bool {
+			return r.Schema == schema && r.Kind == kind && r.Name == name && r.OID != "" && r.Language == "sql"
+		})
+	}
+	if engine == "postgres" && (!hasRoutine("lookup(integer)", "FUNCTION") || !hasRoutine("refresh_data()", "PROCEDURE")) {
 		t.Fatalf("routines %+v: %v", catalog.Routines, err)
 	}
 	if err != nil || catalog.Database != database || catalog.Schema != schema || !slices.Contains(catalog.Databases, database) ||

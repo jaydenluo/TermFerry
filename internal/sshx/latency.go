@@ -13,7 +13,7 @@ import (
 // ProbeLatency measures route setup and the target's SSH identification exchange.
 func ProbeLatency(ctx context.Context, target Target) (time.Duration, error) {
 	start := time.Now()
-	conn, raw, stop, err := openRoute(ctx, targetAddress(target), target.Route, nil)
+	conn, raw, stop, err := openRoute(ctx, targetAddress(target), target.Route, nil, nil)
 	if err != nil {
 		return 0, err
 	}

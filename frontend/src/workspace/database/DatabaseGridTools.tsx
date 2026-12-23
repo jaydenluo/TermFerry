@@ -2,6 +2,12 @@ import type { ButtonHTMLAttributes } from 'react';
 import './DatabaseGridTools.css';
 
 const paths = {
+  open: 'M2 13V3h5l2 2h5v2M2 13l2-6h11l-2 6z',
+  reload: 'M3 9V3h10v5M6 6h4M2 12h11m-3-3 3 3-3 3',
+  plan: 'M1 2h5v4H1zM10 10h5v4h-5zM3.5 6v6H10M10 2h5v4h-5zM6 4h4',
+  edit: 'M2 14l3.5-.7L14 4.8 11.2 2 2.7 10.5 2 14ZM9.5 3.7l2.8 2.8',
+  run: 'M4 2l9 6-9 6Z',
+  inspector: 'M1.5 2.5h13v11h-13zM9 2.5v11',
   search: 'M11 6.5A4.5 4.5 0 1 1 2 6.5a4.5 4.5 0 1 1 9 0Zm-1.3 3.2L14 14',
   refresh: 'M13 6A5.3 5.3 0 1 0 13 10m0-7v3h-3',
   add: 'M8 2v12M2 8h12',

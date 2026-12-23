@@ -58,8 +58,18 @@ type Target struct {
 	PasswordPrompt func() (string, error)
 }
 
+// ConnectionProgress reports the start of each SSH setup stage.
+type ConnectionProgress func(stage string)
+
+func (p ConnectionProgress) Report(stage string) {
+	if p != nil {
+		p(stage)
+	}
+}
+
 // Options 控制连接行为。
 type Options struct {
+	Progress ConnectionProgress
 	// AuthMethod 指定使用的认证方式
 	AuthMethod AuthMethod
 	// KeyOnly 纯密钥校验：即使认证失败也绝不回落到密码认证
@@ -218,7 +228,7 @@ func dialSSHContext(ctx context.Context, t Target, opts Options) (*ssh.Client, s
 	addr := net.JoinHostPort(t.Host, fmt.Sprintf("%d", t.Port))
 	var conn *ssh.Client
 	for attempt := 0; ; attempt++ {
-		conn, err = connectRoute(ctx, addr, cfg, t.Route, timeout, t.Heartbeat, opts.ObserveRouteTimings)
+		conn, err = connectRoute(ctx, addr, cfg, t.Route, timeout, t.Heartbeat, opts.ObserveRouteTimings, opts.Progress)
 		if err != nil && ctx.Err() != nil {
 			return nil, "", "", ctx.Err()
 		}
@@ -256,9 +266,11 @@ func clientConfig(t Target, opts Options) (*ssh.ClientConfig, *string, AuthMetho
 	cfg := &ssh.ClientConfig{
 		User: t.User,
 		HostKeyCallback: func(host string, addr net.Addr, key ssh.PublicKey) error {
+			opts.Progress.Report("hostkey")
 			if err := hostKeyCallback(host, addr, key); err != nil {
 				return err
 			}
+			opts.Progress.Report("auth")
 			fingerprint = Fingerprint(key)
 			if opts.ObserveHostKey != nil {
 				opts.ObserveHostKey(key)

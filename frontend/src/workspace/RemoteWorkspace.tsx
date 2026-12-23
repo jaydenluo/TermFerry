@@ -1,6 +1,7 @@
 import { diagnostic, t, t as translate } from '../i18n';
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { Workspace } from '../api';
+import { App, Workspace } from '../api';
+import ConnectionProgressDialog from './ConnectionProgressDialog';
 import type { workspace, service } from '../../wailsjs/go/models';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { ConnectionChallenge, useConnectionChallenge } from '../components/ConnectionChallenge';
@@ -57,6 +58,7 @@ interface Props {
   transferRequest?: { id: string };
   onWorkspaceConnectionChange(workspaceId?: string): void;
   onConnectionNeedsAttention(): void;
+  pendingConnection?: { cancel(): void; edit(): void; ready(): void };
   onConnected(serverId: string): void;
   onDefaultPathChange(): Promise<void>;
   onOpenContainers(): void;
@@ -197,13 +199,14 @@ function selectedTabOfKind(tabs: Tab[], kind: Tab['kind'], id: string) {
 export default function RemoteWorkspace({
   active: workspaceVisible, server, login, takePassword, connectRequest, onConnectionNeedsAttention,
   onWorkspaceConnectionChange, diagnosticRequest, transferRequest, commandDraft,
-  theme, layout, onLayoutChange, onConnected, onDefaultPathChange, onOpenContainers, onNotify,
+  theme, layout, onLayoutChange, pendingConnection, onConnected, onDefaultPathChange, onOpenContainers, onNotify,
   commandLibrary, onCommandLibraryChange, workspaceSidebarOpen, onWorkspaceSidebarVisibilityChange, onCreateSyncTask,
 }: Props) {
   const workspaceActive = workspaceVisible;
   const reportWorkspace = useRef(onWorkspaceConnectionChange);
   reportWorkspace.current = onWorkspaceConnectionChange;
   const [filePaneWidth, setFilePaneWidth] = useState(268);
+  const [editorTools, setEditorTools] = useState<HTMLDivElement | null>(null);
   const [filePaneCollapsed, setFilePaneCollapsed] = useState(false);
   const workspace = useRef<HTMLDivElement>(null);
   const [codexInstallOpen, setCodexInstallOpen] = useState(false);
@@ -319,6 +322,9 @@ export default function RemoteWorkspace({
   const openingFiles = useRef(new Set<string>());
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
+  const pending = useRef(pendingConnection);
+  pending.current = pendingConnection;
+  const [steps, setSteps] = useState(() => [{ step: 'config', at: Date.now() }]);
   const needsAttention = useRef(onConnectionNeedsAttention);
   needsAttention.current = onConnectionNeedsAttention;
   const requestedConnection = useRef(connectRequest !== undefined);
@@ -331,13 +337,21 @@ export default function RemoteWorkspace({
     let workspaceId: string | undefined;
     let flow: string | undefined;
     let stopDisconnect: (() => void) | undefined;
+    let stopProgress: (() => void) | undefined;
     let disconnected = false;
+    const fromList = Boolean(pending.current);
+    const report = (step: string) => {
+      if (!alive) return;
+      const entry = { step, at: Date.now() };
+      setSteps(previous => [...previous, entry]);
+    };
     void (async () => {
       // 等 React Strict Mode 完成首次 effect 清理后再拨号。
       await Promise.resolve();
       if (!alive) return;
       try {
-        flow = auth.begin();
+        flow = auth.begin(fromList ? 'list-' : '');
+        if (fromList) stopProgress = EventsOn('ssh:progress:' + flow, report);
         stopDisconnect = EventsOn('ssh:disconnected:' + flow, (message: string) => {
           if (!alive) return;
           disconnected = true;
@@ -355,6 +369,10 @@ export default function RemoteWorkspace({
           return;
         }
         ownSSH(workspaceId, flow);
+        if (fromList) {
+          stopProgress?.();
+          report('restore');
+        }
         if (!hasOpened.current) {
           const saved = readWorkspaceTabs(workspaceTabsKey(server.id, wi));
           const restored = await Promise.all((saved?.tabs ?? [{ kind: 'terminal', id: 't-initial', number: 1 }] as SavedTab[])
@@ -368,6 +386,7 @@ export default function RemoteWorkspace({
               }
             }));
           if (!alive) return;
+          if (fromList && disconnected) throw new Error(t("SSH 连接已断开"));
           setTabs(restored.filter((tab): tab is Tab => tab !== undefined));
           setActiveId(saved?.activeId ?? '');
           setActiveFileId(saved?.activeFileId ?? '');
@@ -381,10 +400,20 @@ export default function RemoteWorkspace({
         setConnecting(false);
         connectionPending.current = false;
         requestedConnection.current = false;
+        pending.current?.ready();
         onConnected(server.id);
       } catch (err) {
         if (!alive) return;
-        setError(diagnostic(err));
+        const failure = fromList && String(err).match(/^(?:Error: )?\[step=(\w+)\] (.*)$/s);
+        if (fromList) {
+          const at = Date.now();
+          setSteps(previous => {
+            const step = failure ? failure[1] : previous[previous.length - 1].step;
+            const trace = previous[previous.length - 1].step === step ? previous : [...previous, { step, at }];
+            return [...trace, { step: 'failed', at }];
+          });
+        }
+        setError((failure ? failure[2] : diagnostic(err)) || t("连接失败"));
         reconnectFailures.current++;
         setConnecting(false);
         connectionPending.current = false;
@@ -393,12 +422,16 @@ export default function RemoteWorkspace({
           needsAttention.current();
         }
       } finally {
+        stopProgress?.();
+        stopProgress = undefined;
         if (flow) auth.stop(flow);
       }
     })();
     return () => {
       alive = false;
       stopDisconnect?.();
+      if (stopProgress && flow && !workspaceId) void App.CancelServerConnectionTest(flow).catch(() => {});
+      stopProgress?.();
       if (flow) auth.stop(flow);
       if (workspaceId) releaseSSH(workspaceId);
     };
@@ -408,6 +441,7 @@ export default function RemoteWorkspace({
     if (connectionPending.current) return;
     connectionPending.current = true;
     setConnecting(true);
+    setSteps([{ step: 'config', at: Date.now() }]);
     setError('');
     setTerminalStatuses({});
     setTerminalCommand(undefined);
@@ -856,6 +890,16 @@ export default function RemoteWorkspace({
   }, [workspaceVisible, info, connected, connecting, error]);
 
   // --- 连接中 / 连接失败 ---
+  if (pendingConnection && !info) {
+    return <ConnectionProgressDialog alias={server.alias} address={server.user + '@' + server.host + ':' + server.port}
+      steps={steps} error={error} edit={pendingConnection.edit} cancel={pendingConnection.cancel} retry={connectWithPassword}>
+      {auth.challenge && <ConnectionChallenge key={auth.challenge.id} challenge={auth.challenge} answer={auth.answer} />}
+      {error && (!authMode || authMode === 'password') && <input className="input" type="password"
+        autoComplete="off" aria-label={t("登录密码")} placeholder={t("登录密码")}
+        value={password} onChange={event => setPassword(event.target.value)} />}
+    </ConnectionProgressDialog>;
+  }
+
   if (connecting && !info) {
     return (
       <div className="workspace-empty">
@@ -991,6 +1035,7 @@ export default function RemoteWorkspace({
           serverId={server.id}
           workspaceId={info.workspaceId}
           homeDir={info.homeDir}
+          activeFilePath={fileVisible && activeFile?.kind === 'file' ? activeFile.path : undefined}
           aiSource={aiSource}
           aiAccount={info.user}
           diagnosticRequest={diagnosticRequest?.kind === 'file' && diagnosticRequest.workspaceId === info.workspaceId ? diagnosticRequest : undefined}
@@ -1140,6 +1185,7 @@ export default function RemoteWorkspace({
                   <span className="ws-file-path" title={activeFile.path}>
                     {activeFile.path}
                   </span>
+                  {!activeFile.imageSrc && <div className="ws-editor-tools" ref={setEditorTools} />}
                   {!activeFile.imageSrc && <button
                     type="button"
                     className="btn btn-primary btn-sm"
@@ -1165,6 +1211,7 @@ export default function RemoteWorkspace({
                     onClose={() => closeTab(activeFile.id)} />
                 ) : <Suspense fallback={<Loading />}>
                   <RemoteEditor
+                    toolbar={editorTools}
                     theme={theme}
                     path={activeFile.path}
                     foldStorageKey={workspaceTabsKey(server.id, info) + '.folds.' + JSON.stringify(activeFile.path)}

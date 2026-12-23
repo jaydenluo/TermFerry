@@ -283,6 +283,23 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
     const disposeSearch = search.onDidChangeResults(setMatches);
     terminalRef.current = term;
     term.open(hostRef.current);
+    // Windows and some clipboard providers expose an image and text for the same
+    // clipboard entry. xterm's default paste path may choose the image item.
+    // Read text/plain at the input boundary and feed that exact text to xterm.
+    // This also covers commands pasted while Codex is running in the terminal.
+    const helperTextarea = hostRef.current.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea');
+    const handlePlainTextPaste = (event: ClipboardEvent) => {
+      // Listen on the host in capture phase. xterm installs its own paste
+      // listener on the helper textarea, so listening on that same element
+      // would run too late on some WebViews.
+      if (event.target !== helperTextarea) return;
+      const text = event.clipboardData?.getData('text/plain');
+      if (text === undefined || text.length === 0) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      term.paste(text);
+    };
+    hostRef.current.addEventListener('paste', handlePlainTextPaste, true);
     const disposeIME = isMac ? forwardMacShiftIMEInput(term) : undefined;
     setHasSelection(false);
     const disposeSelection = term.onSelectionChange(() => {
@@ -449,6 +466,7 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
       window.clearTimeout(resizeTimer);
       resizeObserver.disconnect();
       disposeIME?.();
+      hostRef.current?.removeEventListener('paste', handlePlainTextPaste, true);
       disposeData.dispose();
       disposeWrite.dispose();
       disposeScroll.dispose();

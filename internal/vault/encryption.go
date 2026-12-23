@@ -171,3 +171,8 @@ func (l *Local) migratePlaintext(db *sql.DB, databasePasswords bool) error {
 	}
 	return err
 }
+
+// SealServerPassword prepares a credential for atomic import with its server.
+func (l *Local) SealServerPassword(id, password string) []byte {
+	return seal(l.aead, Server, id, password)
+}

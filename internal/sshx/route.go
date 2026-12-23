@@ -162,7 +162,7 @@ func dialHTTPProxy(ctx context.Context, dialer *net.Dialer, addr string, endpoin
 }
 
 // openRoute establishes a transport to the target without starting its SSH handshake.
-func openRoute(ctx context.Context, addr string, route *Route, timings *[]RouteTiming) (net.Conn, net.Conn, func() bool, error) {
+func openRoute(ctx context.Context, addr string, route *Route, timings *[]RouteTiming, progress ConnectionProgress) (net.Conn, net.Conn, func() bool, error) {
 	entry := addr
 	var endpoint *url.URL
 	var hops []Hop
@@ -173,6 +173,13 @@ func openRoute(ctx context.Context, addr string, route *Route, timings *[]RouteT
 		}
 	}
 
+	if endpoint != nil {
+		progress.Report("proxy")
+	} else if len(hops) > 0 {
+		progress.Report("jump")
+	} else {
+		progress.Report("network")
+	}
 	entryStart := time.Now()
 	raw, err := dialEntry(ctx, entry, endpoint)
 	if err != nil {
@@ -196,6 +203,7 @@ func openRoute(ctx context.Context, addr string, route *Route, timings *[]RouteT
 	}
 	var transport net.Conn = raw
 	for index, hop := range hops {
+		progress.Report("jump")
 		start := time.Now()
 		if index == 0 && endpoint == nil {
 			start = entryStart
@@ -224,7 +232,7 @@ func openRoute(ctx context.Context, addr string, route *Route, timings *[]RouteT
 	return transport, raw, stop, nil
 }
 
-func connectRoute(parent context.Context, addr string, config *ssh.ClientConfig, route *Route, timeout, heartbeat time.Duration, observe func([]RouteTiming)) (*ssh.Client, error) {
+func connectRoute(parent context.Context, addr string, config *ssh.ClientConfig, route *Route, timeout, heartbeat time.Duration, observe func([]RouteTiming), progress ConnectionProgress) (*ssh.Client, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	start := time.Now()
@@ -233,7 +241,7 @@ func connectRoute(parent context.Context, addr string, config *ssh.ClientConfig,
 	if observe != nil {
 		stages = &timings
 	}
-	transport, raw, stop, err := openRoute(ctx, addr, route, stages)
+	transport, raw, stop, err := openRoute(ctx, addr, route, stages, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -248,6 +256,7 @@ func connectRoute(parent context.Context, addr string, config *ssh.ClientConfig,
 	if len(timings) > 0 {
 		targetStart = time.Now()
 	}
+	progress.Report("handshake")
 	client, err := handshake(transport, addr, config)
 	if err != nil {
 		return nil, err

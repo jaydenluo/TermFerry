@@ -14,6 +14,14 @@ export const newTask = (): SyncTask => ({
   direction: 'right', policy: 'update', transport: 'sftp', syncEmptyDirectories: false, include: '', exclude: '', lastRun: '', lastResult: '',
 });
 
+export function fileSyncTransportLabel(task: Pick<SyncTask, 'left' | 'right' | 'transport'>) {
+  if (!task.left.serverId && !task.right.serverId) return '本机智能复制';
+  if (task.transport === 'rsync') return 'rsync 差量传输';
+  if (task.transport === 'direct') return '服务器直传';
+  if (task.left.serverId && task.right.serverId) return 'SFTP 本机中转';
+  return 'SFTP 加速';
+}
+
 export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: {
   task: SyncTask;
   servers: ServerWithKeys[];
@@ -22,6 +30,7 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
 }) {
   const [draft, setDraft] = useState(() => ({
     ...task,
+    transport: !task.left.serverId && !task.right.serverId ? 'sftp' : task.transport,
     left: task.left.needsLocalPath ? { ...task.left, path: '' } : task.left,
     right: task.right.needsLocalPath ? { ...task.right, path: '' } : task.right,
   }));
@@ -32,6 +41,7 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
   const dialog = useRef<HTMLDialogElement>(null);
   const busy = useRef(false);
   const bothRemote = !!draft.left.serverId && !!draft.right.serverId;
+  const bothLocal = !draft.left.serverId && !draft.right.serverId;
   const transport = draft.transport || 'sftp';
   const remoteDestination = draft.direction === 'right' ? draft.right : draft.left;
   const uploadSource = draft.direction === 'right' ? draft.left : draft.right;
@@ -62,7 +72,7 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
   function editEndpoint(side: 'left' | 'right', endpoint: SyncTask['left']) {
     const next = { ...draft, [side]: endpoint };
     const bothRemote = next.left.serverId && next.right.serverId;
-    if ((next.transport === 'direct' && !bothRemote) || (next.transport === 'rsync' && bothRemote)) {
+    if ((!next.left.serverId && !next.right.serverId) || (next.transport === 'direct' && !bothRemote) || (next.transport === 'rsync' && bothRemote)) {
       next.transport = 'sftp';
     }
     setDraft(next);
@@ -173,41 +183,53 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
           </label>}
           <section className="sync-options" aria-labelledby="sync-transport-title">
             <h2 id="sync-transport-title">{t("传输方式")}</h2>
-            <fieldset className="sync-choice-group" aria-labelledby="sync-transport-title"
-              aria-describedby="sync-transport-help" disabled={!!pending}>
-              <div className="sync-choice-row">
-                {[
-                  { value: 'sftp', label: 'SFTP 加速' },
-                  { value: 'rsync', label: 'rsync 差量传输', reason: bothRemote ? t("rsync 差量传输要求至少一侧为本机目录。") : undefined },
-                  { value: 'direct', label: '服务器直传（rsync）', reason: !bothRemote ? t("服务器直传要求左右两侧都选择远程服务器。") : undefined },
-                ].map(({ value, label, reason }) => (
-                  <div className="sync-transport-choice" key={value} tabIndex={reason ? 0 : undefined}
-                    aria-describedby={reason ? `sync-transport-${value}-reason` : undefined}>
-                    <label className="sync-choice">
-                      <input type="radio" name="sync-transport" value={value} checked={transport === value}
-                        disabled={!!reason} onChange={() => setDraft({ ...draft, transport: value })} />
-                      {t(label)}
-                    </label>
-                    {reason && (
-                      <span className="sync-transport-reason" id={`sync-transport-${value}-reason`} role="tooltip">
-                        {reason}
-                      </span>
-                    )}
-                  </div>
-                ))}
+            {bothLocal ? (
+              <p className="field-hint">
+                <strong>{t("本机智能复制")}</strong>{' · '}
+                {t("根据磁盘类型、文件数量和大小自动调整并发与分块。同卷支持文件克隆时优先使用克隆。")}
+              </p>
+            ) : <>
+              <fieldset className="sync-choice-group" aria-labelledby="sync-transport-title"
+                aria-describedby="sync-transport-help" disabled={!!pending}>
+                <div className="sync-choice-row">
+                  {[
+                    { value: 'sftp', label: fileSyncTransportLabel({ ...draft, transport: 'sftp' }) },
+                    { value: 'rsync', label: 'rsync 差量传输', reason: bothRemote ? t("rsync 差量传输要求至少一侧为本机目录。") : undefined },
+                    { value: 'direct', label: '服务器直传（rsync）', reason: !bothRemote ? t("服务器直传要求左右两侧都选择远程服务器。") : undefined },
+                  ].map(({ value, label, reason }) => (
+                    <div className="sync-transport-choice" key={value} tabIndex={reason ? 0 : undefined}
+                      aria-describedby={reason ? `sync-transport-${value}-reason` : undefined}>
+                      <label className="sync-choice">
+                        <input type="radio" name="sync-transport" value={value} checked={transport === value}
+                          disabled={!!reason} onChange={() => setDraft({ ...draft, transport: value })} />
+                        {t(label)}
+                      </label>
+                      {reason && (
+                        <span className="sync-transport-reason" id={`sync-transport-${value}-reason`} role="tooltip">
+                          {reason}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <span className="field-hint" id="sync-transport-help">
+                  {transport === 'direct'
+                    ? t("适合两台远程主机之间同步。文件由源主机直接发到目标主机，已有文件可按数据块更新。两台主机都需安装 rsync 3.x，且源主机能用 SSH 密钥登录目标主机。")
+                    : transport === 'rsync'
+                      ? t("适合反复同步只改动一部分的大文件。目标侧已有文件时会复用相同的数据块，新文件会完整传输。本机与远程主机需安装 rsync 3.x，传输复用软件已认证的 SSH 连接。")
+                      : t("适合日常同步，无需安装 rsync。大文件分块流水写入，多个小文件并行传输。两台远程主机之间的文件会经本机中转。")}
+                </span>
+              </fieldset>
+              <div className="field-hint">
+                <p><strong>{t("常见场景推荐")}</strong></p>
+                <p>{t("本机 ↔ 服务器：日常同步推荐 SFTP 加速；大文件反复小幅修改时推荐 rsync 差量传输。")}</p>
+                <p>{t("服务器 ↔ 服务器：两端具备 rsync 和直连 SSH 密钥登录条件时推荐服务器直传；否则使用 SFTP 本机中转。")}</p>
               </div>
-              <span className="field-hint" id="sync-transport-help">
-                {transport === 'direct'
-                  ? t("适合两台远程主机之间同步。文件由源主机直接发到目标主机，已有文件可按数据块更新。两台主机都需安装 rsync 3.x，且源主机能用 SSH 密钥登录目标主机。")
-                  : transport === 'rsync'
-                    ? t("适合反复同步只改动一部分的大文件。目标侧已有文件时会复用相同的数据块，新文件会完整传输。本机与远程主机需安装 rsync 3.x，传输复用软件已认证的 SSH 连接。")
-                    : t("适合日常同步，无需安装 rsync。大文件分块流水写入，多个小文件并行传输。两台远程主机之间的文件会经本机中转。")}
-              </span>
-            </fieldset>
+            </>}
           </section>
           <section className="sync-options" aria-labelledby="sync-filters-title">
             <h2 id="sync-filters-title">{t("过滤规则")}</h2>
-            <p className="field-hint">{t("左右两侧各自从所选目录开始匹配，切换同步方向时沿用同一套规则。每行写一条，目录之间用")}{' '}<code>/</code>{' '}{t("分隔，匹配区分大小写。")}</p>
+            <p className="field-hint">{t("左右两侧各自从所选目录开始匹配，切换同步方向时沿用同一套规则。每行写一条，目录之间用")}{' '}<code>/</code>{' '}{t("分隔。规则不区分大小写，匹配的是相对路径，不要填写本机盘符或远程绝对路径。")}</p>
             <div className="sync-filter-fields">
               <label className="field">
                 <span className="field-label">{t("包含")}</span>
@@ -235,8 +257,19 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
               <dd><code>**</code>{' '}{t("可跨目录匹配。这里包括根目录和所有子目录的 PDF。")}</dd>
               <dt><code>**/node_modules/**</code></dt>
               <dd>{t("写在「排除」里，跳过任意层级的")}{' '}<code>node_modules</code>{' '}{t("及其内容。")}</dd>
+              <dt><code>{'*.{jpg,png,gif}'}</code></dt>
+              <dd>{t("花括号表示多个选择，等同于分别写三条后缀规则。")}</dd>
+              <dt><code>build-[0-9].zip</code></dt>
+              <dd>{t("方括号匹配一个字符，支持 [abc] 和排除字符的 [!0-9]。")}</dd>
+              <dt><code>cache/</code></dt>
+              <dd>{t("末尾的 / 表示目录本身。用于排除时会连同内容一起跳过；若要包含整个目录，请写 cache/**。")}</dd>
             </dl>
-            <p className="field-hint">{t("例如「包含」填")}{' '}<code>**/*.pdf</code>{t("，「排除」填")}{' '}<code>archive/**</code>{t("，就只处理归档目录以外的 PDF。「比较并预览」会列出需要执行的变更，过滤范围之外的文件在镜像模式下也会保留。")}</p>
+            <div className="sync-filter-guide" role="note">
+              <strong>{t("推荐写法")}</strong>
+              <span>{t("包含留空表示全部文件。需要白名单时先写包含规则，再用排除规则排掉缓存、日志和依赖目录。排除优先级更高，即使同一项同时命中包含，也会被跳过。")}</span>
+              <span>{t("TermFerry 使用相对路径、包含与排除两组规则。排除目录会连同内容一起跳过，规则不区分大小写，并支持 **、字符组和花括号。")}</span>
+              <span>{t("注意：规则只决定参与比较和同步的范围，镜像模式不会删除过滤范围外的目标文件。保存任务后可先点“比较并预览”检查命中结果。")}</span>
+            </div>
           </section>
           {error && <div role="alert" className="alert alert-error">{error}</div>}
         </div>

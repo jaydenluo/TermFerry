@@ -2,9 +2,10 @@ import { useAIReferences, useAIWorkspace } from './AIWorkspace';
 import type { AIReference } from './AIWorkspace';
 import { diagnostic, t } from '../i18n';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { pickLocalFile, pickLocalFolder, pickSavePath, Workspace } from '../api';
-import { EnqueueWorkspaceTransfer } from '../../wailsjs/go/main/App';
-import type { workspace } from '../../wailsjs/go/models';
+import { pickSavePath, Workspace } from '../api';
+import { EnqueueWorkspaceTransfer, InspectLocalUploadItems } from '../../wailsjs/go/main/App';
+import UploadDialog from './UploadDialog';
+import type { workspace, native } from '../../wailsjs/go/models';
 import { ClipboardSetText, EventsOn } from '../../wailsjs/runtime/runtime';
 import { fileTreeMenuItems } from './FileTreeMenu';
 import { matchesMenuShortcut, useContextMenu } from '../components/ContextMenu';
@@ -14,10 +15,15 @@ import type { MenuAction } from './FileTreeMenu';
 import type { RemoteEntry } from '../types';
 import type { DiagnosticAction } from './diagnosticEvidence';
 
+// Skip known binary formats before requesting content over SFTP.
+// Unknown extensions and dotfiles still go through the server-side text check.
+const binaryExtension = /\.(?:zip|zipx|rar|7z|tar|tgz|tbz2?|txz|gz|bz2?|xz|lz4?|lzma|zst|br|cab|iso|dmg|deb|rpm|apk|jar|war|ear|pdf|docx?|xlsx?|pptx?|odt|ods|exe|dll|so|dylib|bin|class|pyc|wasm|sqlite3?|db|woff2?|ttf|otf|mp[34]|wav|avi|mov|mkv|webm|flac|ogg|m4a|tiff?|heic|psd)$/i;
+
 interface Props {
   workspaceId: string;
   serverId: string;
   homeDir: string;
+  activeFilePath?: string;
   aiSource?: string;
   aiAccount?: string;
   diagnosticRequest?: Extract<DiagnosticAction, { kind: 'file' }>;
@@ -98,6 +104,7 @@ export default function FileTree({
   workspaceId,
   serverId,
   homeDir,
+  activeFilePath,
   aiSource,
   aiAccount,
   diagnosticRequest,
@@ -130,6 +137,10 @@ export default function FileTree({
 
   const [copied, setCopied] = useState<TreeNode>();
   const [prompt, setPrompt] = useState<FilePrompt>();
+  const [uploadTarget, setUploadTarget] = useState<string>();
+  const [dropUpload, setDropUpload] = useState<{ directory: string; items: native.LocalUploadItem[] }>();
+  const [dropDirectory, setDropDirectory] = useState<string>();
+  const dropDialog = useRef<HTMLDialogElement>(null);
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const selectionAnchor = useRef<string>();
   const [focusedPath, setFocusedPath] = useState<string>();
@@ -268,6 +279,58 @@ export default function FileTree({
     return () => { active = false; };
   }, [diagnosticRequest, workspaceId, loadDir]);
 
+  // Follow tab changes once. Subsequent manual selection and filtering stay independent.
+  const revealRequest = useRef(0);
+  useEffect(() => {
+    if (!activeFilePath || loadingInitialPath || !activeFilePath.startsWith('/')) return;
+    const request = ++revealRequest.current;
+    const navigation = navigationRequest.current;
+    const current = () => request === revealRequest.current && navigation === navigationRequest.current;
+    const parent = parentDirectory(activeFilePath);
+    const inside = activeFilePath.startsWith(rootPath === '/' ? '/' : rootPath + '/');
+    const root = inside ? rootPath : parent;
+    const ancestors: string[] = [];
+    for (let dir = parent; dir !== root && dir !== '/'; dir = parentDirectory(dir)) {
+      ancestors.unshift(dir);
+    }
+    let frame = 0;
+    void (async () => {
+      const loaded: Record<string, TreeNode[]> = {};
+      const route = [root, ...ancestors, activeFilePath];
+      for (let i = 0; i < route.length - 1; i++) {
+        const dir = route[i];
+        const containsNext = (node: TreeNode) => node.path === route[i + 1];
+        if (children[dir]?.some(containsNext)) continue;
+        const entries = await loadDir(dir, () => {});
+        if (!current() || !entries?.some(containsNext)) return;
+        loaded[dir] = entries;
+      }
+      if (!current()) return;
+      if (Object.keys(loaded).length) setChildren(previous => ({ ...previous, ...loaded }));
+      if (!inside) {
+        // Revealing a tab must not change the server's default directory.
+        setRootPath(root);
+        setPathInput(root);
+      }
+      setExpanded(previous => new Set([...(inside ? previous : []), ...ancestors]));
+      const query = filter.trim().toLowerCase();
+      if (query && route.slice(1).some(path => !path.slice(path.lastIndexOf('/') + 1).toLowerCase().includes(query))) {
+        setFilter('');
+      }
+      setSelectedDirectory(undefined);
+      setSelectedPaths([activeFilePath]);
+      setFocusedPath(activeFilePath);
+      selectionAnchor.current = activeFilePath;
+      frame = requestAnimationFrame(() => {
+        if (current()) treeRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+      });
+    })();
+    return () => {
+      revealRequest.current++;
+      cancelAnimationFrame(frame);
+    };
+  }, [activeFilePath, loadingInitialPath, loadDir]);
+
   // 展开 / 收起目录
   const toggle = async (node: TreeNode) => {
     if (!node.isDir) return;
@@ -294,11 +357,11 @@ export default function FileTree({
     });
   };
 
-  // 点目录 → 展开它（逐级加载子目录）；点文件 → 打开
+  // 双击和 Enter 共用打开规则。
   const activate = (node: TreeNode) => {
     if (node.isDir) {
       void toggle(node);
-    } else {
+    } else if (!binaryExtension.test(node.name)) {
       onOpenFile(node.path, node.name);
     }
   };
@@ -329,13 +392,45 @@ export default function FileTree({
     }
   };
 
-  const upload = (directory: string, folder: boolean) => run(async () => {
-    const localPath = await (folder ? pickLocalFolder() : pickLocalFile());
-    if (!localPath) return;
-    await EnqueueWorkspaceTransfer(workspaceId, 'upload', localPath, directory, folder);
-    onTransferQueued();
-    onNotify('success', t("已加入传输队列"));
+  const enqueueUploads = async (directory: string, items: { path: string; folder: boolean }[]) => {
+    const errors: string[] = [];
+    let queued = 0;
+    for (const { path, folder } of items) {
+      try {
+        await EnqueueWorkspaceTransfer(workspaceId, 'upload', path, directory, folder);
+        queued++;
+      } catch (error) {
+        errors.push(path + ' · ' + diagnostic(error));
+      }
+    }
+    if (queued) {
+      onTransferQueued();
+      onNotify('success', t("已加入传输队列"));
+    }
+    if (errors.length) onNotify('error', errors.join('\n'));
+  };
+
+  useEffect(() => {
+    const tree = treeRef.current;
+    if (!tree) return;
+    const receive = (event: Event) => {
+      const target = (event.target as HTMLElement).closest<HTMLElement>('[data-upload-directory]');
+      const directory = target?.dataset.uploadDirectory;
+      setDropDirectory(undefined);
+      if (!directory || busyRef.current || dropUpload || uploadTarget !== undefined || prompt || deletion) return;
+      const paths = (event as CustomEvent<string[]>).detail;
+      void run(async () => {
+        const items = await InspectLocalUploadItems(paths);
+        if (items.length) setDropUpload({ directory, items });
+      });
+    };
+    tree.addEventListener('termferry:local-upload-drop', receive);
+    return () => tree.removeEventListener('termferry:local-upload-drop', receive);
   });
+
+  useEffect(() => {
+    if (dropUpload && !dropDialog.current?.open) dropDialog.current?.showModal();
+  }, [dropUpload]);
 
   const updatePaths = (target: string, directory: string, newPath?: string) => {
     onPathChange(target, newPath);
@@ -456,9 +551,8 @@ export default function FileTree({
           onNotify('success', t("已复制到系统剪贴板"));
         });
         break;
-      case 'uploadFile':
-      case 'uploadFolder':
-        void upload(directory, action === 'uploadFolder');
+      case 'upload':
+        setUploadTarget(directory);
         break;
       case 'download':
         if (entry) void run(async () => {
@@ -527,6 +621,7 @@ export default function FileTree({
   }, [visiblePaths]);
 
   const selectNode = (node: TreeNode, mode: 'single' | 'toggle' | 'range', fallbackAnchor = node.path) => {
+    revealRequest.current++;
     if (mode === 'range') {
       const anchor = selectionAnchor.current && visiblePaths.has(selectionAnchor.current)
         ? selectionAnchor.current : fallbackAnchor;
@@ -615,6 +710,8 @@ export default function FileTree({
       <React.Fragment key={node.path}>
         <div
           className="tree-row" data-selected={selected || undefined}
+          data-upload-directory={node.isDir ? node.path : parentDirectory(node.path)}
+          data-upload-hover={node.isDir && dropDirectory === node.path || undefined}
           role="treeitem" aria-selected={selected} aria-level={depth + 1}
           aria-expanded={node.isDir ? isOpen : undefined}
           tabIndex={tabStop === node.path ? 0 : -1}
@@ -625,7 +722,9 @@ export default function FileTree({
             event.currentTarget.focus({ preventScroll: true });
             const modified = event.metaKey || event.ctrlKey;
             selectNode(node, event.shiftKey ? 'range' : modified ? 'toggle' : 'single');
-            if (!event.shiftKey && !modified) activate(node);
+          }}
+          onDoubleClick={(event) => {
+            if (!event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) activate(node);
           }}
           onContextMenu={(event) => {
             if (!selected) selectNode(node, 'single');
@@ -634,16 +733,7 @@ export default function FileTree({
           }}
           title={`${node.path}${node.isDir ? '' : `　${fmtSize(node.size)}　${node.modTime}`}`}
         >
-          <span
-            className={`tree-caret ${node.isDir ? '' : 'hidden'}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              e.currentTarget.parentElement?.focus({ preventScroll: true });
-              const modified = e.metaKey || e.ctrlKey;
-              selectNode(node, e.shiftKey ? 'range' : modified ? 'toggle' : 'single');
-              if (!e.shiftKey && !modified) void toggle(node);
-            }}
-          >
+          <span className={`tree-caret ${node.isDir ? '' : 'hidden'}`}>
             {isLoading ? <span className="tree-spinner" /> : <TreeCaretIcon open={isOpen} />}
           </span>
           <span className={`tree-icon ${node.isDir ? 'dir' : 'file'}`}>
@@ -669,7 +759,7 @@ export default function FileTree({
           className="input input-sm"
           placeholder={t("过滤当前层")}
           value={filter}
-          onChange={(e) => setFilter(e.target.value)}
+          onChange={(e) => { revealRequest.current++; setFilter(e.target.value); }}
         />
         <button
           className="btn btn-ghost btn-sm"
@@ -740,6 +830,22 @@ export default function FileTree({
       </div>
 
       <div className="tree-scroll" ref={treeRef} tabIndex={visibleRows.length ? -1 : 0}
+        data-upload-directory={rootPath}
+        data-upload-hover={dropDirectory === rootPath || undefined}
+        onDragOver={event => {
+          if (!event.dataTransfer.types.includes('Files') || busyRef.current) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'copy';
+          const directory = (event.target as HTMLElement).closest<HTMLElement>('[data-upload-directory]')?.dataset.uploadDirectory;
+          setDropDirectory(directory);
+        }}
+        onDragLeave={event => {
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropDirectory(undefined);
+        }}
+        onDrop={event => {
+          if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+          setDropDirectory(undefined);
+        }}
         role="tree" aria-label={t("远程文件")} aria-multiselectable="true" onKeyDown={(event) => handleShortcut(event)}
         onContextMenu={(event) => showFileMenu(event)}>
         {loadingInitialPath && rootNodes.length === 0 && <div className="tree-hint">{t("加载中…")}</div>}
@@ -749,6 +855,38 @@ export default function FileTree({
         {visibleRows.map(renderNode)}
       </div>
 
+      {uploadTarget !== undefined && <UploadDialog
+        onClose={() => setUploadTarget(undefined)}
+        onUpload={items => {
+          const target = uploadTarget;
+          setUploadTarget(undefined);
+          void run(() => enqueueUploads(target, items));
+        }} />}
+      {dropUpload && <dialog ref={dropDialog} className="file-action-dialog upload-folder-dialog"
+        aria-label={t("确认上传")} onCancel={event => { event.preventDefault(); setDropUpload(undefined); }}>
+        <div className="modal-head modal-title">{t("确认上传")}</div>
+        <div className="modal-body">
+          <div className="field-label">{t("目标目录")}</div>
+          <div className="file-action-path">{dropUpload.directory}</div>
+          <div className="upload-folder-list">
+            {dropUpload.items.map(item => <div className="drop-upload-item" key={item.path}>
+              <span className="tree-icon">{item.folder ? <FolderIcon /> : <FileIcon />}</span>
+              <div>
+                <div>{item.name} · {t(item.folder ? "文件夹" : "文件")}</div>
+                <div className="drop-upload-source" title={item.path}>{item.path}</div>
+              </div>
+            </div>)}
+          </div>
+          <div className="modal-footer">
+            <button type="button" className="btn btn-ghost" onClick={() => setDropUpload(undefined)}>{t("取消")}</button>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => {
+              const { directory, items } = dropUpload;
+              setDropUpload(undefined);
+              void run(() => enqueueUploads(directory, items));
+            }}>{t("上传")} ({dropUpload.items.length})</button>
+          </div>
+        </div>
+      </dialog>}
       {deletion && (
         <dialog ref={promptRef} className="file-action-dialog file-delete-dialog" aria-labelledby="file-delete-title"
           onCancel={(event) => { event.preventDefault(); if (!busy) setDeletion(undefined); }}>

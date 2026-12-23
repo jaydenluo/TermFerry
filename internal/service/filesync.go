@@ -607,7 +607,10 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 			backup = s.saveFileSyncBackup(plan.task, state.progress.ID, destination)
 		}
 		workers := 4
-		if plan.task.Transport == "rsync" || plan.task.Transport == "direct" {
+		transferCtx := filesync.WithoutPause(ctx)
+		if plan.task.Left.ServerID == "" && plan.task.Right.ServerID == "" {
+			transferCtx, workers = filesync.WithLocalCopy(ctx, left.root, right.root, changes)
+		} else if plan.task.Transport == "rsync" || plan.task.Transport == "direct" {
 			workers = 2
 			for _, change := range changes {
 				side := sideFor(change)
@@ -622,6 +625,8 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 				defer cleanup()
 				transfers[side] = []filesync.StagedTransfer{copyFile}
 			}
+		} else if plan.task.Workers > 0 {
+			workers = min(16, plan.task.Workers)
 		}
 
 		apply := func(change filesync.Change) {
@@ -640,7 +645,6 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 			}
 			var synced map[string]string
 			var err error
-			transferCtx := filesync.WithoutPause(ctx)
 			if backup != nil && pair[1].endpoint.Conn != nil {
 				err = filesync.ApplyWithBackup(transferCtx, pair[0].Tree, pair[1].Tree, change, onBytes, backup, transfers[side]...)
 			} else {

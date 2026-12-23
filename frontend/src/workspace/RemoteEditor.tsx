@@ -1,9 +1,11 @@
-import { t } from '../i18n';
+import { diagnostic, t } from '../i18n';
+import { createPortal } from 'react-dom';
+import { useToast } from '../components/Toast';
 import React, { useLayoutEffect, useRef } from 'react';
 import { Annotation, Compartment, EditorState, Text, Transaction } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, selectAll } from '@codemirror/commands';
-import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
+import { defaultKeymap, history, historyKeymap, isolateHistory, selectAll } from '@codemirror/commands';
+import { search, searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
 import { autocompletion, completionKeymap } from '@codemirror/autocomplete';
 import { json } from '@codemirror/lang-json';
 import { javascript } from '@codemirror/lang-javascript';
@@ -39,6 +41,7 @@ const goLanguage = new LanguageSupport(StreamLanguage.define(go));
 const rustLanguage = new LanguageSupport(StreamLanguage.define(rust));
 
 interface Props {
+  toolbar: HTMLElement | null;
   theme: Theme;
   /** 文件路径（用于推断语法与作为文档 key） */
   path: string;
@@ -185,7 +188,18 @@ function rememberFolds(key: string, state: EditorState) {
   }
 }
 
-export default function RemoteEditor({ path, foldStorageKey, content, theme, onChange, onSave, canSave }: Props) {
+function selectedText({ doc, selection }: EditorState) {
+  return selection.ranges.filter(range => !range.empty)
+    .map(range => doc.sliceString(range.from, range.to)).join('\n');
+}
+
+function selectDocument(view: EditorView) {
+  view.focus();
+  selectAll(view);
+}
+
+export default function RemoteEditor({ toolbar, path, foldStorageKey, content, theme, onChange, onSave, canSave }: Props) {
+  const toast = useToast();
   const openContextMenu = useContextMenu();
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -201,6 +215,14 @@ export default function RemoteEditor({ path, foldStorageKey, content, theme, onC
       doc: content,
       extensions: [
         lineNumbers(),
+        EditorView.domEventHandlers({
+          click(event, view) {
+            if (event.button !== 0 || event.detail < 4 || !view.contentDOM.contains(event.target as Node)) return false;
+            event.preventDefault();
+            selectDocument(view);
+            return true;
+          },
+        }),
         foldGutter({
           markerDOM(open) {
             const marker = document.createElement('span');
@@ -212,7 +234,19 @@ export default function RemoteEditor({ path, foldStorageKey, content, theme, onC
         }),
         EditorState.phrases.of({
           'unfold': t('展开代码块'),
+          Find: t('查找'),
+          Replace: t('替换'),
+          next: t('下一个'),
+          previous: t('上一个'),
+          all: t('全选匹配项'),
+          'match case': t('区分大小写'),
+          regexp: t('正则表达式'),
+          'by word': t('全字匹配'),
+          replace: t('替换'),
+          'replace all': t('全部替换'),
+          close: t('关闭'),
         }),
+        search({ top: true }),
         history(),
         highlightActiveLine(),
         highlightSelectionMatches(),
@@ -280,12 +314,62 @@ export default function RemoteEditor({ path, foldStorageKey, content, theme, onC
     });
   }, [content, foldStorageKey]);
 
-  return <div className="cm-host" ref={host} onContextMenu={(event) => {
+  const clearDocument = () => {
+    const view = viewRef.current;
+    if (!view?.state.doc.length) return;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length },
+      selection: { anchor: 0 },
+      annotations: isolateHistory.of('full'),
+      userEvent: 'delete',
+      scrollIntoView: true,
+    });
+    view.focus();
+  };
+
+  const copy = async () => {
+    const state = viewRef.current?.state;
+    if (!state?.doc.length) return;
+    try {
+      await copyMenuText(selectedText(state) || state.doc.toString());
+      toast.success(t('已复制到系统剪贴板'));
+    } catch (error) {
+      toast.error(diagnostic(error));
+    }
+  };
+
+  return <>
+    {toolbar && createPortal(<>
+      <button type="button" className="icon-btn" title={t('全选')} aria-label={t('全选')}
+        onClick={() => viewRef.current && selectDocument(viewRef.current)}>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="2" strokeDasharray="3 3" />
+          <path d="M8 9h8M8 12h8M8 15h5" />
+        </svg>
+      </button>
+      <button type="button" className="icon-btn" title={t('复制选中内容，未选中时复制全文')} aria-label={t('复制')}
+        disabled={!content.length} onClick={() => void copy()}>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="8" y="8" width="13" height="13" rx="2" />
+          <path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1" />
+        </svg>
+      </button>
+      <button type="button" className="icon-btn" title={t('查找和替换')} aria-label={t('查找和替换')}
+        onClick={() => viewRef.current && openSearchPanel(viewRef.current)}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" /></svg>
+      </button>
+      <button type="button" className="icon-btn" title={t('清空')} aria-label={t('清空')}
+        disabled={!content.length} onClick={clearDocument}>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m3 13 10-10a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3L11 21H8l-5-5a2 2 0 0 1 0-3ZM7 9l8 8M11 21h10" />
+        </svg>
+      </button>
+    </>, toolbar)}
+    <div className="cm-host" ref={host} onContextMenu={(event) => {
     const view = viewRef.current;
     if (!view) return;
     const { doc, selection } = view.state;
-    const text = selection.ranges.filter((range) => !range.empty)
-      .map((range) => doc.sliceString(range.from, range.to)).join('\n');
+    const text = selectedText(view.state);
     const replaceSelection = (value: string) => {
       if (viewRef.current !== view || view.state.doc !== doc || !view.state.selection.eq(selection)) return;
       view.focus();
@@ -303,11 +387,9 @@ export default function RemoteEditor({ path, foldStorageKey, content, theme, onC
           const value = await pasteMenuText();
           if (value) replaceSelection(value);
         } },
-        { label: t("全选"), run: () => {
-          view.focus();
-          selectAll(view);
-        } },
+        { label: t("全选"), run: () => selectDocument(view) },
       ],
     ]);
-  }} />;
+    }} />
+  </>;
 }

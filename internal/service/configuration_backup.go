@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -13,6 +14,7 @@ import (
 	"termferry/internal/filesync"
 	"termferry/internal/model"
 	"termferry/internal/store"
+	"termferry/internal/vault"
 )
 
 // BackupServer limits exports to host identity and portable connection settings.
@@ -53,11 +55,15 @@ type ConfigurationImport struct {
 	Servers                   int               `json:"servers"`
 	Tasks                     int               `json:"tasks"`
 	Skipped                   int               `json:"skipped"`
+	Passwords                 int               `json:"passwords"`
 	CredentialCleanupFailures int               `json:"credentialCleanupFailures"`
 	TasksNeedingLocalPath     int               `json:"tasksNeedingLocalPath"`
 }
 
 func (s *Service) ConfigurationBackup() (*ConfigurationBackup, error) {
+	return s.configurationBackup(nil)
+}
+func (s *Service) configurationBackup(passwords *backupPasswords) (*ConfigurationBackup, error) {
 	s.databaseProfileMu.Lock()
 	defer s.databaseProfileMu.Unlock()
 	servers, err := s.servers.List()
@@ -85,9 +91,14 @@ func (s *Service) ConfigurationBackup() (*ConfigurationBackup, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, profile := range profiles {
-		profile.HasPassword = false
-		backup.DatabaseProfiles = append(backup.DatabaseProfiles, profile)
+	backup.DatabaseProfiles = append(backup.DatabaseProfiles, profiles...)
+	if passwords != nil {
+		if err := s.collectPasswords(backup, passwords); err != nil {
+			return nil, err
+		}
+	}
+	for i := range backup.DatabaseProfiles {
+		backup.DatabaseProfiles[i].HasPassword = false
 	}
 	for i := range backup.Tasks {
 		backup.Tasks[i].LastRun, backup.Tasks[i].LastResult = "", ""
@@ -106,6 +117,9 @@ func (s *Service) ReplaceConfigurationBackup(backup ConfigurationBackup) (*Confi
 }
 
 func (s *Service) ImportConfigurationSections(backup ConfigurationBackup, sections ConfigurationSections, replace bool) (*ConfigurationImport, error) {
+	return s.importConfigurationSections(backup, sections, replace, backupPasswords{})
+}
+func (s *Service) importConfigurationSections(backup ConfigurationBackup, sections ConfigurationSections, replace bool, passwords backupPasswords) (*ConfigurationImport, error) {
 	if backup.Version != 1 {
 		return nil, fmt.Errorf("不支持此配置备份版本")
 	}
@@ -286,14 +300,42 @@ func (s *Service) ImportConfigurationSections(backup ConfigurationBackup, sectio
 	var databaseProfiles []store.DatabaseProfileRecord
 	var removedProfiles []DatabaseProfile
 	if sections.Servers {
-		databaseProfiles, removedProfiles, err = s.prepareDatabaseProfileImport(existing, servers, backup.DatabaseProfiles, result.ServerIDs, replaceServers)
+		databaseProfiles, removedProfiles, err = s.prepareDatabaseProfileImport(existing, servers, backup.DatabaseProfiles, result.ServerIDs, replaceServers, passwords.Databases)
 		if err != nil {
 			return nil, err
 		}
 	}
+	sealed := map[string][]byte{}
+	if sections.Servers {
+		for oldID, password := range passwords.Servers {
+			id := result.ServerIDs[oldID]
+			if id == "" {
+				continue
+			}
+			if !replaceServers {
+				_, err := s.vault.Retrieve(id)
+				if err == nil {
+					continue
+				}
+				var missing *vault.ErrNotFound
+				if !errors.As(err, &missing) {
+					return nil, err
+				}
+			}
+			sealed[id] = s.credentials.SealServerPassword(id, password)
+		}
+		result.Passwords = len(sealed)
+		if len(passwords.Databases) > 0 {
+			for _, record := range databaseProfiles {
+				if len(record.EncryptedPassword) > 0 {
+					result.Passwords++
+				}
+			}
+		}
+	}
 	deletedIDs, err := s.db.ImportConfigurationSections(groups, servers, syncTasksKey, string(payload), syncComparisonPrefix, store.ConfigurationImportOptions{
 		WriteTasks: sections.Tasks, ReplaceServers: replaceServers, ReplaceGroups: replace && sections.Groups, ReplaceTasks: replaceTasks,
-		DatabaseProfiles: databaseProfiles,
+		DatabaseProfiles: databaseProfiles, ServerPasswords: sealed, CredentialPath: filepath.Join(s.dataDir, "credentials.db"),
 	})
 	if err != nil {
 		return nil, err
@@ -304,8 +346,10 @@ func (s *Service) ImportConfigurationSections(backup ConfigurationBackup, sectio
 	if replaceServers || replaceTasks {
 		s.fileSync.preview = nil
 		for _, id := range deletedIDs {
-			if err := s.vault.Delete(id); err != nil {
-				result.CredentialCleanupFailures++
+			if sealed[id] == nil {
+				if err := s.vault.Delete(id); err != nil {
+					result.CredentialCleanupFailures++
+				}
 			}
 			if proxyCredentials[id] {
 				if err := s.vault.Delete(proxyCredentialKey(id)); err != nil {

@@ -23,6 +23,7 @@ const { outputFiles } = buildSync({
     const download = { ...task, id: 'download-task', name: '下载测试', direction: 'right' };
     let progress = { id: '', state: '', errors: [] };
     window.requests = [];
+    window.openedFiles = [];
     window.runtime = { EventsOnMultiple: () => () => {} };
     window.go = { main: { App: {
       ListFileSyncTasks: async () => [task, download],
@@ -49,18 +50,25 @@ const { outputFiles } = buildSync({
           state: 'success', completed: paths.length, total: paths.length, bytes: 8, totalBytes: 8, errors: [] };
         return progress;
       },
-      ListRemoteDir: async () => [{ path: '/srv/docs', name: 'docs', isDir: true, size: 0 },
+      ListRemoteDir: async (_, path) => path === '/srv/docs'
+        ? [{ path: '/srv/docs/test.txt', name: 'test.txt', isDir: false, size: 12 }]
+        : path === '/other' ? [{ path: '/other/photo.png', name: 'photo.png', isDir: false, size: 12 }] : [
+        ...['README', '.env', 'logo.PNG', 'bundle.tar.gz', 'archive.ZIP', 'program.exe'].map(name =>
+          ({ name, path: '/srv/' + name, isDir: false, size: 12 })),
+        { path: '/srv/docs', name: 'docs', isDir: true, size: 0 },
         { path: '/srv/notes.txt', name: 'notes.txt', isDir: false, size: 10 }],
     } } };
     const servers = [{ id: 'host', alias: '测试服务器', host: 'fixture' }];
     function Harness() {
       const [draft, setDraft] = useState();
+      const [activeFilePath, setActiveFilePath] = useState();
+      window.switchFile = setActiveFilePath;
       const [syncActive, setSyncActive] = useState(true);
       return <>
         <button type="button" onClick={() => setSyncActive(false)}>打开远程目录测试</button>
-        {!syncActive && <FileTree serverId="host" workspaceId="workspace-1" homeDir="/srv"
+        {!syncActive && <FileTree activeFilePath={activeFilePath} serverId="host" workspaceId="workspace-1" homeDir="/srv"
           onCreateSyncTask={(path) => { setDraft({ serverId: 'host', path }); setSyncActive(true); }}
-          onNavigate={async () => {}} onOpenFile={() => {}} onNotify={() => {}}
+          onNavigate={async () => { window.changedDefault = true; }} onOpenFile={path => window.openedFiles.push(path)} onNotify={() => {}}
           onTransferQueued={() => {}} onTerminalDirectory={() => {}} onPathChange={() => {}} />}
         <FileSyncPanel active={syncActive} servers={servers} draftTarget={draft} onDraftOpened={() => setDraft(undefined)} />
       </>;
@@ -158,4 +166,54 @@ test('directory context menu starts a scoped upload without comparing first', as
       await page.close();
     }
   }
+});
+
+test('remote tree selects on click and opens text and images on double click', async t => {
+  const browser = await (process.env.TERMFERRY_LAYOUT === 'webkit' ? webkit : chromium).launch();
+  t.after(() => browser.close());
+  const page = await openSyncPage(browser, 1060, 750);
+  await page.getByRole('button', { name: '打开远程目录测试' }).click();
+  const row = name => page.getByRole('treeitem').filter({ hasText: name });
+  const docs = row('docs');
+  await docs.click();
+  assert.equal(await docs.getAttribute('aria-selected'), 'true');
+  assert.equal(await docs.getAttribute('aria-expanded'), 'false');
+  await docs.dblclick();
+  await page.locator('[role=treeitem][aria-expanded=true]').waitFor();
+  await docs.dblclick();
+  assert.equal(await docs.getAttribute('aria-expanded'), 'false');
+  await row('notes.txt').click();
+  await row('README').click({ modifiers: ['ControlOrMeta'] });
+  assert.equal(await page.locator('[role=treeitem][aria-selected=true]').count(), 2);
+  for (const name of ['bundle.tar.gz', 'archive.ZIP', 'program.exe']) {
+    await row(name).dblclick();
+    await row(name).press('Enter');
+  }
+  assert.deepEqual(await page.evaluate(() => window.openedFiles), []);
+  for (const name of ['README', '.env', 'logo.PNG']) await row(name).dblclick();
+  await row('notes.txt').press('Enter');
+  assert.deepEqual(await page.evaluate(() => window.openedFiles),
+    ['/srv/README', '/srv/.env', '/srv/logo.PNG', '/srv/notes.txt']);
+});
+
+test('active file reveals the tree row without changing focus or server defaults', async t => {
+  const browser = await (process.env.TERMFERRY_LAYOUT === 'webkit' ? webkit : chromium).launch();
+  t.after(() => browser.close());
+  const page = await openSyncPage(browser, 1060, 750);
+  const button = page.getByRole('button', { name: '打开远程目录测试' });
+  await button.click();
+  const select = async path => {
+    await page.evaluate(path => window.switchFile(path), path);
+    await page.locator('[role=treeitem][aria-selected=true]').filter({ hasText: path.split('/').pop() }).waitFor();
+  };
+  await button.focus();
+  await select('/srv/docs/test.txt');
+  assert.equal(await button.evaluate(el => document.activeElement === el), true);
+  await select('/srv/README');
+  await page.getByRole('treeitem').filter({ hasText: 'docs' }).dblclick();
+  await select('/srv/docs/test.txt');
+  await select('/other/photo.png');
+  await select('/srv/notes.txt');
+  assert.equal(await page.evaluate(() => Boolean(window.changedDefault)), false);
+  assert.deepEqual(await page.evaluate(() => window.openedFiles), []);
 });

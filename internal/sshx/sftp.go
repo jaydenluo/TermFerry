@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -94,6 +96,34 @@ func (c *SFTPClient) ListDir(dir string) ([]FileEntry, error) {
 // ReadFile 读取远程文件内容。
 func (c *SFTPClient) ReadFile(p string) ([]byte, error) {
 	return c.readFile(p, 0)
+}
+
+// ReadTextFile checks the bytes before passing them through the JSON bridge.
+func (c *SFTPClient) ReadTextFile(p string) ([]byte, error) {
+	f, err := c.sftp.Open(normalizeRemotePath(p))
+	if err != nil {
+		return nil, fmt.Errorf("打开文件 %s 失败: %w", p, err)
+	}
+	defer f.Close()
+	return readEditorText(f)
+}
+
+func readEditorText(reader io.Reader) ([]byte, error) {
+	var data bytes.Buffer
+	for {
+		start := data.Len()
+		_, err := io.CopyN(&data, reader, 32*1024)
+		if err != nil && err != io.EOF {
+			return nil, err
+		}
+		chunk := data.Bytes()[start:]
+		if bytes.IndexByte(chunk, 0) >= 0 || (start == 0 && (bytes.HasPrefix(chunk, []byte("%PDF-")) || bytes.HasPrefix(chunk, []byte("PK\x03\x04")))) || (err == io.EOF && !utf8.Valid(data.Bytes())) {
+			return nil, fmt.Errorf("仅支持打开 UTF-8 文本文件，请下载后查看")
+		}
+		if err == io.EOF {
+			return data.Bytes(), nil
+		}
+	}
 }
 
 // ReadFileLimited rejects files larger than the preview limit.

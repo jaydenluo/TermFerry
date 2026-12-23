@@ -37,6 +37,7 @@ type Task struct {
 	Policy                string   `json:"policy"`
 	SyncEmptyDirectories  bool     `json:"syncEmptyDirectories"`
 	BackupBeforeOverwrite bool     `json:"backupBeforeOverwrite,omitempty"`
+	Workers               int      `json:"workers,omitempty"`
 	Transport             string   `json:"transport"`
 	Include               string   `json:"include"`
 	Exclude               string   `json:"exclude"`
@@ -144,6 +145,9 @@ func ValidateImportedTask(task Task) error {
 	if task.Policy != "update" && task.Policy != "mirror" && task.Policy != "two-way" {
 		return errors.New("请选择同步策略")
 	}
+	if task.Workers < 0 || task.Workers > 16 {
+		return errors.New("并行复制数需要在 1 到 16 之间，或选择自动设置")
+	}
 	switch task.Transport {
 	case "", "sftp":
 	case "rsync":
@@ -168,7 +172,9 @@ func ValidateImportedTask(task Task) error {
 	return err
 }
 
-// globRules 支持 *、? 和跨目录的 **。每行都是相对同步根目录的路径。
+// globRules 支持常用的 glob 语法。每行都是相对同步根目录的路径。
+// * 匹配单层字符，** 可跨目录，? 匹配单个字符，[abc]/[!0-9] 是字符组，
+// {jpg,png} 是可选分支，所有规则都不区分大小写。
 func globRules(lines string) ([]*regexp.Regexp, error) {
 	var rules []*regexp.Regexp
 	for _, line := range strings.Split(lines, "\n") {
@@ -183,6 +189,34 @@ func globRules(lines string) ([]*regexp.Regexp, error) {
 		rule.WriteString("^")
 		for len(line) > 0 {
 			switch {
+			case line[0] == '{':
+				end := strings.IndexByte(line, '}')
+				if end <= 1 || !strings.Contains(line[1:end], ",") {
+					rule.WriteString("\\{")
+					break
+				}
+				parts := strings.Split(line[1:end], ",")
+				rule.WriteString("(?:")
+				for i, part := range parts {
+					if i > 0 {
+						rule.WriteString("|")
+					}
+					rule.WriteString(regexp.QuoteMeta(part))
+				}
+				rule.WriteString(")")
+				line = line[end:]
+			case line[0] == '[':
+				end := strings.IndexByte(line, ']')
+				if end <= 1 {
+					rule.WriteString("\\[")
+					break
+				}
+				class := line[1:end]
+				if strings.HasPrefix(class, "!") {
+					class = "^" + class[1:]
+				}
+				rule.WriteString("[" + class + "]")
+				line = line[end:]
 			case strings.HasPrefix(line, "**/"):
 				rule.WriteString("(?:.*/)?")
 				line = line[2:]
@@ -200,7 +234,7 @@ func globRules(lines string) ([]*regexp.Regexp, error) {
 			}
 			line = line[1:]
 		}
-		compiled, err := regexp.Compile("(?s)" + rule.String() + "$")
+		compiled, err := regexp.Compile("(?si)" + rule.String() + "$")
 		if err != nil {
 			return nil, fmt.Errorf("过滤规则无效: %w", err)
 		}
@@ -225,7 +259,20 @@ func matches(rules []*regexp.Regexp, name string) bool {
 }
 
 func (f filter) allowed(name string) bool {
-	return !matches(f.exclude, name) && (len(f.include) == 0 || matches(f.include, name))
+	if matches(f.exclude, name) {
+		return false
+	}
+	if len(f.include) == 0 || matches(f.include, name) {
+		return true
+	}
+	// A directory include also includes everything below that directory,
+	// matching the way users expect a trailing-slash folder rule to work.
+	for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+		if matches(f.include, parent) || matches(f.include, parent+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func (f filter) excludesDirectory(name string) bool {
@@ -789,6 +836,13 @@ func streamFile(ctx context.Context, source, target Tree, name, temp string, src
 		return err
 	}
 	defer input.Close()
+	if plan, ok := ctx.Value(localPlanKey{}).(localCopyPlan); ok {
+		in, localInput := input.(*os.File)
+		out, localTarget := target.(*LocalTree)
+		if localInput && localTarget {
+			return streamLocal(ctx, in, out, temp, src, report, plan)
+		}
+	}
 	output, err := target.Create(temp, src.Mode.Perm())
 	if err != nil {
 		return err

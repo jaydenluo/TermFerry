@@ -29,6 +29,7 @@ function KeyDialog({ mode, onClose, onRefresh }: {
   const [algorithm, setAlgorithm] = useState('ed25519');
   const [options, setOptions] = useState('');
   const [privateKeyPath, setPrivateKeyPath] = useState('');
+  const [picking, setPicking] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const creating = mode === 'create';
@@ -39,9 +40,23 @@ function KeyDialog({ mode, onClose, onRefresh }: {
     return () => element?.close();
   }, []);
 
+  async function browsePrivateKey() {
+    setPicking(true);
+    try {
+      const path = await AppAPI.PickLocalPrivateKey();
+      if (!path) return;
+      setPrivateKeyPath(path);
+      setError('');
+    } catch (failure) {
+      setError(diagnostic(failure));
+    } finally {
+      setPicking(false);
+    }
+  }
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (pending || !name.trim() || (!creating && !privateKeyPath.trim())) return;
+    if (pending || picking || !name.trim() || (!creating && !privateKeyPath.trim())) return;
     setPending(true);
     setError('');
     const input = { name: name.trim(), passphrase, note: '', options: options.trim() };
@@ -86,11 +101,14 @@ function KeyDialog({ mode, onClose, onRefresh }: {
                 </>
               )}
               {!creating && (
-                <div className="key-dialog-wide">
-                  <Field label={t("私钥路径")} hint={t("应用会从此位置读取私钥。")}>
-                    <input className="input" required value={privateKeyPath} onChange={(e) => setPrivateKeyPath(e.target.value)}
+                <div className="field key-dialog-wide">
+                  <label className="field-label" htmlFor="import-private-key-path">{t("私钥路径")}</label>
+                  <div className="key-import-path">
+                    <input id="import-private-key-path" className="input" required value={privateKeyPath} onChange={(e) => setPrivateKeyPath(e.target.value)}
                       placeholder="~/.ssh/id_ed25519" spellCheck={false} />
-                  </Field>
+                    <button type="button" className="btn btn-ghost" disabled={picking} onClick={browsePrivateKey}>{t("浏览")}</button>
+                  </div>
+                  <span className="field-hint">{t("应用会从此位置读取私钥。")}</span>
                 </div>
               )}
               <Field label={t("私钥口令")} hint={creating ? t("留空时生成未加密私钥。") : t("私钥已加密时填写。")}>
@@ -110,7 +128,7 @@ function KeyDialog({ mode, onClose, onRefresh }: {
           {error && <div className="alert alert-error" role="alert">{error}</div>}
           <footer className="modal-footer">
             <button type="button" className="btn btn-ghost" disabled={pending} onClick={onClose}>{t("取消")}</button>
-            <button type="submit" className="btn btn-primary" disabled={pending || !name.trim() || (!creating && !privateKeyPath.trim())}>
+            <button type="submit" className="btn btn-primary" disabled={pending || picking || !name.trim() || (!creating && !privateKeyPath.trim())}>
               {creating ? (pending ? t("生成中…") : t("生成密钥")) : (pending ? t("导入中…") : t("导入密钥"))}
             </button>
           </footer>

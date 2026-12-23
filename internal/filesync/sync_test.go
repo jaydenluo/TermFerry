@@ -15,6 +15,38 @@ import (
 	"github.com/pkg/sftp"
 )
 
+func TestGlobRulesSupportCommonPatterns(t *testing.T) {
+	tests := []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"**/*.{jpg,png}", "Images/COVER.PNG", true},
+		{"report-[0-9].csv", "report-7.CSV", true},
+		{"report-[!0-9].csv", "report-a.csv", true},
+		{"report-[!0-9].csv", "report-7.csv", false},
+		{"docs/*.md", "docs/a/b.md", false},
+	}
+	for _, test := range tests {
+		rules, err := globRules(test.pattern)
+		if err != nil {
+			t.Fatalf("%s: %v", test.pattern, err)
+		}
+		if got := matches(rules, test.name); got != test.want {
+			t.Errorf("%s against %s = %v, want %v", test.pattern, test.name, got, test.want)
+		}
+	}
+}
+
+func TestFilterDirectoryIncludeIncludesChildren(t *testing.T) {
+	rules, err := makeFilter(Task{Include: "cache/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rules.allowed("cache/index.db") || rules.allowed("other/index.db") {
+		t.Fatal("directory include should include descendants only")
+	}
+}
+
 func putFile(t *testing.T, dir, name, content string, mtime time.Time) {
 	t.Helper()
 	file := filepath.Join(dir, name)

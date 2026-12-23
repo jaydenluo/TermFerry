@@ -12,6 +12,7 @@ import ActionMenu from '../../components/ActionMenu';
 import DatabaseDiscovery from './DatabaseDiscovery';
 import DatabaseEngineIcon from './DatabaseEngineIcon';
 import DatabaseExplorer from './DatabaseExplorer';
+import type { ObjectBrowserState } from './DatabaseObjectList';
 import DatabaseBackupPanel from './DatabaseBackupPanel';
 import DatabaseComparePanel from './DatabaseComparePanel';
 import type { DatabaseCompareHandoff } from './DatabaseComparePanel';
@@ -37,6 +38,10 @@ const toolLabels = {
 };
 type Tool = keyof typeof toolLabels;
 type OpenSession = { started: number; workspaceId: string; profileId: string; info: service.DatabaseConnectionInfo; version?: number };
+
+function tableTabId({ connectionId, database, schema, table }: TableTarget) {
+  return JSON.stringify([connectionId, database, schema, table]);
+}
 
 function connectionTarget(profile: service.DatabaseProfile) {
   switch (profile.transport) {
@@ -104,7 +109,8 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [tabs, setTabs] = useState<DatabaseTab[]>([]);
-  const [activeTabs, setActiveTabs] = useState<Record<string, string | undefined>>({});
+  // Each connection can show a tab, an object group, or the root object list.
+  const [activeTabs, setActiveTabs] = useState<Record<string, string | ObjectBrowserState | undefined>>({});
   const [sqlDrafts, setSQLDrafts] = useState<QueryTab[]>([]);
   const [closingTab, setClosingTab] = useState<QueryTab>();
   const nextQuery = useRef(0);
@@ -171,7 +177,7 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
   // A batched close may have removed the previous neighbour as well.
   useEffect(() => {
     setActiveTabs(current => {
-      const missing = Object.entries(current).filter(([, id]) => id && !tabs.some(tab => tab.id === id));
+      const missing = Object.entries(current).filter(([, id]) => typeof id === 'string' && !tabs.some(tab => tab.id === id));
       if (!missing.length) return current;
       const next = { ...current };
       for (const [profile] of missing) next[profile] = tabs.find(tab => tab.connectionId === profile)?.id;
@@ -301,8 +307,8 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
     });
   }
 
-  function activateTab(profileId: string, tabId?: string) {
-    setActiveTabs((current) => ({ ...current, [profileId]: tabId }));
+  function activateTab(profileId: string, target?: string | ObjectBrowserState) {
+    setActiveTabs((current) => ({ ...current, [profileId]: target }));
   }
 
   async function activateExistingTab(tab: DatabaseTab) {
@@ -317,24 +323,25 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
     return true;
   }
 
-  function rememberTableView(id: string, view: 'data' | 'structure') {
-    try {
-      const key = 'termferry.database-table-view.' + id;
-      if (view === 'structure') localStorage.setItem(key, view);
-      else localStorage.removeItem(key);
-    } catch { /* The tab still keeps its view for this session. */ }
+  function setTableView(id: string, view: 'data' | 'structure') {
     setTabs(current => current.map(tab => tab.id === id && tab.kind === 'table' ? { ...tab, view } : tab));
   }
 
-  function openTable(target: TableTarget, preferredView?: 'data' | 'structure') {
-    const id = JSON.stringify([target.connectionId, target.database, target.schema, target.table]);
-    let view: 'data' | 'structure' = 'data';
-    try {
-      if (localStorage.getItem('termferry.database-table-view.' + id) === 'structure') view = 'structure';
-    } catch { /* Open data by default. */ }
-    setTabs((current) => current.some((tab) => tab.id === id)
-      ? preferredView ? current.map(tab => tab.id === id && tab.kind === 'table' ? { ...tab, view: preferredView } : tab) : current
-      : [...current, { ...target, id, kind: 'table', view: preferredView ?? view }]);
+  function viewChanged(target: TableTarget, dropped: boolean) {
+    const id = tableTabId(target);
+    setTabs(current => dropped ? current.filter(tab => tab.id !== id)
+      : current.map(tab => tab.id === id && tab.kind === 'table'
+        ? { ...tab, viewKind: target.viewKind, revision: (tab.revision ?? 0) + 1 } : tab));
+  }
+
+  function openTable(target: TableTarget, view: 'data' | 'structure' = 'data') {
+    const id = tableTabId(target);
+    setTabs(current => {
+      const existing = current.find(tab => tab.id === id);
+      if (!existing) return [...current, { ...target, id, kind: 'table', view }];
+      if (existing.kind !== 'table' || existing.view === view) return current;
+      return current.map(tab => tab === existing ? { ...existing, view } : tab);
+    });
     activateTab(target.connectionId, id);
   }
 
@@ -521,7 +528,12 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
     const suffix = activities.get(tab.id) === 'draft' ? ' •' : activities.has(tab.id) ? ' …' : query?.transaction ? ' · ' + t(query.transaction.state === 'unknown' ? '未知' : '事务') : query?.sql ? ' •' : '';
     return {
       id: tab.id, profileId: tab.connectionId, label,
-      caption: [profile?.name, tab.kind === 'table' ? tab.table : t('查询 {0}', tab.number)].filter(Boolean).join(' / ') + suffix,
+      caption: tab.kind === 'table' ? tab.table : [profile?.name, t('查询 {0}', tab.number)].filter(Boolean).join(' / '),
+      relation: tab.kind === 'table' ? {
+        kind: tab.viewKind?.toLowerCase() ?? 'table', profile: profile?.name || serverName,
+        location: [tab.database, tab.schema !== tab.database && tab.schema].filter(Boolean).join('.') || profile?.name || serverName,
+      } : undefined,
+      indicator: suffix,
       active: visible && active && mode === 'browse' && !discovering && activeTabId === tab.id,
       disabled: busy, locked: query?.transaction?.state === 'busy' || query?.transaction?.state === 'starting',
       activate: () => activateExistingTab(tab),
@@ -546,6 +558,11 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
   const connectionDescription = [serverName, selected?.name, selected && databaseEngines[selected.engine],
     currentSession?.info.version, selected && connectionTarget(selected)].filter(Boolean).join(' · ');
   return <section className="db-workspace" hidden={!visible} aria-label={t('数据库')}>
+    <WorkspaceTabs workspaceId={workspaceId} items={tabItems} enabled={visible && active}
+      objects={visible && active && currentSession && !discovering ? {
+        active: mode === 'browse' && typeof activeTabId !== 'string',
+        show: () => { setMode('browse'); activateTab(selectedId); },
+      } : undefined} />
     <header className="db-workspace-head db-compact-head">
       <div className="db-toolbar-slot" ref={setToolbar} />
       <div className="db-mode-switch" role="group" aria-label={t('数据库视图')}>
@@ -575,7 +592,6 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
         </ActionMenu>}
       </div>
     </header>
-    <WorkspaceTabs workspaceId={workspaceId} items={tabItems} enabled={visible && active} />
     <div className={`db-workspace-body${databasePage ? ' db-workspace-body-embedded' : ''}`}>
       <aside className="db-profiles" hidden={databasePage} aria-label={t('数据库连接')}>
         <div className="db-profiles-head">
@@ -669,6 +685,7 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
         </div>}
         {profiles.filter(({ id }) => liveSessions[id]).map((profile) => {
           const shown = !discovering && selectedId === profile.id;
+          const target = activeTabs[profile.id];
           return <DatabasePolicy.Provider key={JSON.stringify([workspaceId, profile.id, liveSessions[profile.id].version])}
             value={{ readOnly: !!profile.readOnly }}>
             <DatabaseExplorer toolbar={toolbar}
@@ -676,12 +693,13 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
             profileName={profile.name} account={profile.username} serverId={profile.serverId || ''}
             shown={shown} visible={shown && visible && active && mode === 'browse'}
             directory={databasePage && catalogSlot?.dataset.profileId === profile.id && shown && mode === 'browse' ? catalogSlot : undefined}
-            tabs={tabs.filter(({ connectionId }) => connectionId === profile.id)} activeTab={activeTabs[profile.id]}
+            tabs={tabs.filter(({ connectionId }) => connectionId === profile.id)} activeTab={typeof target === 'string' ? target : undefined}
+            browserView={typeof target === 'object' ? target : undefined}
             drafts={sqlDrafts.filter(({ connectionId }) => connectionId === profile.id)}
-            onOpenTable={openTable} onOpenQuery={(database, schema, draft, sql) => openQuery(profile.id, database, schema, draft, sql)}
+            onOpenTable={openTable} onViewChanged={viewChanged} onOpenQuery={(database, schema, draft, sql) => openQuery(profile.id, database, schema, draft, sql)}
             onOpenBackup={database => openTool('backup', database)}
-            onShowObjects={() => activateTab(profile.id)}
-            onTableView={rememberTableView}
+            onShowObjects={group => activateTab(profile.id, group)}
+            onTableView={setTableView}
             onTransactionChange={updateTransaction}
             onSQLChange={(id, sql) => setTabs((current) => current.map((tab) =>
               tab.id === id && tab.kind === 'query' ? { ...tab, sql } : tab))} />

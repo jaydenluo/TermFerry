@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -132,6 +133,26 @@ func (a *Workspace) openSSHSession(serverID, password, username, keyID, flow str
 	var info *service.WorkspaceInfo
 	if databaseOnly {
 		info, err = a.svc.OpenDatabaseTunnel(serverID, password, a.authPrompt(flow, timeout))
+	} else if strings.HasPrefix(flow, "list-") && a.ctx() != nil {
+		ctx, cancel := context.WithCancel(a.ctx())
+		defer cancel()
+		attempt := &connectionTest{cancel: cancel}
+		if existing, loaded := a.connectionTests.LoadOrStore(flow, attempt); loaded {
+			if existing.(*connectionTest).cancel == nil {
+				a.connectionTests.CompareAndDelete(flow, existing)
+			}
+			return nil, context.Canceled
+		}
+		defer a.connectionTests.CompareAndDelete(flow, attempt)
+		stage := "config"
+		info, err = a.svc.OpenWorkspaceContext(ctx, serverID, password, username, keyID, a.authPromptContext(ctx, flow, timeout), func(next string) {
+			stage = next
+			wailsruntime.EventsEmit(a.ctx(), "ssh:progress:"+flow, next)
+		})
+		// Return the stage with errors too, even when the event arrives after the RPC.
+		if err != nil {
+			return nil, fmt.Errorf("[step=%s] %w", stage, err)
+		}
 	} else {
 		info, err = a.svc.OpenWorkspaceForUser(serverID, password, username, keyID, a.authPrompt(flow, timeout))
 	}

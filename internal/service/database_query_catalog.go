@@ -15,27 +15,7 @@ func listDatabaseCatalog(ctx context.Context, tx databaseReader, engine string, 
 		return catalog, err
 	}
 	// Keep routines separate from relations used by preview, comparison and backup.
-	var query string
-	switch {
-	case isMySQLDatabase(engine):
-		query = `SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES
-            WHERE ROUTINE_SCHEMA = ? ORDER BY ROUTINE_NAME`
-	case engine == DatabaseOracle:
-		query = `SELECT owner, object_name, object_type FROM all_objects
-            WHERE owner=:1 AND object_type IN ('FUNCTION','PROCEDURE') ORDER BY object_name`
-	case engine == DatabaseSQLServer:
-		query = `SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE FROM INFORMATION_SCHEMA.ROUTINES
-            WHERE ROUTINE_SCHEMA = @p1 ORDER BY ROUTINE_NAME`
-	case engine == DatabasePostgres:
-		query = `SELECT n.nspname, p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')',
-            CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END
-            FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
-            WHERE n.nspname=$1 AND p.prokind IN ('p','f','w') AND pg_catalog.has_function_privilege(p.oid,'EXECUTE')
-            ORDER BY 2`
-	default:
-		return catalog, nil
-	}
-	catalog.Routines, err = databaseTables(ctx, tx, query, catalog.Schema)
+	catalog.Routines, err = listDatabaseRoutines(ctx, tx, engine, catalog.Schema)
 	return catalog, err
 }
 

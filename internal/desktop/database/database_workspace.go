@@ -127,6 +127,12 @@ func (a *Database) ListDatabaseCatalog(workspaceID string, input service.Databas
 	})
 }
 
+func (a *Database) GetDatabaseRoutine(workspaceID string, input service.DatabaseRoutineInput, requestID string) (service.DatabaseRoutineDetail, error) {
+	return withDatabaseRequest(a, workspaceID, requestID, 20*time.Second, func(ctx context.Context) (service.DatabaseRoutineDetail, error) {
+		return a.svc.GetDatabaseRoutine(ctx, workspaceID, input)
+	})
+}
+
 func (a *Database) GetDatabaseTableStructure(workspaceID string, input service.DatabaseTableInput, requestID string) (service.DatabaseTableStructure, error) {
 	return withDatabaseRequest(a, workspaceID, requestID, 20*time.Second, func(ctx context.Context) (service.DatabaseTableStructure, error) {
 		return a.svc.GetDatabaseTableStructure(ctx, workspaceID, input)

@@ -395,10 +395,15 @@ function Inner() {
     return server ? [server] : [];
   });
   const quickConnectServers = recentServers.length ? recentServers : servers.slice(0, recentServersLimit);
+  const [pendingTab, setPendingTab] = useState<WorkspaceTab>();
+  const pendingServer = pendingTab && serversById.get(pendingTab.serverId);
   const workspaceTabs = workspaceSession.tabs.flatMap((tab) => {
     const server = serversById.get(tab.serverId);
     return server ? [{ ...tab, server }] : [];
   });
+  // Keep the same keyed workspace mounted when the connection succeeds.
+  const mountedTabs = pendingTab && pendingServer
+    ? [...workspaceTabs, { ...pendingTab, server: pendingServer }] : workspaceTabs;
   const currentWorkspace = workspaceTabs.find(({ id }) => id === workspaceSession.activeId)
     ?? workspaceTabs[workspaceTabs.length - 1];
   const [containerConnectRequest, setContainerConnectRequest] = useState<{ tabId: number; sequence: number }>();
@@ -780,7 +785,7 @@ function Inner() {
               else toast.error(t('服务器已不可用'));
             }}
             onOpen={openInspectionPage} onAttentionChange={setInspectionAttention} />
-          {(view === 'workspace' || databasePage || databaseHosts.length > 0 || databaseWorkspaces[0] || databasePageTarget?.tabId === 0 || workspaceTabs.length > 0) && (
+          {(view === 'workspace' || databasePage || databaseHosts.length > 0 || databaseWorkspaces[0] || databasePageTarget?.tabId === 0 || mountedTabs.length > 0) && (
             <div ref={databaseLayoutRef} data-directory-collapsed={hasDatabasePane && (directoryCollapsed || maximized)} className={`workspace-area${databasePage ? ' database-page-layout' : ''}`}
               style={databasePage ? { '--db-directory-width': `${directoryWidth}px` } as React.CSSProperties : undefined}
               hidden={view !== 'workspace' && !databasePage}>
@@ -939,7 +944,7 @@ function Inner() {
 
               {/* 所有标签都保持挂载：切换标签不会丢失已打开的文件与终端，
                   每个标签的 SSH 连接也得以保持 */}
-              {workspaceTabs.filter(({ started }) => started).map(({ id, server, login, takePassword }) => (
+              {mountedTabs.filter(({ started }) => started).map(({ id, server, login, takePassword }) => (
                 <div key={id} className={`ws-pane ${!databasePage && id === currentWorkspace?.id ? '' : 'hidden'}`}>
                   <RemoteWorkspace
                     commandLibrary={commandLibrary}
@@ -967,6 +972,15 @@ function Inner() {
                         setContainerConnectRequest(undefined);
                       }
                     }}
+                    pendingConnection={pendingTab?.id === id ? {
+                      cancel: () => setPendingTab(undefined),
+                      edit: () => { setPendingTab(undefined); editServer(server.id); },
+                      ready: () => {
+                        setWorkspaceSession(current => ({ tabs: [...current.tabs, pendingTab], activeId: id }));
+                        setPendingTab(undefined);
+                        setView('workspace');
+                      },
+                    } : undefined}
                     onConnected={rememberServer}
                     onCreateSyncTask={(path) => {
                       setSyncDraftTarget({ serverId: server.id, path });
@@ -1045,7 +1059,7 @@ function Inner() {
                 toast.success(t("服务器已删除"));
                 await refreshAudit();
               }}
-              onOpenWorkspace={openWorkspace}
+              onOpenWorkspace={serverId => setPendingTab({ id: ++nextWorkspaceId.current, serverId, started: true })}
             />
           </section>
 

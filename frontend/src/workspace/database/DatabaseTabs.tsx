@@ -10,9 +10,10 @@ export type TableTarget = {
   database: string;
   schema: string;
   table: string;
+  viewKind?: string;
 };
 
-export type TableTab = TableTarget & { id: string; kind: 'table'; view: 'data' | 'structure' };
+export type TableTab = TableTarget & { id: string; kind: 'table'; revision?: number; view: 'data' | 'structure' };
 export type QueryTab = {
   id: string;
   kind: 'query';
@@ -63,6 +64,8 @@ export type WorkspaceTabItem = {
   profileId: string;
   label: string;
   caption: string;
+  relation?: { kind: string; location: string; profile: string };
+  indicator?: string;
   active: boolean;
   disabled?: boolean;
   locked?: boolean;
@@ -70,8 +73,12 @@ export type WorkspaceTabItem = {
   close(batch: boolean): Promise<boolean>;
 };
 
-type TabOwner = { workspaceId: string; items: WorkspaceTabItem[] };
-type Publish = (workspaceId: string, items?: WorkspaceTabItem[]) => void;
+type TabOwner = {
+  workspaceId: string;
+  items: WorkspaceTabItem[];
+  objects?: { active: boolean; show(): void };
+};
+type Publish = (workspaceId: string, items?: WorkspaceTabItem[], objects?: TabOwner['objects']) => void;
 const TabRegistry = createContext<Publish | null>(null);
 type Activate = (workspaceId: string, profileId: string) => void;
 
@@ -81,10 +88,10 @@ export function DatabaseTabsProvider({ slot, enabled = true, onActivate, onToggl
   slot: HTMLDivElement | null; enabled?: boolean; onActivate: Activate; onToggleMaximize?(): void; children: ReactNode;
 }) {
   const [owners, setOwners] = useState<TabOwner[]>([]);
-  const publish = useCallback<Publish>((workspaceId, items) => {
+  const publish = useCallback<Publish>((workspaceId, items, objects) => {
     setOwners(current => {
       const next = current.filter(owner => owner.workspaceId !== workspaceId);
-      return items?.length ? [...next, { workspaceId, items }] : next;
+      return items && (items.length || objects) ? [...next, { workspaceId, items, objects }] : next;
     });
   }, []);
   return <TabRegistry.Provider value={slot ? publish : null}>
@@ -93,14 +100,14 @@ export function DatabaseTabsProvider({ slot, enabled = true, onActivate, onToggl
   </TabRegistry.Provider>;
 }
 
-export function WorkspaceTabs({ workspaceId, items, enabled }: TabOwner & { enabled: boolean }) {
+export function WorkspaceTabs({ workspaceId, items, objects, enabled }: TabOwner & { enabled: boolean }) {
   const publish = useContext(TabRegistry);
   useLayoutEffect(() => {
     if (!publish) return;
-    publish(workspaceId, items);
+    publish(workspaceId, items, objects);
     return () => publish(workspaceId);
-  }, [publish, workspaceId, items]);
-  return publish ? null : <TabStrip owners={[{ workspaceId, items }]} enabled={enabled} />;
+  }, [publish, workspaceId, items, objects]);
+  return publish ? null : <TabStrip owners={[{ workspaceId, items, objects }]} enabled={enabled} />;
 }
 
 function TabStrip({ owners, enabled, onActivate, onToggleMaximize }: {
@@ -120,6 +127,7 @@ function TabStrip({ owners, enabled, onActivate, onToggleMaximize }: {
   const tabs = ordered.map(key => entries.find(item => item.key === key)!)
     .sort((a, b) => Number(pins.includes(b.key)) - Number(pins.includes(a.key)));
   const active = tabs.find(item => item.active);
+  const objects = owners.find(owner => owner.objects)?.objects;
   const latest = useRef(tabs);
   latest.current = tabs;
   useLayoutEffect(() => {
@@ -127,7 +135,15 @@ function TabStrip({ owners, enabled, onActivate, onToggleMaximize }: {
     if (pins.some(key => !keys.includes(key))) setPins(pins.filter(key => keys.includes(key)));
   });
   useLayoutEffect(() => {
-    if (enabled && active) strip.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const list = strip.current;
+    const current = list?.querySelector('[aria-pressed="true"]')?.closest('.db-open-tab');
+    if (!enabled || !list || !current) return;
+    const reveal = () => current.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    return () => observer.disconnect();
   }, [enabled, active?.key]);
 
   type Item = typeof tabs[number];
@@ -164,14 +180,20 @@ function TabStrip({ owners, enabled, onActivate, onToggleMaximize }: {
     return () => window.removeEventListener('keydown', shortcut);
   });
 
-  if (!tabs.length) return null;
-  return <div ref={strip} className="db-open-tabs" role="group" aria-label={t('已打开的数据库标签')}
+  if (!tabs.length && !objects) return null;
+  return <div className="db-open-tabs" role="group" aria-label={t('已打开的数据库标签')}
     onDoubleClick={event => {
-      if (event.target === event.currentTarget || (event.target instanceof Element && event.target.closest('.db-open-tab-label'))) {
+      if (event.target === strip.current || (event.target instanceof Element && event.target.closest('.db-open-tab-label'))) {
         onToggleMaximize?.();
       }
     }}>
+    {objects && <button type="button" className="db-objects-tab" aria-pressed={objects.active}
+      onClick={objects.show}>{t('对象')}</button>}
+    <div ref={strip} className="db-tab-scroll">
     {tabs.map((item, index) => {
+      const relation = item.relation;
+      const sameName = relation && tabs.some(other => other !== item && other.relation &&
+        other.caption === item.caption && other.profileId !== item.profileId);
       const pinned = pins.includes(item.key);
       const togglePin = () => setPins(current => pinned ? current.filter(key => key !== item.key) : [...current, item.key]);
       const eligible = (list: Item[]) => list.filter(tab => !pins.includes(tab.key) && !tab.locked && !tab.disabled);
@@ -204,7 +226,12 @@ function TabStrip({ owners, enabled, onActivate, onToggleMaximize }: {
             { label: t('关闭全部标签'), disabled: !eligible(tabs).length, run: () => close(tabs, true) }],
         ])}>
         <button className="db-open-tab-label" type="button" disabled={item.disabled} title={item.label}
-          aria-pressed={item.active} onClick={() => void activate(item)}>{item.caption}</button>
+          aria-pressed={item.active} onClick={() => void activate(item)}>
+          {relation && <span aria-hidden="true" className="db-tab-icon" data-kind={relation.kind} />}
+          <span className="db-tab-name">{item.caption}</span>
+          {relation && <span className="db-tab-location">@{sameName ? relation.profile + ' · ' : ''}{relation.location}</span>}
+          {item.indicator && <span className="db-tab-indicator">{item.indicator}</span>}
+        </button>
         {pinned ? <button type="button" className="db-open-tab-pin" aria-label={t('取消固定')} onClick={togglePin}>
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" aria-hidden="true">
             <path d="M8 1l7 7M9 2L5 7H2l7 7v-3l5-4M5.5 10.5L1 15" />
@@ -213,5 +240,6 @@ function TabStrip({ owners, enabled, onActivate, onToggleMaximize }: {
           aria-label={t('关闭 {0}', item.label)} onClick={() => void close([item])}>×</button>}
       </div>;
     })}
+    </div>
   </div>;
 }

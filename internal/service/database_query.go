@@ -32,7 +32,7 @@ type DatabaseCatalogInput struct {
 }
 
 type DatabaseCatalog struct {
-	Routines  []DatabaseCatalogTable `json:"routines,omitempty"`
+	Routines  []DatabaseRoutine      `json:"routines,omitempty"`
 	Database  string                 `json:"database"`
 	Schema    string                 `json:"schema"`
 	Databases []string               `json:"databases"`

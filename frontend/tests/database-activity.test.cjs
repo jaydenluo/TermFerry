@@ -19,7 +19,7 @@ test('dirty table tabs require a deliberate discard and cannot close while savin
     CancelDatabaseRequest: async () => {},
     ListDatabaseProfiles: async () => [{ id: 'p', name: 'Alpha', engine: 'postgres', hasPassword: true }],
     OpenDatabaseConnection: async () => ({database: 'main'}),
-    ListDatabaseCatalog: async () => ({database: 'main', tables: [{schema: 'public', name: 'items', kind: 'TABLE'}]}),
+    ListDatabaseCatalog: async () => ({database: 'main', schema: 'public', tables: ['items', 'orders'].map(name => ({schema: 'public', name, kind: 'TABLE'}))}),
     GetDatabaseTableStructure: async () => ({}),
     PreviewDatabaseTable: async (_, input) => ({
       columns: ['tenant','id','note','tag'].map(name => ({name, type:'text'})),
@@ -77,6 +77,14 @@ test('dirty table tabs require a deliberate discard and cannot close while savin
   };
   await act(() => w.render());
   await stage();
+  await click('对象');
+  await click('orders');
+  assert.equal(w.document.querySelectorAll('.db-open-tab-label').length, 2);
+  assert.equal(get('.db-tab-content:not([hidden]) td[data-row="0"][data-column="2"]').textContent, 'old');
+  await act(() => get('.db-open-tab-label[title$="public.items"]').click());
+  assert.equal(get('.db-tab-content:not([hidden]) td[data-row="0"][data-column="2"]').textContent, 'pending change');
+  await act(() => get('.db-open-tab-close[aria-label$="orders"]').click());
+  assert.equal(writes.length, 0);
   await act(() => get('[aria-label="工具"]').click());
   await act(() => [...w.document.querySelectorAll('[role=option]')].find(el => el.textContent.includes('比较数据库')).click());
   await click('浏览数据库');

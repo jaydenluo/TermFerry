@@ -706,6 +706,10 @@ function AIConversation({ thread, session, patch, onSelect, onNew, references, h
         void attachImages(Array.from(event.dataTransfer.files));
       }}
       onPaste={event => {
+        // A clipboard can contain both a rendered image and the original text
+        // (especially on Windows). Keep normal text paste semantics and only
+        // attach an image when the clipboard has no plain-text representation.
+        if (event.clipboardData.getData('text/plain').length > 0) return;
         const images = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'));
         if (!images.length) return;
         event.preventDefault();

@@ -1,0 +1,37 @@
+.db-view-icon { flex: none; color: #268fce; }
+.db-view-icon[data-materialized=true] { color: #e77452; }
+.db-views .db-routine-info h3 { align-items: center; }
+.file-action-dialog.db-view-designer {
+  width: min(940px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto;
+  color: var(--text); font-size: 13px; overflow-wrap: anywhere;
+}
+.db-view-designer[open] { display: flex; flex-direction: column; }
+.db-view-designer[data-design=false] { width: min(540px, calc(100vw - 24px)); }
+.db-view-designer .modal-head { flex: none; align-items: baseline; gap: 12px; justify-content: start; }
+.db-view-designer .modal-head span, .db-view-designer small { color: var(--text-3); font-size: 12px; }
+.db-view-body { min-height: 0; overflow: auto; padding: 12px 16px; }
+.db-view-name, .db-view-settings label, .db-view-choice, .db-view-concurrent {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.db-view-name .input { flex: 1; min-width: 100px; }
+.db-view-designer .db-structure-tabs { gap: 5px; margin: 4px 0 8px; }
+.db-view-designer .db-structure-tabs button:disabled { cursor: default; opacity: .55; }
+.db-view-definition, .db-view-results, .db-view-script { border: 1px solid var(--border); border-radius: 5px; min-width: 0; }
+.db-view-definition .db-sql-editor { height: clamp(140px, 38vh, 410px); }
+.db-view-definition:has(.db-view-results) .db-sql-editor { height: clamp(125px, 26vh, 265px); }
+.db-view-definition .db-sql-tools { border: 0; }
+.db-view-results { max-height: 28vh; overflow: auto; border-width: 1px 0 0; user-select: text; }
+.db-view-results .db-grid-wrap { max-height: 23vh; }
+.db-view-designer pre { padding: 12px; font: 12px/1.65 var(--mono); white-space: pre-wrap; user-select: text; margin: 0; }
+.db-view-script { background: var(--console); }
+.db-view-script .db-grid-tool { float: right; margin: 5px; }
+.db-view-designer[data-design=true] :is(.db-view-script, .db-view-settings, textarea.input, .db-view-body > pre) { min-height: 35vh; }
+.db-view-settings { display: flex; flex-direction: column; gap: 16px; padding: 14px 5px; }
+.db-view-settings .input { width: 100px; }
+.db-view-designer :is(.db-view-choice, .db-view-concurrent) { margin-bottom: 10px; }
+.db-view-choice button { background: transparent; border: 0; color: var(--text-2); font: inherit; padding: 5px; cursor: pointer; }
+.db-view-choice button[aria-pressed=true] { color: var(--accent); font-weight: 650; }
+.db-view-choice button:hover { background: var(--hover); }
+.db-view-designer textarea.input { width: 100%; resize: vertical; }
+.db-view-designer .alert { margin: 0 16px 12px; max-height: 20vh; overflow: auto; }
+.db-view-designer footer { border-top: 1px solid var(--border); }

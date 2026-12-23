@@ -84,6 +84,7 @@ func main() {
 		MinWidth:         native.MinWindowWidth,
 		MinHeight:        native.MinWindowHeight,
 		WindowStartState: startState,
+		DragAndDrop:      &options.DragAndDrop{EnableFileDrop: true},
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},

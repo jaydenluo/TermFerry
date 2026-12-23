@@ -26,8 +26,8 @@ export function useConnectionChallenge() {
   }, []);
   useEffect(() => () => stop(), [stop]);
 
-  const begin = useCallback(() => {
-    const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+  const begin = useCallback((prefix = '') => {
+    const id = prefix + Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
     stop();
     const listen = EventsOn('ssh:challenge:' + id, (next: Challenge) => {
       if (flow.current?.id !== id) return;
