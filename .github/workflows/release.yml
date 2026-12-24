@@ -20,7 +20,7 @@ jobs:
       matrix:
         include:
           - platform: macOS Universal
-            runner: macos-15
+            runner: macos-15-intel
             artifact: macos-universal
           - platform: Windows x64
             runner: windows-2022
@@ -89,16 +89,26 @@ jobs:
         run: |
           bash scripts/build-database-components.sh "${GITHUB_REF_NAME#v}" darwin amd64 release-assets
           bash scripts/build-database-components.sh "${GITHUB_REF_NAME#v}" darwin arm64 release-assets
-      - name: Set up MinGW for the Windows DuckDB component
+      - name: Install DuckDB-compatible Windows compiler
         if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: mingw64
-          path-type: inherit
-          install: mingw-w64-x86_64-gcc
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'duckdb-mingw.7z'
+          $compiler = Join-Path $env:RUNNER_TEMP 'duckdb-compiler'
+          # DuckDB's Windows archive was built with MinGW-Builds GCC 14.2.0 and UCRT.
+          $url = 'https://github.com/niXman/mingw-builds-binaries/releases/download/14.2.0-rt_v12-rev0/x86_64-14.2.0-release-posix-seh-ucrt-rt_v12-rev0.7z'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          7z x "-o$compiler" $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = Join-Path $compiler 'mingw64/bin'
+          $gcc = Join-Path $bin 'gcc.exe'
+          & $gcc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "CC=$gcc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build Windows database components
         if: runner.os == 'Windows'
-        shell: msys2 {0}
+        shell: bash
         run: bash scripts/build-database-components.sh "${GITHUB_REF_NAME#v}" windows amd64 release-assets
       - uses: actions/upload-artifact@v4
         with:
