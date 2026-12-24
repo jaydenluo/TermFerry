@@ -27,6 +27,7 @@ type diagnosticWindow struct {
 }
 
 type diagnosticArguments struct {
+	Inodes      bool              `json:"inodes,omitempty"`
 	ContainerID string            `json:"containerId"`
 	Window      *diagnosticWindow `json:"window"`
 	Offset      int               `json:"offset"`
@@ -99,14 +100,26 @@ func (s *Service) diagnoseSSH(ctx context.Context, target ToolTarget, args diagn
 			return decodeDiagnosticContainers(raw, evidence, args)
 		}}
 	probes := []probe{host, inventory}
+	// Quick checks only need their named probes. A general diagnosis still
+	// collects inventory and trends for correlation.
+	quick, _ := ctx.Value(quickCheckKey{}).(string)
+	switch quick {
+	case "host", "disk":
+		probes = []probe{host}
+	case "container":
+		probes = nil
+	}
+	if args.Inodes {
+		probes = append(probes, probe{"inodes", "Linux df -Pi", inodeCommand, 128 << 10, nil, decodeInodes})
+	}
 	if args.ContainerID != "" {
 		probes = append(probes, probe{"container", "Docker inspect", diagnosticInspectCommand(args.ContainerID), 8 << 10, nil, decodeDiagnosticInspect})
 	}
 	if args.Window != nil {
-		probes = append(probes,
-			probe{"logs", "Docker logs", diagnosticLogsCommand(args), 128 << 10, args.Window, decodeDiagnosticLogs},
-			probe{"trend", "TermFerry container collector", diagnosticTrendCommand(args), 512 << 10, args.Window, decodeDiagnosticTrend},
-		)
+		probes = append(probes, probe{"logs", "Docker logs", diagnosticLogsCommand(args), 128 << 10, args.Window, decodeDiagnosticLogs})
+		if quick != "container" {
+			probes = append(probes, probe{"trend", "TermFerry container collector", diagnosticTrendCommand(args), 512 << 10, args.Window, decodeDiagnosticTrend})
+		}
 	}
 	if len(check.Missing) > 0 {
 		for _, item := range probes {

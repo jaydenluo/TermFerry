@@ -164,7 +164,11 @@ func (w *workspace) closeDatabase(profileID string) {
 }
 
 func databaseRequestContext(ctx, workspaceCtx context.Context) (context.Context, context.CancelFunc) {
-	next, cancel := context.WithTimeout(ctx, databaseConnectTimeout)
+	return databaseOperationContext(ctx, workspaceCtx, databaseConnectTimeout)
+}
+
+func databaseOperationContext(ctx, workspaceCtx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	next, cancel := context.WithTimeout(ctx, timeout)
 	stop := context.AfterFunc(workspaceCtx, cancel)
 	if workspaceCtx.Err() != nil {
 		cancel()
@@ -184,7 +188,7 @@ func (s *Service) TestDatabaseConnection(ctx context.Context, workspaceID string
 	if err != nil {
 		return DatabaseConnectionInfo{}, err
 	}
-	ctx, cancel := databaseRequestContext(ctx, workspaceCtx)
+	ctx, cancel := databaseOperationContext(ctx, workspaceCtx, databaseOpeningTimeout(input.Profile.Engine))
 	defer cancel()
 	profile, err := normalizeDatabaseProfile(input.Profile)
 	if err != nil {
@@ -211,7 +215,9 @@ func (s *Service) TestDatabaseConnection(ctx context.Context, workspaceID string
 		return DatabaseConnectionInfo{}, err
 	}
 	defer pool.Close()
-	return queryDatabaseConnectionInfo(ctx, pool, profile)
+	probeCtx, stopProbe := context.WithTimeout(ctx, databaseConnectTimeout)
+	defer stopProbe()
+	return queryDatabaseConnectionInfo(probeCtx, pool, profile)
 }
 
 func (s *Service) OpenDatabaseConnection(ctx context.Context, workspaceID, profileID, password string) (DatabaseConnectionInfo, error) {
@@ -231,7 +237,7 @@ func (s *Service) openDatabaseConnection(ctx context.Context, workspaceID, profi
 	if err != nil {
 		return DatabaseConnectionInfo{}, err
 	}
-	ctx, finish := databaseRequestContext(ctx, workspaceCtx)
+	ctx, finish := databaseOperationContext(ctx, workspaceCtx, 5*time.Minute)
 	defer finish()
 	s.databaseProfileMu.Lock()
 	profile, err := s.databaseProfile(ws.serverID, profileID)
@@ -263,7 +269,7 @@ func (s *Service) openDatabaseConnection(ctx context.Context, workspaceID, profi
 		s.databaseProfileMu.Unlock()
 		return DatabaseConnectionInfo{}, fmt.Errorf("正在连接此数据库")
 	}
-	operationCtx, cancelOperation := context.WithCancel(ctx)
+	operationCtx, cancelOperation := context.WithTimeout(ctx, databaseOpeningTimeout(profile.Engine))
 	operation := &databaseOpen{cancel: cancelOperation}
 	ws.database.pending[profileID] = operation
 	ws.database.mu.Unlock()
@@ -290,7 +296,7 @@ func (s *Service) openDatabaseConnection(ctx context.Context, workspaceID, profi
 		}
 	}
 	sessionCtx, cancelSession := context.WithCancel(workspaceCtx)
-	pool, err := s.newDatabasePool(sessionCtx, workspaceID, ws, profile, password)
+	pool, err := s.newDatabasePoolWithContext(operationCtx, sessionCtx, workspaceID, ws, profile, password)
 	if err != nil {
 		cancelSession()
 		if releaseArchive != nil {
@@ -304,7 +310,9 @@ func (s *Service) openDatabaseConnection(ctx context.Context, workspaceID, profi
 		pools: map[string]*sql.DB{profile.Database: pool},
 	}
 	rand.Read(session.restoreKey[:])
-	info, err := queryDatabaseConnectionInfo(operationCtx, pool, profile)
+	probeCtx, stopProbe := context.WithTimeout(operationCtx, databaseConnectTimeout)
+	defer stopProbe()
+	info, err := queryDatabaseConnectionInfo(probeCtx, pool, profile)
 	if remember && err == nil && profile.Transport != "local" {
 		s.databaseProfileMu.Lock()
 		defer s.databaseProfileMu.Unlock()
@@ -413,7 +421,18 @@ func queryDatabaseConnectionInfo(ctx context.Context, pool *sql.DB, profile Data
 
 type databaseDialError struct{ error }
 
+func databaseOpeningTimeout(engine string) time.Duration {
+	if engine == DatabaseDuckDB || engine == DatabaseClickHouse {
+		return 5 * time.Minute
+	}
+	return databaseConnectTimeout
+}
+
 func (s *Service) newDatabasePool(lifetime context.Context, workspaceID string, ws *workspace, profile DatabaseProfile, password string) (*sql.DB, error) {
+	return s.newDatabasePoolWithContext(lifetime, lifetime, workspaceID, ws, profile, password)
+}
+
+func (s *Service) newDatabasePoolWithContext(operation, lifetime context.Context, workspaceID string, ws *workspace, profile DatabaseProfile, password string) (*sql.DB, error) {
 	var tlsConfig *tls.Config
 	switch profile.TLSMode {
 	case "require":
@@ -479,10 +498,8 @@ func (s *Service) newDatabasePool(lifetime context.Context, workspaceID string, 
 		pool = sql.OpenDB(connector)
 	case DatabaseSQLite:
 		return openSQLiteDatabase(profile.LocalPath)
-	case DatabaseDuckDB:
-		return openDuckDBDatabase(profile.LocalPath)
-	case DatabaseClickHouse:
-		pool = openClickHouseDatabase(profile, password, tlsConfig, dial)
+	case DatabaseDuckDB, DatabaseClickHouse:
+		return s.openDatabaseComponent(operation, lifetime, profile, password, tlsConfig, dial)
 	case DatabaseOracle:
 		pool = openOracleDatabase(profile, password, tlsConfig, dial)
 	case DatabaseSQLServer:

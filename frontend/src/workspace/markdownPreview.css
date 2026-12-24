@@ -1,0 +1,12 @@
+.markdown-preview { height: 100%; overflow: auto; padding: 24px 30px 44px; color: var(--text); line-height: 1.7; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 15px; }
+.markdown-preview > :first-child { margin-top: 0; }
+.markdown-preview h1, .markdown-preview h2, .markdown-preview h3 { line-height: 1.3; margin: 1.2em 0 .45em; }
+.markdown-preview h1 { font-size: 1.8em; border-bottom: 1px solid var(--border); padding-bottom: .25em; }
+.markdown-preview h2 { font-size: 1.4em; }
+.markdown-preview h3 { font-size: 1.15em; }
+.markdown-preview p { margin: .75em 0; }
+.markdown-preview ul, .markdown-preview ol { padding-inline-start: 1.7em; }
+.markdown-preview code { padding: .12em .35em; border-radius: 4px; background: var(--panel-2); font-family: var(--mono); font-size: .9em; }
+.markdown-preview pre { overflow: auto; padding: 14px 16px; border: 1px solid var(--border); border-radius: 7px; background: var(--console); }
+.markdown-preview pre code { padding: 0; background: transparent; }
+.markdown-preview a { color: var(--accent); }

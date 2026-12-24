@@ -7,6 +7,8 @@ const paths = {
   backup: 'M3 5a7 3 0 1 0 14 0 7 3 0 1 0-14 0m0 0v10a7 3 0 0 0 14 0V5M3 10a7 3 0 0 0 14 0',
   pulse: 'M1 10h5l3-7 3 14 3-7h4',
   disk: 'M2 12l3-8h10l3 8v4H2zM2 12h16m-4 2h1',
+  book: 'M5 2.5h11v15H5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2ZM3 15.5a2 2 0 0 1 2-2h11M7 6h5',
+  settings: 'M2 6h3m4 0h9M2 14h9m4 0h3M5 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0Zm6 8a2 2 0 1 0 4 0 2 2 0 1 0-4 0Z',
   history: 'M3 10a7 7 0 1 0 2-5L3 7m0-5v5h5m2-1v5l3 1',
   plus: 'M3 10h14M10 3v14',
   arrow: 'M3 10h14m-5-5 5 5-5 5',

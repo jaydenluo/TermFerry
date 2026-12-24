@@ -18,6 +18,7 @@ test('AI sidebar sends only reviewed references and isolates drafts, previews, c
     w.IS_REACT_ACT_ENVIRONMENT = true;
     w.HTMLElement.prototype.scrollIntoView = () => {};
     w.localStorage.setItem('termferry.language', 'zh-CN');
+    let history = '{}';
     let handler;
     let finish;
     let activeRule = null;
@@ -28,7 +29,9 @@ test('AI sidebar sends only reviewed references and isolates drafts, previews, c
     const calls = [];
     w.runtime = { EventsOn(name, cb) { handler = cb; return () => {}; } };
     w.go = { main: { App: {
-      ListAIModels: async () => [{ id: 'fixture', model: 'fixture', provider: 'custom' }],
+      LoadAIHistory: async () => history,
+      SaveAIHistory: async raw => { history = raw; },
+      ListAIModels: async () => [{ tools: true, id: 'fixture', model: 'fixture', provider: 'custom' }],
       GetAIPolicy: async () => ({ routes: ['qa', 'complex'].map(purpose => ({ purpose, primary: 'fixture' })) }),
       RunAgent: (id, input, references) => {
         calls.push({ id, input, references });
@@ -93,7 +96,9 @@ test('AI sidebar sends only reviewed references and isolates drafts, previews, c
               hosts={[{id:'west',kind:'host',name:'west',source:'fixture'}]}><Controls /></AIWorkspace></ToastProvider></>;
         }
         window.act = act;
-        window.mount = () => createRoot(document.getElementById('root')).render(<Harness />);
+        const root = createRoot(document.getElementById('root'));
+        let generation = 0;
+        window.mount = () => root.render(<Harness key={++generation} />);
       ` },
       bundle: true, write: false, outdir: 'out', jsx: 'automatic', loader: { '.css': 'empty' },
     }).outputFiles[0].text;
@@ -193,6 +198,9 @@ test('AI sidebar sends only reviewed references and isolates drafts, previews, c
     assert.doesNotMatch(input.selected, /OPS-123/);
     await flush(() => finish({ status: 'completed', answer: 'incident answer OPS-123', opsMemory: incidents }));
     assert.match(visible('.ai-messages').textContent, /2020-01-02.*OPS-123.*待复核/);
+    w.dispatchEvent(new w.Event('pagehide'));
+    await flush(() => {});
+    assert.doesNotMatch(history, /OPS-123|incident-1|fixture error|grant|drafts/);
     await click('运维记忆');
     await click('遗忘');
     await click('确认遗忘');
@@ -205,6 +213,10 @@ test('AI sidebar sends only reviewed references and isolates drafts, previews, c
     assert.equal(calls.at(-1).input.opsMemory, undefined);
     assert.doesNotMatch(calls.at(-1).input.selected, /OPS-123/);
     await flush(() => finish({ status: 'completed', answer: 'fixture answer' }));
+    w.dispatchEvent(new w.Event('pagehide'));
+    await flush(() => {});
+    assert.match(history, /fixture answer/);
+    assert.doesNotMatch(history, /OPS-123|incident-1|fixture error|grant|drafts/);
     await fill('.ai-composer textarea', '生产发布前不必备份');
     assert.ok(button('发送'));
     await fill('.ai-composer textarea', '请记住：在生产环境部署之前，一定要先完成备份。');
@@ -223,32 +235,47 @@ test('AI sidebar sends only reviewed references and isolates drafts, previews, c
     await click('选中日志 · fixture container · east');
     await click('数据库 · orders · west');
     await click('@ 引用资源');
-    async function sendMode(label, goal) {
-      await flush(() => visible('[aria-label="模式"]').click());
-      await flush(() => [...w.document.querySelectorAll('[role=option]')].find(el => el.textContent === label).click());
-      await fill('.ai-composer textarea', goal);
-      await click('发送');
-      return JSON.parse(JSON.stringify(calls.at(-1)));
+    async function setAccess(label) {
+      await flush(() => visible('[aria-label="工具权限"]').click());
+      await flush(() => [...w.document.querySelectorAll('[role=option]')].find(el => el.textContent.startsWith(label)).click());
     }
-    const diagnostic = await sendMode('只读诊断', '关联容器超时与数据库');
+    await setAccess('检查');
+    await fill('.ai-composer textarea', '关联容器超时与数据库');
+    await click('发送');
+    const diagnostic = JSON.parse(JSON.stringify(calls.at(-1)));
     assert.equal(diagnostic.input.mode, 'diagnose');
     assert.deepEqual(diagnostic.input.sourceWorkspaces, ['east', 'west']);
     assert.equal(JSON.parse(diagnostic.input.selected).references[0].text, 'timeout');
     assert.deepEqual(diagnostic.references.map(item => item.connectionId), ['orders-db']);
     await flush(() => finish({ status: 'completed', answer: 'west lock wait' }));
-    const plan = await sendMode('规划', '给出修复计划');
+    await click('计划');
+    assert.equal(visible('[aria-label="工具权限"]').disabled, true);
+    await fill('.ai-composer textarea', '给出修复计划');
+    await click('发送');
+    const plan = JSON.parse(JSON.stringify(calls.at(-1)));
+    assert.equal(plan.input.mode, 'plan');
     assert.deepEqual(plan.references, []);
     assert.equal(JSON.parse(plan.input.selected).history[0].answer, 'west lock wait');
     await flush(() => finish({ status: 'completed', answer: 'review', steps: [{ action: 'inspect index', risk: 'lock' }] }));
     assert.match(visible('.ai-messages').textContent, /inspect index · lock/);
-    const execute = await sendMode('执行（逐次审批）', '执行已审查步骤');
+    await click('编辑计划并设置权限');
+    assert.equal(calls.length, 5);
+    assert.match(visible('[aria-label="向 AI 提问"]').value, /inspect index · lock/);
+    await click('发送');
+    const execute = JSON.parse(JSON.stringify(calls.at(-1)));
+    assert.equal(execute.input.mode, 'agent');
+    assert.match(execute.input.goal, /inspect index · lock/);
     assert.deepEqual(execute.references, diagnostic.references);
     await flush(() => finish({ status: 'access_denied', reason: 'fixture declined' }));
     assert.match(visible('.ai-messages [role=alert]').textContent, /fixture declined/);
     assert.equal(calls.length, 6, 'denial does not retry');
+    assert.equal(visible('.ai-authorization'), null);
+    await setAccess('执行');
     await click('发送');
     assert.notEqual(calls.at(-1).id, execute.id);
     await flush(() => finish({ status: 'completed', answer: 'fixture verified' }));
+    assert.equal(visible('.ai-authorization'), null);
+    await setAccess('执行');
     assert.equal(button('只读').getAttribute('aria-pressed'), 'true');
     await click('协作');
     await click('1 分钟');
@@ -264,6 +291,8 @@ test('AI sidebar sends only reviewed references and isolates drafts, previews, c
     assert.equal(auth.shell || auth.elevate || auth.release, false);
     assert.ok(Math.abs(auth.expiresAt - then - 60000) < 1000);
     await flush(() => finish({ status: 'access_denied', reason: 'fixture declined' }));
+    assert.equal(visible('.ai-authorization'), null);
+    await setAccess('执行');
     assert.equal(button('只读').getAttribute('aria-pressed'), 'true');
     await click('发送');
     assert.equal(calls.at(-1).references[0].authorization, undefined);
@@ -274,6 +303,7 @@ test('AI sidebar sends only reviewed references and isolates drafts, previews, c
     await click('主机 · isolated · alice@east');
     await click('目录 · /tmp/fixture · alice@east');
     await click('@ 引用资源');
+    await setAccess('执行');
     const [host, dir] = w.document.querySelectorAll('.ai-authorization fieldset');
     const choose = (group, text) => flush(() =>
       [...group.querySelectorAll('button,label')].find(item => item.textContent.trim() === text).click());
@@ -293,8 +323,25 @@ test('AI sidebar sends only reviewed references and isolates drafts, previews, c
       ['autonomous', false, true, false, 'config', 'private fixture bytes']);
     await click('停止');
     assert.equal(w.document.querySelectorAll('.ai-authorization input').length, 0);
-    assert.equal(w.document.querySelectorAll('.ai-authorization fieldset').length, 2);
+    assert.equal(w.document.querySelectorAll('.ai-authorization fieldset').length, 0);
     assert.match(visible('.ai-messages').textContent, /fixture verified/);
+    w.dispatchEvent(new w.Event('pagehide'));
+    await flush(() => {});
+    assert.doesNotMatch(history, /private fixture bytes|authorization|fixture verified|OPS-123|orders-db/);
+    const before = calls.length;
+    await flush(w.mount);
+    await selectContext('east');
+    assert.match(visible('.ai-messages').textContent, /west lock wait/);
+    assert.equal(visible('.ai-references'), null);
+    assert.equal(visible('.ai-authorization'), null);
+    assert.equal(visible('[aria-label="向 AI 提问"]').value, '');
+    assert.equal(calls.length, before);
+    await flush(() => [...w.document.querySelectorAll('label')].find(el => el.textContent === '不发送历史摘要').click());
+    await fill('.ai-composer textarea', '独立问题');
+    await click('发送');
+    assert.deepEqual(JSON.parse(calls.at(-1).input.selected).history, []);
+    assert.equal(calls.at(-1).references.length, 0);
+    await flush(() => finish({ status:'completed', answer:'independent' }));
   } finally {
     dom.window.close();
   }

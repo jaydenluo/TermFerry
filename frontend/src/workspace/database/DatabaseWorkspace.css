@@ -117,6 +117,9 @@
 .db-open-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .db-mode-switch { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px; }
 .db-mode-switch [aria-pressed='true'] { color: var(--accent); background: var(--accent-soft); }
+.db-tool-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 1px; min-width: 0; }
+.db-tool-buttons::before { content: ''; height: 20px; margin: 0 4px 0 2px; border-inline-start: 1px solid var(--border); }
+.db-tool-buttons .db-grid-tool { min-width: auto; }
 .db-workspace-error { margin: 10px 14px 0; overflow-wrap: anywhere; }
 .db-message, .db-result-message { margin: 9px 12px; color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
 .db-result-message.alert { color: var(--danger); }
@@ -243,7 +246,10 @@
 .db-explorer { grid-template-columns: minmax(128px, 172px) minmax(0, 1fr); }
 .db-catalog-fields { display: grid; gap: 8px; padding: 10px 8px 5px; }
 .db-catalog-fields .field-label { color: var(--text-3); font-size: 11px; }
-.db-catalog-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; align-items: center; }
+.db-view-tabs .db-object-search {
+  width: clamp(100px, 24vw, 220px); max-width: 100%; min-width: 0; min-height: 27px; height: 27px;
+  margin-inline: 4px; font-size: 12px;
+}
 .db-catalog .alert { margin: 6px; overflow-wrap: anywhere; }
 .db-object { grid-template-columns: 12px minmax(0, 1fr); gap: 6px; padding: 5px; font: 12px var(--mono); }
 .db-object-icon { height: 9px; width: 11px; border: 1px solid currentColor; border-radius: 1px; color: var(--text-3); }
@@ -455,7 +461,6 @@
   .db-profiles, .db-catalog { max-height: 152px; border-right: 0; border-bottom: 1px solid var(--border); }
   .db-refresh-profiles { display: none; }
   .db-catalog-fields { display: flex; flex-wrap: wrap; align-items: end; }
-  .db-catalog-search { flex: 1 0 106px; }
   .db-form-grid { grid-template-columns: minmax(0, 1fr); }
 }
 

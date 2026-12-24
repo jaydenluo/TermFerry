@@ -65,3 +65,73 @@ func TestAgentNativeToolProtocol(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentLocalEvidenceSummaryBudget(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Tools  []any
+			Format struct {
+				Properties struct {
+					Evidence struct {
+						MaxItems int
+						Items    struct{ Enum []string }
+					}
+				}
+			}
+			Options struct {
+				Limit int `json:"num_predict"`
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		evidence := req.Format.Properties.Evidence
+		if req.Options.Limit != outputLimit || len(req.Tools) != 0 || evidence.MaxItems != 2 || strings.Join(evidence.Items.Enum, ",") != "E1,E2" {
+			t.Error("unbounded summary or unexpected tools")
+		}
+		fmt.Fprintln(w, `{"message":{"content":"fixture"},"done":true}`)
+	}))
+	defer server.Close()
+	cfg := Config{Provider: "ollama", Model: "test", BaseURL: server.URL, Tools: true}
+	meter := func(_, out int64) (func(Usage) error, error) {
+		if out != outputLimit {
+			t.Errorf("unexpected reservation: %d", out)
+		}
+		return func(Usage) error { return nil }, nil
+	}
+	turn, err := RunAgentTurn(t.Context(), cfg.WithDiagnosisSummary(2), "", "summarize", "{}", false, nil, nil, meter)
+	if err != nil || turn.Text != "fixture" {
+		t.Fatal(turn, err)
+	}
+}
+
+func TestAgentOllamaPlanSchema(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Tools  []json.RawMessage
+			Format struct {
+				Required   []string
+				Properties struct {
+					Steps struct {
+						MinItems, MaxItems int
+						Items              struct{ Required []string }
+					}
+				}
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		steps := body.Format.Properties.Steps
+		if len(body.Tools) != 0 || strings.Join(body.Format.Required, ",") != "answer,steps,remaining" || steps.MinItems != 1 || steps.MaxItems > 16 || strings.Join(steps.Items.Required, ",") != "action,risk" {
+			t.Error(body)
+		}
+		fmt.Fprintln(w, `{"message":{"content":"fixture"},"done":true}`)
+	}))
+	defer server.Close()
+	cfg := Config{Provider: "ollama", Model: "test", BaseURL: server.URL, Tools: true}
+	meter := func(_, out int64) (func(Usage) error, error) { return func(Usage) error { return nil }, nil }
+	if _, err := RunAgentTurn(t.Context(), cfg.WithPlanOutput(), "", "plan", "{}", false, nil, nil, meter); err != nil {
+		t.Fatal(err)
+	}
+}

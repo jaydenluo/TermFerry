@@ -99,7 +99,7 @@ func RestoreOverwriteBackup(ctx context.Context, source, target Tree, backup Ove
 		return err
 	}
 	defer target.Remove(temporary)
-	restoredDigest, err := digestFile(ctx, target, temporary)
+	restoredDigest, err := digestFile(ctx, target, temporary, backup.Bytes)
 	if err != nil {
 		return err
 	}

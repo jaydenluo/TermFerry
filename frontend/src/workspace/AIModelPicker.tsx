@@ -69,7 +69,7 @@ export function AIModelPicker({ models, selected, modelId, modelName, effort, di
       aria-expanded={open} aria-controls={open ? id : undefined} disabled={disabled}
       title={[!modelId && t('默认模型'), selected?.model, count > 0 && label].filter(Boolean).join(' · ')}
       onClick={() => !models.length && onSettings ? onSettings() : setExpanded(value => !value)}>
-      <span>{models.length ? name : t('配置 GPT')}</span>
+      <span>{models.length ? name : t('配置模型')}</span>
       {count > 0 && <span>{label}</span>}
     </button>
     {open && <div ref={panel} id={id} className="ai-model-card anchored-popup" role="group" aria-label={t('模型设置')}>
@@ -113,7 +113,7 @@ export function AIModelPicker({ models, selected, modelId, modelName, effort, di
             </svg>
           </button>
         </div>}
-        {catalogStatus && <small role="status" className="ai-catalog-status">{catalogStatus}</small>}
+        {refreshCatalog && <small role="status" className="ai-catalog-status">{catalogStatus || selected?.model}</small>}
     </div>}
   </div>;
 }

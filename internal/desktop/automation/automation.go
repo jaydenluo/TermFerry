@@ -14,6 +14,7 @@ type Automation struct {
 	dialogs     *native.Native
 	mcp         desktopMCP
 	agentMu     sync.Mutex
+	hostRuns    map[string]hostRun
 	agentRunID  string
 	agentCancel context.CancelFunc
 	agentTask   *service.AgentTask
@@ -42,6 +43,9 @@ func Close(a *Automation) {
 	a.agentMu.Lock()
 	if a.agentCancel != nil {
 		a.agentCancel()
+	}
+	for _, run := range a.hostRuns {
+		run.cancel()
 	}
 	a.agentMu.Unlock()
 	_ = a.SetMCPEnabled(false)

@@ -11,11 +11,12 @@ import type { ServerWithKeys } from '../types';
 export type SyncTask = Omit<filesync.Task, 'convertValues'>;
 export const newTask = (): SyncTask => ({
   id: '', name: '', left: { serverId: '', path: '' }, right: { serverId: '', path: '' },
-  direction: 'right', policy: 'update', transport: 'sftp', syncEmptyDirectories: false, include: '', exclude: '', lastRun: '', lastResult: '',
+  direction: 'right', policy: 'update', transport: 'auto', syncEmptyDirectories: false, include: '', exclude: '', lastRun: '', lastResult: '',
 });
 
 export function fileSyncTransportLabel(task: Pick<SyncTask, 'left' | 'right' | 'transport'>) {
   if (!task.left.serverId && !task.right.serverId) return '本机智能复制';
+  if (task.transport === 'auto') return '智能传输';
   if (task.transport === 'rsync') return 'rsync 差量传输';
   if (task.transport === 'direct') return '服务器直传';
   if (task.left.serverId && task.right.serverId) return 'SFTP 本机中转';
@@ -72,8 +73,10 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
   function editEndpoint(side: 'left' | 'right', endpoint: SyncTask['left']) {
     const next = { ...draft, [side]: endpoint };
     const bothRemote = next.left.serverId && next.right.serverId;
-    if ((!next.left.serverId && !next.right.serverId) || (next.transport === 'direct' && !bothRemote) || (next.transport === 'rsync' && bothRemote)) {
+    if (!next.left.serverId && !next.right.serverId) {
       next.transport = 'sftp';
+    } else if (bothLocal || (next.transport === 'direct' && !bothRemote) || (next.transport === 'rsync' && bothRemote)) {
+      next.transport = 'auto';
     }
     setDraft(next);
   }
@@ -193,6 +196,7 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
                 aria-describedby="sync-transport-help" disabled={!!pending}>
                 <div className="sync-choice-row">
                   {[
+                    { value: 'auto', label: '智能传输' },
                     { value: 'sftp', label: fileSyncTransportLabel({ ...draft, transport: 'sftp' }) },
                     { value: 'rsync', label: 'rsync 差量传输', reason: bothRemote ? t("rsync 差量传输要求至少一侧为本机目录。") : undefined },
                     { value: 'direct', label: '服务器直传（rsync）', reason: !bothRemote ? t("服务器直传要求左右两侧都选择远程服务器。") : undefined },
@@ -213,18 +217,20 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
                   ))}
                 </div>
                 <span className="field-hint" id="sync-transport-help">
-                  {transport === 'direct'
+                  {transport === 'auto'
+                    ? bothRemote
+                      ? t("同一服务器优先内部复制。跨服务器尝试用已有 SSH 密钥直传，不可用时自动通过本机中转。")
+                      : t("根据延迟和文件大小调整并发。同目录小文件可打包传输，大文件覆盖优先尝试 rsync，不可用时自动使用 SFTP。")
+                    : transport === 'direct'
                     ? t("适合两台远程主机之间同步。文件由源主机直接发到目标主机，已有文件可按数据块更新。两台主机都需安装 rsync 3.x，且源主机能用 SSH 密钥登录目标主机。")
                     : transport === 'rsync'
                       ? t("适合反复同步只改动一部分的大文件。目标侧已有文件时会复用相同的数据块，新文件会完整传输。本机与远程主机需安装 rsync 3.x，传输复用软件已认证的 SSH 连接。")
                       : t("适合日常同步，无需安装 rsync。大文件分块流水写入，多个小文件并行传输。两台远程主机之间的文件会经本机中转。")}
                 </span>
               </fieldset>
-              <div className="field-hint">
-                <p><strong>{t("常见场景推荐")}</strong></p>
-                <p>{t("本机 ↔ 服务器：日常同步推荐 SFTP 加速；大文件反复小幅修改时推荐 rsync 差量传输。")}</p>
-                <p>{t("服务器 ↔ 服务器：两端具备 rsync 和直连 SSH 密钥登录条件时推荐服务器直传；否则使用 SFTP 本机中转。")}</p>
-              </div>
+              {(transport === 'auto' || transport === 'sftp') && (
+                <p className="field-hint">{t("单向 SFTP 大文件传输中断后，可在本次会话中点「重试未完成项」续传。续传完成后会校验文件内容。")}</p>
+              )}
             </>}
           </section>
           <section className="sync-options" aria-labelledby="sync-filters-title">

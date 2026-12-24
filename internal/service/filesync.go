@@ -44,6 +44,7 @@ type syncPreview struct {
 }
 
 type fileSyncState struct {
+	meter      transferMeter
 	mu         sync.Mutex
 	preview    *syncPreview
 	progress   filesync.Progress
@@ -54,6 +55,7 @@ type fileSyncState struct {
 }
 
 type syncRetry struct {
+	resume    *filesync.ResumeSet
 	task      filesync.Task
 	directory string
 	paths     []string
@@ -65,6 +67,7 @@ type syncTree struct {
 	root     string
 	host     string
 	close    func()
+	rtt      time.Duration
 	endpoint filesync.RsyncEndpoint
 }
 
@@ -244,6 +247,7 @@ func (s *Service) openSyncTree(ctx context.Context, endpoint filesync.Endpoint, 
 		closeTree()
 		return nil, err
 	}
+	started := time.Now()
 	root, err := client.RealPath(path.Clean(endpoint.Path))
 	if err != nil {
 		closeTree()
@@ -259,7 +263,7 @@ func (s *Service) openSyncTree(ctx context.Context, endpoint filesync.Endpoint, 
 	}
 	// 主机密钥用于识别同一主机的不同已保存连接。
 	return &syncTree{
-		Tree: filesync.RemoteTree{Client: client, Root: root},
+		Tree: filesync.NewRemoteTree(client, root, conn), rtt: time.Since(started) / 2,
 		root: root, host: fingerprint, close: closeTree,
 		endpoint: filesync.RsyncEndpoint{Root: root, Host: server.Host, User: server.User, Port: server.Port, PublicKey: publicKey, Conn: conn},
 	}, nil
@@ -491,6 +495,10 @@ func (s *Service) saveSyncBaseline(id string, baseline *syncBaseline) error {
 
 // StartFileSync 执行预览中明确选中的文件变更。
 func (s *Service) StartFileSync(id string, selected []string, prompt AuthPrompt, decisions ...map[string]string) (filesync.Progress, error) {
+	return s.startSelectedSync(id, selected, prompt, nil, decisions...)
+}
+
+func (s *Service) startSelectedSync(id string, selected []string, prompt AuthPrompt, resume *filesync.ResumeSet, decisions ...map[string]string) (filesync.Progress, error) {
 	state := &s.fileSync
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -538,7 +546,7 @@ func (s *Service) StartFileSync(id string, selected []string, prompt AuthPrompt,
 		}
 		return -1
 	})
-	retry := &syncRetry{task: plan.task, remaining: map[string]string{}}
+	retry := &syncRetry{task: plan.task, resume: resume, remaining: map[string]string{}}
 	for _, change := range changes {
 		retry.remaining[change.Path] = change.Action
 	}
@@ -553,6 +561,10 @@ func (s *Service) startFileSyncRun(plan *syncPreview, changes []filesync.Change,
 	ctx, operation := filesync.NewOperation(0)
 	state.cancel = operation.Stop
 	state.transfer = operation
+	if retry.resume == nil {
+		retry.resume = new(filesync.ResumeSet)
+	}
+	state.meter = transferMeter{}
 	state.retry = retry
 	state.preview = nil
 	state.progress = progress
@@ -600,36 +612,61 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 			}
 			return "left"
 		}
-		transfers := map[string][]filesync.StagedTransfer{}
+
 		var backup filesync.BeforeOverwrite
 		if syncBackupEnabled(plan.task) {
 			destination := directions[sideFor(filesync.Change{})][1]
 			backup = s.saveFileSyncBackup(plan.task, state.progress.ID, destination)
 		}
-		workers := 4
-		transferCtx := filesync.WithoutPause(ctx)
+		now := time.Now()
+		state.mu.Lock()
+		state.meter = transferMeter{start: now, sample: now}
+		state.meter.pause(state.progress.Paused, now)
+		state.mu.Unlock()
+		method := func(label string) { state.mu.Lock(); state.progress.Method = label; state.mu.Unlock() }
+		var workers int
+		transferCtx := ctx
+		routes := map[string]*filesync.Route{}
+		alternate := map[string][2]*syncTree{}
 		if plan.task.Left.ServerID == "" && plan.task.Right.ServerID == "" {
+			method("local")
 			transferCtx, workers = filesync.WithLocalCopy(ctx, left.root, right.root, changes)
-		} else if plan.task.Transport == "rsync" || plan.task.Transport == "direct" {
-			workers = 2
-			for _, change := range changes {
-				side := sideFor(change)
-				if len(transfers[side]) != 0 || change.Action != "copy" && change.Action != "replace" {
-					continue
-				}
-				pair := directions[side]
-				copyFile, cleanup, err := filesync.NewRsyncTransfer(ctx, pair[0].endpoint, pair[1].endpoint, plan.task.Transport == "direct")
-				if err != nil {
-					return err
-				}
-				defer cleanup()
-				transfers[side] = []filesync.StagedTransfer{copyFile}
+		} else {
+			network := &filesync.NetworkPlan{RTT: left.rtt + right.rtt, Roots: syncTreeRoots(left, right), OnMethod: method,
+				OnStage:  func(n int64) { state.mu.Lock(); state.progress.Bytes += n; state.mu.Unlock() },
+				OnResume: func(n int64) { state.mu.Lock(); state.progress.Resumed += n; state.mu.Unlock() }}
+			if plan.baseline == nil {
+				network.Resume = retry.resume
 			}
-		} else if plan.task.Workers > 0 {
-			workers = min(16, plan.task.Workers)
+			transferCtx = filesync.WithNetwork(ctx, network)
+			workers = filesync.NetworkWorkers(changes, network.RTT)
+			sameServer := left.host != "" && left.host == right.host && syncHostIdentity(left) == syncHostIdentity(right)
+			for side, pair := range directions {
+				route := filesync.NewRoute(pair[0].endpoint, pair[1].endpoint, plan.task.Transport, sameServer, network)
+				defer route.Close()
+				routes[side] = route
+			}
+			if plan.task.Transport == "rsync" || plan.task.Transport == "direct" {
+				workers = 2
+			} else if plan.task.Workers > 0 {
+				workers = min(16, plan.task.Workers)
+			}
+			// Open a second authenticated path only on substantial, high-latency
+			// SFTP workloads, never just to copy a handful of files.
+			if workers > 1 && network.RTT >= 40*time.Millisecond && len(changes) >= 128 && (plan.task.Transport == "sftp" || (plan.task.Transport == "auto" && (left.host == "" || right.host == ""))) {
+				a, b := left, right
+				if extra := s.extraSyncTree(ctx, plan.task.Left, left); extra != nil {
+					a = extra
+					defer a.close()
+				}
+				if extra := s.extraSyncTree(ctx, plan.task.Right, right); extra != nil {
+					b = extra
+					defer b.close()
+				}
+				alternate = map[string][2]*syncTree{"left": {a, b}, "right": {b, a}}
+			}
 		}
-
-		apply := func(change filesync.Change) {
+		apply := func(change filesync.Change, useAlternate bool) {
 			if err := filesync.Checkpoint(ctx); err != nil {
 				return
 			}
@@ -638,6 +675,9 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 			state.mu.Unlock()
 			side := sideFor(change)
 			pair := directions[side]
+			if alt, ok := alternate[side]; useAlternate && ok {
+				pair = alt
+			}
 			onBytes := func(n int64) {
 				state.mu.Lock()
 				state.progress.Bytes += n
@@ -646,9 +686,9 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 			var synced map[string]string
 			var err error
 			if backup != nil && pair[1].endpoint.Conn != nil {
-				err = filesync.ApplyWithBackup(transferCtx, pair[0].Tree, pair[1].Tree, change, onBytes, backup, transfers[side]...)
+				err = filesync.ApplyWithBackup(transferCtx, pair[0].Tree, pair[1].Tree, change, onBytes, backup)
 			} else {
-				synced, err = filesync.ApplyResolved(transferCtx, pair[0].Tree, pair[1].Tree, change, onBytes, transfers[side]...)
+				synced, err = filesync.ApplyResolved(transferCtx, pair[0].Tree, pair[1].Tree, change, onBytes)
 			}
 			state.mu.Lock()
 			defer state.mu.Unlock()
@@ -673,25 +713,71 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 		if deleteFrom < 0 {
 			deleteFrom = len(changes)
 		}
+		type job struct {
+			change filesync.Change
+			batch  *sync.WaitGroup
+		}
+		jobs := make(chan job)
 		var pool sync.WaitGroup
-		jobs := make(chan filesync.Change)
-		pool.Go(func() {
-			defer close(jobs)
-			for _, change := range changes[:deleteFrom] {
-				select {
-				case jobs <- change:
-				case <-ctx.Done():
-					return
-				}
-			}
-		})
-		for range min(workers, deleteFrom) {
+		for index := range min(workers, deleteFrom) {
 			pool.Go(func() {
-				for change := range jobs {
-					apply(change)
+				for j := range jobs {
+					apply(j.change, index%2 != 0)
+					if j.batch != nil {
+						j.batch.Done()
+					}
 				}
 			})
 		}
+		// Bound staging to two batches and commit each member via Apply so
+		// backups, verification and conflict decisions are never bypassed.
+		var batches sync.WaitGroup
+		slots := make(chan struct{}, 2)
+		for pending := changes[:deleteFrom]; len(pending) > 0 && ctx.Err() == nil; {
+			side := sideFor(pending[0])
+			route := routes[side]
+			if route == nil {
+				jobs <- job{change: pending[0]}
+				pending = pending[1:]
+				continue
+			}
+			n := route.BatchSize(pending)
+			items := pending[:n]
+			pending = pending[n:]
+			if !route.NeedsStage(items) {
+				route.ReportStream(items[0])
+				for _, item := range items {
+					jobs <- job{change: item}
+				}
+				continue
+			}
+			slots <- struct{}{}
+			batches.Go(func() {
+				defer func() { <-slots }()
+				state.mu.Lock()
+				state.progress.Current = items[0].Path
+				state.mu.Unlock()
+				pair := directions[side]
+				ready, cleanup, err := route.Prepare(ctx, pair[0].Tree, pair[1].Tree, items)
+				defer cleanup()
+				if err != nil {
+					if ctx.Err() == nil {
+						state.mu.Lock()
+						state.progress.Errors = append(state.progress.Errors, fmt.Sprintf("%s: %v", items[0].Path, err))
+						state.mu.Unlock()
+					}
+					return
+				}
+				var batch sync.WaitGroup
+				for _, item := range ready {
+					batch.Add(1)
+					jobs <- job{change: item, batch: &batch}
+				}
+				batch.Wait()
+			})
+		}
+		batches.Wait()
+		close(jobs)
 		pool.Wait()
 		if err := ctx.Err(); err != nil {
 			return err
@@ -703,7 +789,7 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			apply(change)
+			apply(change, false)
 		}
 		return nil
 	})
@@ -720,6 +806,7 @@ func (s *Service) runFileSync(ctx context.Context, cancel context.CancelFunc, pl
 			state.progress.Errors = append(state.progress.Errors, "保存双向同步状态: "+err.Error())
 		}
 	}
+	state.meter.update(&state.progress, time.Now())
 	state.progress.State = "success"
 	if ctx.Err() != nil {
 		state.progress.State = "cancelled"
@@ -750,7 +837,14 @@ func (s *Service) FileSyncProgress() filesync.Progress {
 	state := &s.fileSync
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	if state.progress.State == "running" {
+		state.meter.update(&state.progress, time.Now())
+	}
 	snapshot := state.progress
+	if snapshot.Paused {
+		snapshot.Speed = 0
+		snapshot.ETA = 0
+	}
 	snapshot.Errors = slices.Clone(snapshot.Errors)
 	return snapshot
 }
@@ -776,6 +870,7 @@ func (s *Service) SetFileSyncPaused(comparison, paused bool) bool {
 	if state.transfer == nil || !state.transfer.SetPaused(paused) {
 		return false
 	}
+	state.meter.pause(paused, time.Now())
 	state.progress.Paused = paused
 	return true
 }
@@ -801,6 +896,7 @@ func (s *Service) RetryFileSync(id string, prompt AuthPrompt, scan func(filesync
 		return filesync.Progress{}, errors.New("没有可重试的同步任务")
 	}
 	task := state.retry.task
+	resume := state.retry.resume
 	if state.retry.isUpload() {
 		defer state.mu.Unlock()
 		if state.comparison != nil {
@@ -850,7 +946,7 @@ func (s *Service) RetryFileSync(id string, prompt AuthPrompt, scan func(filesync
 		}
 	}
 	if len(paths) > 0 {
-		return s.StartFileSync(plan.ID, paths, prompt)
+		return s.startSelectedSync(plan.ID, paths, prompt, resume)
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()

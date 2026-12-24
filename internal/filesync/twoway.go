@@ -25,9 +25,17 @@ func fileVersion(file stamp) *FileVersion {
 	return &FileVersion{Bytes: file.Size, Modified: file.Time.Format(time.RFC3339Nano)}
 }
 
-func digestFile(ctx context.Context, tree Tree, name string) (string, error) {
+func digestFile(ctx context.Context, tree Tree, name string, size int64) (string, error) {
 	if err := Checkpoint(ctx); err != nil {
 		return "", err
+	}
+	if remote, ok := tree.(RemoteTree); ok && size >= 256<<10 {
+		if digest, ok := remote.remoteHash(ctx, name); ok {
+			return digest, nil
+		}
+		if err := Checkpoint(ctx); err != nil {
+			return "", err
+		}
 	}
 	reader, err := tree.Open(name)
 	if err != nil {
@@ -52,7 +60,7 @@ func checkedDigest(ctx context.Context, tree Tree, name string, expected stamp) 
 	if !expected.Exists {
 		return "", nil
 	}
-	hash, err := digestFile(ctx, tree, name)
+	hash, err := digestFile(ctx, tree, name, expected.Size)
 	if err != nil {
 		return "", err
 	}

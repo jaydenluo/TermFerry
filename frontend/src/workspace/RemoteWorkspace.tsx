@@ -21,6 +21,7 @@ import type { Theme } from '../theme';
 import type { TerminalInjection, TerminalSplitDirection, TerminalStatus } from './TerminalPanel';
 import { ownSSH, releaseSSH } from "./database/DatabaseTunnel";
 import { readImagePreview, RemoteImagePreview } from './RemoteImagePreview';
+import MarkdownPreview from './MarkdownPreview';
 import './workspaceReconnect.css';
 import { referenceText, useAIReferences } from './AIWorkspace';
 import type { DiagnosticAction } from './diagnosticEvidence';
@@ -55,7 +56,6 @@ interface Props {
   connectRequest?: number;
   diagnosticRequest?: DiagnosticAction;
   commandDraft?: { workspaceId: string; text: string };
-  transferRequest?: { id: string };
   onWorkspaceConnectionChange(workspaceId?: string): void;
   onConnectionNeedsAttention(): void;
   pendingConnection?: { cancel(): void; edit(): void; ready(): void };
@@ -68,7 +68,7 @@ interface Props {
 
 type FileTab = {
   kind: 'file'; id: string; path: string; name: string; instance: symbol;
-  content: string; baseline: string; dirty: boolean; remoteChange?: string; imageSrc?: string;
+  content: string; baseline: string; dirty: boolean; remoteChange?: string; imageSrc?: string; markdownPreview?: boolean;
 };
 
 type Tab =
@@ -80,7 +80,11 @@ type SavedTab = Extract<Tab, { kind: 'terminal' }> | Pick<Extract<Tab, { kind: '
 async function readFileTab(workspaceId: string, tab: Extract<SavedTab, { kind: 'file' }>): Promise<Tab> {
   const imageSrc = await readImagePreview(workspaceId, tab.path);
   const baseline = imageSrc ? '' : await Workspace.ReadFile(workspaceId, tab.path);
-  return { ...tab, instance: Symbol(), content: editorText(baseline), baseline, imageSrc, dirty: false };
+  let markdownPreview = false;
+  if (!imageSrc && /\.(?:md|markdown)$/i.test(tab.path)) {
+    try { markdownPreview = localStorage.getItem('termferry.markdown-view.' + tab.path) === 'preview'; } catch { /* unavailable storage */ }
+  }
+  return { ...tab, instance: Symbol(), content: editorText(baseline), baseline, imageSrc, dirty: false, markdownPreview };
 }
 
 function editorText(content: string) {
@@ -198,7 +202,7 @@ function selectedTabOfKind(tabs: Tab[], kind: Tab['kind'], id: string) {
  */
 export default function RemoteWorkspace({
   active: workspaceVisible, server, login, takePassword, connectRequest, onConnectionNeedsAttention,
-  onWorkspaceConnectionChange, diagnosticRequest, transferRequest, commandDraft,
+  onWorkspaceConnectionChange, diagnosticRequest, commandDraft,
   theme, layout, onLayoutChange, pendingConnection, onConnected, onDefaultPathChange, onOpenContainers, onNotify,
   commandLibrary, onCommandLibraryChange, workspaceSidebarOpen, onWorkspaceSidebarVisibilityChange, onCreateSyncTask,
 }: Props) {
@@ -478,13 +482,6 @@ export default function RemoteWorkspace({
     setQuickCommand(previous => previous?.trim() ? previous + '\n' + commandDraft.text : commandDraft.text);
     requestAnimationFrame(() => quickInput.current?.focus());
   }, [workspaceActive, commandDraft, connectedWorkspaceId]);
-  const lastTransferRequest = useRef<typeof transferRequest>();
-  useEffect(() => {
-    if (!workspaceActive || !transferRequest || transferRequest === lastTransferRequest.current) return;
-    lastTransferRequest.current = transferRequest;
-    setSidebarTab('transfers');
-    onWorkspaceSidebarVisibilityChange(true);
-  }, [workspaceActive, transferRequest, onWorkspaceSidebarVisibilityChange]);
   const lastDiagnosticRequest = useRef<DiagnosticAction>();
   useEffect(() => {
     if (!workspaceActive || !diagnosticRequest || diagnosticRequest === lastDiagnosticRequest.current ||
@@ -686,6 +683,14 @@ export default function RemoteWorkspace({
       const edited = { ...tab, content, dirty: content !== editorText(tab.baseline) };
       return tab.remoteChange === undefined ? edited : applyRemoteContent(edited, tab.remoteChange);
     }));
+  };
+
+  const setMarkdownPreview = (id: string, preview: boolean) => {
+    setTabs(current => current.map(tab => tab.id === id && tab.kind === 'file' ? { ...tab, markdownPreview: preview } : tab));
+    const file = tabsRef.current.find(tab => tab.id === id);
+    if (file?.kind === 'file') {
+      try { localStorage.setItem('termferry.markdown-view.' + file.path, preview ? 'preview' : 'edit'); } catch { /* unavailable storage */ }
+    }
   };
 
   const addTerminal = (activate = true, pane = focusedPane) => {
@@ -1209,13 +1214,15 @@ export default function RemoteWorkspace({
                     path={activeFile.path} workspaceId={info.workspaceId} connected={connected}
                     onNavigate={(path, name) => openFile(path, name, activeFile.id)}
                     onClose={() => closeTab(activeFile.id)} />
-                ) : <Suspense fallback={<Loading />}>
+                ) : activeFile.markdownPreview ? <MarkdownPreview content={activeFile.content} /> : <Suspense fallback={<Loading />}>
                   <RemoteEditor
                     toolbar={editorTools}
                     theme={theme}
                     path={activeFile.path}
                     foldStorageKey={workspaceTabsKey(server.id, info) + '.folds.' + JSON.stringify(activeFile.path)}
                     content={activeFile.content}
+                    markdownPreview={activeFile.markdownPreview}
+                    onMarkdownPreviewChange={preview => setMarkdownPreview(activeFile.id, preview)}
                     onChange={(c) => updateFileContent(activeFile.id, c)}
                     onSave={() => void saveFile(activeFile)}
                     canSave={activeFile.dirty && activeFile.remoteChange === undefined && connected && !savingFileId}
@@ -1411,7 +1418,7 @@ export default function RemoteWorkspace({
           <WorkspaceMonitor workspaceId={info.workspaceId} host={info.host}
             diagnosticRequest={diagnosticRequest?.kind === 'monitor' && diagnosticRequest.workspaceId === info.workspaceId ? diagnosticRequest : undefined}
             active={connected && workspaceActive && sidebarTab === 'monitor'} hidden={sidebarTab !== 'monitor'} />
-          {sidebarTab === 'transfers' && <TransferQueuePanel active={workspaceActive} target={transferRequest} />}
+          {sidebarTab === 'transfers' && <TransferQueuePanel active={workspaceActive} />}
           <SponsorCard page={workspaceActive ? 'workspace' : undefined} />
         </aside>
       )}

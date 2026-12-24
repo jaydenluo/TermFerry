@@ -28,23 +28,23 @@ import (
 
 // Service 是应用服务总管。
 type Service struct {
-	teamIdentityMu          sync.Mutex
-	inspection              inspectionRuntime
-	models                  modelState
-	fileSync                fileSyncState
-	db                      *store.DB
-	keys                    *store.KeyRepo
-	servers                 *store.ServerRepo
-	bindings                *store.BindingRepo
-	auditRepo               *store.AuditRepo
-	logs                    *store.LogRepo
-	settings                *store.SettingRepo
-	userMu                  sync.Mutex
-	hostTrustMu             sync.Mutex
-	databaseProfileMu       sync.Mutex
-	directDatabaseWorkspace workspace
-	opsRuleMu               sync.Mutex
-	opsRulePreview          OpsReleaseBackupPreview
+	databaseComponentVersion string
+	teamIdentityMu           sync.Mutex
+	models                   modelState
+	fileSync                 fileSyncState
+	db                       *store.DB
+	keys                     *store.KeyRepo
+	servers                  *store.ServerRepo
+	bindings                 *store.BindingRepo
+	auditRepo                *store.AuditRepo
+	logs                     *store.LogRepo
+	settings                 *store.SettingRepo
+	userMu                   sync.Mutex
+	hostTrustMu              sync.Mutex
+	databaseProfileMu        sync.Mutex
+	directDatabaseWorkspace  workspace
+	opsRuleMu                sync.Mutex
+	opsRulePreview           OpsReleaseBackupPreview
 
 	keygen      *keygen.Manager
 	vault       vault.Vault
@@ -99,7 +99,7 @@ func New(dataDir string) (*Service, error) {
 	return newService(dataDir, false)
 }
 
-func newService(dataDir string, gptOnly bool) (*Service, error) {
+func newService(dataDir string, desktop bool) (*Service, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("创建数据目录失败: %w", err)
 	}
@@ -125,7 +125,7 @@ func newService(dataDir string, gptOnly bool) (*Service, error) {
 		return nil, fmt.Errorf("打开本地凭据库失败: %w", err)
 	}
 	s := &Service{
-		models:          modelState{gptOnly: gptOnly, keys: credentials.Namespace(vault.Model), probes: make(map[string]context.CancelFunc)},
+		models:          modelState{desktop: desktop, keys: credentials.Namespace(vault.Model), probes: make(map[string]context.CancelFunc)},
 		db:              db,
 		keys:            store.NewKeyRepo(db),
 		servers:         store.NewServerRepo(db),
@@ -148,6 +148,9 @@ func newService(dataDir string, gptOnly bool) (*Service, error) {
 		cancel:          map[string]bool{},
 		diagnosticSlots: make(chan struct{}, 4),
 	}
+	// Remove settings left by the retired inspection feature.
+	_ = s.settings.Delete("desktop_inspection_v1")
+	_ = s.settings.Delete("inspection_background_v1")
 	s.localProjects, err = db.LocalProjects()
 	if err != nil {
 		_ = db.Close()
@@ -183,7 +186,6 @@ func newService(dataDir string, gptOnly bool) (*Service, error) {
 
 // Close 关闭服务。
 func (s *Service) Close() error {
-	s.stopInspections()
 	s.closeModelTests()
 	s.wsMu.Lock()
 	s.tools.closed = true

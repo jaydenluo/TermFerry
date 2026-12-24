@@ -12,7 +12,6 @@ import (
 	"termferry/internal/desktop/codex"
 	"termferry/internal/desktop/containers"
 	"termferry/internal/desktop/database"
-	"termferry/internal/desktop/inspection"
 	"termferry/internal/desktop/native"
 	"termferry/internal/desktop/settings"
 	"termferry/internal/desktop/team"
@@ -28,7 +27,6 @@ type App struct {
 	*codex.Codex
 	*containers.Containers
 	*database.Database
-	*inspection.Inspection
 	*native.Native
 	*settings.Settings
 	*team.Team
@@ -46,7 +44,6 @@ func NewApp(svc *service.Service) *App {
 	a.Automation = automation.New(svc, ctx, a.Native)
 	a.Containers = containers.New(svc, ctx)
 	a.Database = database.New(svc, ctx, a.Native)
-	a.Inspection = inspection.New(svc, ctx)
 	a.Settings = settings.New(svc, ctx, appVersion())
 	a.Team = team.New(svc)
 	a.Workspace = workspace.New(svc, ctx, a.Codex.CancelCodexInstallation)
@@ -77,7 +74,6 @@ func (a *App) startup(ctx context.Context) {
 		}
 	})
 
-	inspection.Start(a.Inspection, ctx)
 	// 启动终端 WebSocket 服务（本地随机端口，供 xterm.js 连接）
 	if err := a.StartTerminalServer(); err != nil {
 		fmt.Fprintf(os.Stderr, "启动终端通道失败: %v\n", err)
@@ -89,7 +85,6 @@ func (a *App) shutdown(_ context.Context) {
 	settings.Close(a.Settings)
 	a.StopTerminalServer()
 	_ = a.svc.Close()
-	inspection.Close(a.Inspection)
 }
 
 func appVersion() string {

@@ -17,14 +17,17 @@ import (
 )
 
 type Config struct {
-	EffortLevels int `json:"effortLevels,omitempty"` // computed for the desktop picker only
-	effort       string
-	ID           string `json:"id"`
-	Provider     string `json:"provider"`
-	BaseURL      string `json:"baseUrl"`
-	Model        string `json:"model"`
-	HasKey       bool   `json:"hasKey"`
-	Tools        bool   `json:"tools"`
+	EffortLevels    int `json:"effortLevels,omitempty"` // computed for the desktop picker only
+	effort          string
+	ID              string `json:"id"`
+	Provider        string `json:"provider"`
+	BaseURL         string `json:"baseUrl"`
+	Model           string `json:"model"`
+	HasKey          bool   `json:"hasKey"`
+	Tools           bool   `json:"tools"`
+	maxOutput       int
+	summaryEvidence int
+	planOutput      bool
 }
 
 func (c Config) Validate() error {
@@ -171,16 +174,48 @@ func requestMessages(ctx context.Context, cfg Config, key string, messages []obj
 		payload["tools"] = []object{definition}
 	}
 	if meter != nil {
+		limit := cfg.outputTokenLimit()
 		switch cfg.Provider {
 		case "ollama":
-			payload["options"] = object{"num_predict": outputLimit}
+			payload["options"] = object{"num_predict": limit}
+			if cfg.planOutput {
+				field := object{"type": "string", "minLength": 1}
+				payload["options"] = object{"num_predict": limit, "temperature": 0}
+				payload["format"] = object{
+					"type": "object", "additionalProperties": false,
+					"properties": object{
+						"answer": field,
+						"steps": object{"type": "array", "minItems": 1, "maxItems": 12, "items": object{
+							"type": "object", "additionalProperties": false, "required": []string{"action", "risk"},
+							"properties": object{"action": field, "risk": field},
+						}},
+						"remaining": object{"type": "array", "maxItems": 4, "items": field},
+					},
+					"required": []string{"answer", "steps", "remaining"},
+				}
+			} else if cfg.summaryEvidence > 0 {
+				payload["options"] = object{"num_predict": limit, "temperature": 0, "repeat_penalty": 1.1}
+				ids := make([]string, cfg.summaryEvidence)
+				for i := range ids {
+					ids[i] = fmt.Sprintf("E%d", i+1)
+				}
+				payload["format"] = object{
+					"type": "object", "additionalProperties": false,
+					"properties": object{
+						"answer":    object{"type": "string", "minLength": 1},
+						"evidence":  object{"type": "array", "minItems": 1, "maxItems": len(ids), "items": object{"type": "string", "enum": ids}},
+						"remaining": object{"type": "array", "maxItems": 4, "items": object{"type": "string"}},
+					},
+					"required": []string{"answer", "evidence", "remaining"},
+				}
+			}
 		case "anthropic":
-			payload["max_tokens"] = outputLimit
+			payload["max_tokens"] = limit
 		case "openai":
-			payload["max_completion_tokens"] = outputLimit
+			payload["max_completion_tokens"] = limit
 			payload["stream_options"] = object{"include_usage": true}
 		default:
-			payload["max_tokens"] = outputLimit
+			payload["max_tokens"] = limit
 			payload["stream_options"] = object{"include_usage": true}
 		}
 	}
@@ -204,7 +239,7 @@ func requestMessages(ctx context.Context, cfg Config, key string, messages []obj
 	}
 	if meter != nil {
 		// Reserve one token per encoded byte plus framing, and the enforced generation cap.
-		finish, e := meter(int64(len(body))+128, outputLimit)
+		finish, e := meter(int64(len(body))+128, int64(cfg.outputTokenLimit()))
 		if e != nil {
 			return response{}, e
 		}

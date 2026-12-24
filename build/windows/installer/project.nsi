@@ -121,12 +121,14 @@ Section
     !insertmacro wails.associateFiles
     !insertmacro wails.associateCustomProtocols
 
+    ExecWait '"$INSTDIR\${PRODUCT_EXECUTABLE}" --install-paste-menu' $0
     !insertmacro wails.writeUninstaller
 SectionEnd
 
 Section "uninstall"
     !insertmacro wails.setShellContext
 
+    ExecWait '"$INSTDIR\${PRODUCT_EXECUTABLE}" --uninstall-paste-menu' $0
     RMDir /r "$AppData\${PRODUCT_EXECUTABLE}" # Remove the WebView2 DataPath
 
     RMDir /r $INSTDIR

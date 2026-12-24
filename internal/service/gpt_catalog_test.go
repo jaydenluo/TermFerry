@@ -13,7 +13,7 @@ import (
 
 func TestDiscoverGPTModels(t *testing.T) {
 	svc, _ := modelFixture(t)
-	svc.models.gptOnly = true
+	svc.models.desktop = true
 	authHeaders := make(chan string, 3)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
@@ -54,5 +54,24 @@ func TestDiscoverGPTModels(t *testing.T) {
 	draft.BaseURL = remote.URL + "/other"
 	if _, err := svc.DiscoverGPTModels(t.Context(), draft, "", true); !errors.Is(err, errModelKey) {
 		t.Fatalf("changed endpoint should reject the saved key: %v", err)
+	}
+}
+
+func TestDiscoverOllamaModelsOnDesktop(t *testing.T) {
+	svc, _ := modelFixture(t)
+	svc.models.desktop = true
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/tags" {
+			t.Errorf("unexpected Ollama catalog path %s", r.URL.Path)
+		}
+		fmt.Fprint(w, `{"models":[{"name":"qwen2.5:1.5b"},{"name":"llama3.2:3b"}]}`)
+	}))
+	defer server.Close()
+	models, err := svc.DiscoverGPTModels(t.Context(), aimodel.Config{Provider: "ollama", BaseURL: server.URL, Model: "qwen2.5:1.5b"}, "", false)
+	if err != nil || !slices.Equal(models, []string{"llama3.2:3b", "qwen2.5:1.5b"}) {
+		t.Fatalf("unexpected Ollama models: %v, %v", models, err)
+	}
+	if _, err := svc.SaveAIModel(aimodel.Config{Provider: "ollama", BaseURL: server.URL, Model: "qwen2.5:1.5b"}, "", false); err != nil {
+		t.Fatalf("desktop Ollama model was rejected: %v", err)
 	}
 }

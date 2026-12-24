@@ -19,12 +19,19 @@ func FetchModelIDs(ctx context.Context, cfg Config, key string) ([]string, error
 	}
 	client := cfg.httpClient()
 	client.Timeout = 12 * time.Second
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cfg.BaseURL, "/")+"/models", nil)
+	path := "/models"
+	if cfg.Provider == "ollama" {
+		path = "/api/tags"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cfg.BaseURL, "/")+path, nil)
 	if err != nil {
 		return nil, errors.New("模型地址无效")
 	}
 	req.Header.Set("Accept", "application/json")
-	if key != "" {
+	if cfg.Provider == "anthropic" {
+		req.Header.Set("x-api-key", key)
+		req.Header.Set("anthropic-version", "2023-06-01")
+	} else if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	res, err := client.Do(req)
@@ -49,14 +56,20 @@ func FetchModelIDs(ctx context.Context, cfg Config, key string) ([]string, error
 		Data []struct {
 			ID string `json:"id"`
 		} `json:"data"`
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || len(body) > limit || json.Unmarshal(body, &result) != nil || result.Data == nil {
+	if err != nil || len(body) > limit || json.Unmarshal(body, &result) != nil || result.Data == nil && result.Models == nil {
 		return nil, errors.New("模型列表响应格式无效")
 	}
 	ids := make([]string, 0, len(result.Data))
 	for _, entry := range result.Data {
 		ids = append(ids, entry.ID)
+	}
+	for _, entry := range result.Models {
+		ids = append(ids, entry.Name)
 	}
 	return ids, nil
 }

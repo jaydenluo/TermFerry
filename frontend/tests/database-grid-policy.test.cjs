@@ -47,8 +47,8 @@ test('catalog keyboard navigation, recent objects, structure pages, read-only an
   assert.match(get('.db-page-info').textContent, /12 毫秒/);
   await click('最近');
   assert.equal(get('.db-object').textContent, 'items');
-  const search = get('.db-catalog-search input');
-  await act(() => search.dispatchEvent(new w.KeyboardEvent('keydown', {bubbles:true, key:'ArrowDown'})));
+  const group = get('.db-object-list summary');
+  await act(() => group.dispatchEvent(new w.KeyboardEvent('keydown', {bubbles:true, key:'ArrowDown'})));
   assert.equal(w.document.activeElement, get('.db-object'));
   await act(() => w.document.activeElement.click());
   assert.equal(w.opened, 'items');

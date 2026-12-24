@@ -14,6 +14,9 @@ import (
 )
 
 func (s *Service) RunAgentTask(ctx context.Context, task *AgentTask, in AgentInput, session *ToolSession, handles []string, update func(AgentUpdate)) (AgentRunResult, error) {
+	if original := task.Input(); original.Workflow != in.Workflow || in.Workflow != "" && (original.Selected != in.Selected || original.Mode != in.Mode || original.Goal != in.Goal) {
+		return AgentRunResult{}, errAgentInput
+	}
 	if err := task.reconcile(ctx, session, handles); err != nil {
 		return AgentRunResult{}, err
 	}
@@ -21,7 +24,7 @@ func (s *Service) RunAgentTask(ctx context.Context, task *AgentTask, in AgentInp
 		return AgentRunResult{}, nil
 	}
 	return s.runAgent(context.WithValue(ctx, agentTaskContextKey{}, task), in, session, handles,
-		agentLimits{5 * time.Minute, 90 * time.Second, 45 * time.Second}, update)
+		limitsForAgent(in), update)
 }
 
 func (t *AgentTask) reconcile(ctx context.Context, session *ToolSession, handles []string) error {
@@ -166,6 +169,9 @@ func (session *ToolSession) reconcileAgentStep(ctx context.Context, entry AgentT
 		}
 	} else {
 		return "unknown", nil, ErrToolRecoveryRequired
+	}
+	if entry.Name == "files.release" {
+		observed.changeState = "verified"
 	}
 	id := ""
 	evidence := makeAgentEvidence(id, "", action, observed, target.ToolResource)

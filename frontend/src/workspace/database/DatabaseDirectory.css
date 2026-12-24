@@ -160,8 +160,6 @@
 .db-catalog-toolbar, .db-catalog-actions { display: flex; align-items: center; }
 .db-catalog-toolbar { justify-content: space-between; gap: 3px; flex-wrap: wrap; }
 .db-catalog-toolbar .db-catalog-views button { flex: none; padding-inline: 4px; }
-.db-directory-catalog .db-catalog-search { display: block; min-width: 0; margin: 2px 0 0; }
-.db-directory-catalog .db-catalog-search[hidden] { display: none; }
 .db-directory-catalog .db-object-list { padding: 0; }
 .db-directory-catalog .db-object-list summary { font-size: 12px; }
 @media (max-width: 700px) {

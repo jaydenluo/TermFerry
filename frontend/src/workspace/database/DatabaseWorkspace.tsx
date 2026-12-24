@@ -27,6 +27,7 @@ import DatabaseProfileForm, { newDatabaseProfile } from './DatabaseProfileForm';
 import PasswordToggle from '../../components/PasswordToggle';
 import { databaseEnvironment } from './DatabaseEnvironment';
 import { CloseQueryDialog, databaseTabLabel, WorkspaceTabs, type WorkspaceTabItem } from './DatabaseTabs';
+import { GridTool, GridToolIcon } from './DatabaseGridTools';
 import type { DatabaseTab, QueryTab, QueryTransaction, TableTarget } from './DatabaseTabs';
 import type { ConnectedDatabaseWorkspace, DatabaseConnectionServer, DatabasePageRequest, DockerDatabaseRequest, OpenDatabaseEndpoint } from './types';
 import { databaseEngines, directDatabaseWorkspaceId, isLocalDatabase } from './types';
@@ -37,6 +38,10 @@ const toolLabels = {
   doris: 'Doris 导入', backup: '备份与恢复', space: '空间统计', cleanup: '历史数据清理',
 };
 type Tool = keyof typeof toolLabels;
+const toolIcons: Record<Tool, 'plan' | 'refresh' | 'import' | 'history' | 'export' | 'copy' | 'inspector' | 'remove'> = {
+  compare: 'plan', sync: 'refresh', cross: 'import', cdc: 'history', doris: 'export',
+  backup: 'copy', space: 'inspector', cleanup: 'remove',
+};
 type OpenSession = { started: number; workspaceId: string; profileId: string; info: service.DatabaseConnectionInfo; version?: number };
 
 function tableTabId({ connectionId, database, schema, table }: TableTarget) {
@@ -118,7 +123,6 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
   const nextDraft = useRef(0);
   const lastDockerRequest = useRef<DockerDatabaseRequest>();
   const lastPageRequest = useRef<{ request: DatabasePageRequest; workspaceId: string }>();
-  const [backupHistoryRequest, setBackupHistoryRequest] = useState<Extract<DatabasePageRequest, { action: 'backup-history' }>>();
   const currentWorkspace = useRef<string>();
   const currentConnectionVersions = useRef(connectionVersions);
   const reportEndpoints = useRef(onDatabaseEndpointsChange);
@@ -467,14 +471,6 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
   useEffect(() => {
     if (!active || !connected || busy || !pageRequest || (lastPageRequest.current?.request === pageRequest &&
       lastPageRequest.current.workspaceId === workspaceId)) return;
-    if ('action' in pageRequest && pageRequest.action === 'backup-history') {
-      lastPageRequest.current = { request: pageRequest, workspaceId };
-      setOpenTools(current => current.includes('backup') ? current : [...current, 'backup']);
-      setCatalogBackup(undefined);
-      setBackupHistoryRequest(pageRequest);
-      setMode('backup');
-      return;
-    }
     if ('action' in pageRequest && pageRequest.action === 'diagnostic') {
       const action = pageRequest.target;
       const endpoint = action.kind === 'compare' ? action.source : action.endpoint;
@@ -566,8 +562,15 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
     <header className="db-workspace-head db-compact-head">
       <div className="db-toolbar-slot" ref={setToolbar} />
       <div className="db-mode-switch" role="group" aria-label={t('数据库视图')}>
-        {mode !== 'browse' && <button className="btn btn-sm btn-ghost" type="button"
-          onClick={() => setMode('browse')}>{t('浏览数据库')}</button>}
+        {mode !== 'browse' && <GridTool icon="open" text label={t('浏览数据库')}
+          onClick={() => setMode('browse')} />}
+        <div className="db-tool-buttons" role="group" aria-label={t('数据库工具')}>
+          {(Object.keys(toolLabels) as Tool[])
+            .filter(tool => tool !== 'cdc' || visited.cdc || databaseWorkspaces.some(entry => entry.endpoints.some(endpoint => endpoint.engine === 'mysql')))
+            .filter(tool => tool !== 'doris' || visited.doris || databaseWorkspaces.some(entry => entry.endpoints.some(endpoint => endpoint.engine === 'doris')))
+            .map(tool => <GridTool key={tool} icon={toolIcons[tool]} text label={t(toolLabels[tool])}
+              aria-pressed={mode === tool} disabled={!currentSession && !running[tool]} onClick={() => openTool(tool)} />)}
+        </div>
         <Dropdown aria-label={t('工具')} value="browse" onValueChange={(value) => openTool(value as Tool)}>
           <option value="browse" disabled>{t('工具')}</option>
           <option value="group-transfer" disabled>{t('比较与迁移')}</option>
@@ -583,12 +586,12 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
           <option value="space">{t('空间统计')}</option>
           <option value="cleanup">{t('历史数据清理')}</option>
         </Dropdown>
-        {!!openTools.length && <ActionMenu label={t('工具作业') + (openTools.some(tool => running[tool]) ? ' · ' + openTools.filter(tool => running[tool]).length : '')}>
+        {!!openTools.length && <ActionMenu icon={<GridToolIcon icon="history" />} label={t('工具作业') + (openTools.some(tool => running[tool]) ? ' · ' + openTools.filter(tool => running[tool]).length : '')}>
           {openTools.map(tool => <button key={tool} type="button" onClick={() => {
             const owner = toolProfile(tool).profile;
             if (owner) select(owner.id);
             setMode(tool);
-          }}>{t(toolLabels[tool])} · {t(running[tool] ? '运行中' : '空闲')}</button>)}
+          }}><GridToolIcon icon={toolIcons[tool]} /><span>{t(toolLabels[tool])} · {t(running[tool] ? '运行中' : '空闲')}</span></button>)}
         </ActionMenu>}
       </div>
     </header>
@@ -626,7 +629,7 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
         <ToolActivity.Provider value={reportTool}>
         {visited.backup && <DatabaseBackupPanel workspaceId={workspaceId} active={active && mode === 'backup'}
           visible={mode === 'backup'} profile={backup.profile} connection={nativeBackupConnection}
-          historyRequest={backupHistoryRequest} transfer={catalogBackup}
+          transfer={catalogBackup}
           onBrowse={() => setMode('browse')} />}
         {visited.compare && <div className="db-tool-panel" hidden={mode !== 'compare'}>
           <DatabaseComparePanel key={diagnosticComparisonRevision} initial={diagnosticComparison} workspaces={databaseWorkspaces} workspaceId={workspaceId} profileId={toolOwners.compare ?? ''}
@@ -663,7 +666,8 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
           {!currentSession && <div className="db-connection-state">
             {busy ? <div className="workspace-connecting db-connecting" role="status">
               <span className="workspace-connecting-icon" aria-hidden="true" />
-              <span className="workspace-connecting-text">{t('正在连接…')}</span>
+              <span className="workspace-connecting-text">{t(selected.engine === 'duckdb' || selected.engine === 'clickhouse'
+                ? '正在连接，首次使用时会下载组件…' : '正在连接…')}</span>
             </div> : <form className="db-open-form" onSubmit={connect}>
               {!isLocalDatabase(selected.engine) && !selected.hasPassword && <div className="field">
                 <label className="field-label" htmlFor={passwordInputId}>{t('数据库密码')}</label>

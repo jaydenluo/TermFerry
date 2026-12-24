@@ -98,6 +98,10 @@ func OpenStreamOn(conn *ssh.Client, opts StreamOptions) (*StreamSession, error) 
 		ssh.TTY_OP_ISPEED: 14400,
 		ssh.TTY_OP_OSPEED: 14400,
 	}
+	// Tell color-aware CLI programs that the workbench supports the full ANSI palette.
+	// This enables their normal output highlighting without rewriting command output.
+	_ = session.Setenv("TERM", term)
+	_ = session.Setenv("COLORTERM", "truecolor")
 	if err := session.RequestPty(term, rows, cols, modes); err != nil {
 		_ = session.Close()
 		return nil, fmt.Errorf("申请伪终端失败: %w", err)

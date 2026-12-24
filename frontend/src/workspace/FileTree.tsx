@@ -357,7 +357,7 @@ export default function FileTree({
     });
   };
 
-  // 双击和 Enter 共用打开规则。
+  // Enter 切换目录或打开文件，文件双击沿用相同的类型检查。
   const activate = (node: TreeNode) => {
     if (node.isDir) {
       void toggle(node);
@@ -722,9 +722,16 @@ export default function FileTree({
             event.currentTarget.focus({ preventScroll: true });
             const modified = event.metaKey || event.ctrlKey;
             selectNode(node, event.shiftKey ? 'range' : modified ? 'toggle' : 'single');
+            if (node.isDir && !isLoading && event.detail <= 1 && !modified && !event.shiftKey && !event.altKey) {
+              void toggle(node);
+            }
           }}
           onDoubleClick={(event) => {
-            if (!event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) activate(node);
+            if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+            if (!node.isDir) return activate(node);
+            // The first click may have collapsed a previously open directory.
+            if (!isOpen && !isLoading) void toggle(node);
+            onTerminalDirectory(node.path, !hasTerminal);
           }}
           onContextMenu={(event) => {
             if (!selected) selectNode(node, 'single');
@@ -733,7 +740,8 @@ export default function FileTree({
           }}
           title={`${node.path}${node.isDir ? '' : `　${fmtSize(node.size)}　${node.modTime}`}`}
         >
-          <span className={`tree-caret ${node.isDir ? '' : 'hidden'}`}>
+          <span className={`tree-caret ${node.isDir ? '' : 'hidden'}`}
+            onDoubleClick={(event) => event.stopPropagation()}>
             {isLoading ? <span className="tree-spinner" /> : <TreeCaretIcon open={isOpen} />}
           </span>
           <span className={`tree-icon ${node.isDir ? 'dir' : 'file'}`}>

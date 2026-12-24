@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>TermFerry</title>
+  <link rel="stylesheet" href="paste.css">
+  <script defer src="paste.js"></script>
+</head>
+<body>
+  <header>
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M9 6H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4M9 14 20 3m-8 0h8v8"/>
+    </svg>
+    <h1 id="title" role="status">TermFerry</h1>
+    <strong id="percent"></strong>
+  </header>
+  <div id="source" class="path"></div>
+  <div id="to" class="path"></div>
+  <main>
+    <section id="normal">
+      <progress id="bar" max="100"></progress>
+      <div class="row"><span id="count"></span><span id="sizes"></span></div>
+      <div class="row"><span class="path" id="current"></span><span id="speed"></span></div>
+    </section>
+    <section id="question" hidden>
+      <div class="row"><span id="fromLabel"></span><span id="incoming"></span></div>
+      <div class="row"><span id="oldLabel"></span><span id="existing"></span></div>
+      <label><input id="all" type="checkbox"><span id="allLabel"></span></label>
+    </section>
+    <div id="errors" role="alert"></div>
+  </main>
+  <footer id="controls" hidden>
+    <button id="open"></button>
+    <button id="cancel"></button>
+    <i></i>
+    <button id="pause"></button>
+    <button id="skip"></button>
+    <button id="newer"></button>
+    <button id="replace"></button>
+    <button id="retry" class="primary"></button>
+    <button id="close"></button>
+  </footer>
+</body>
+</html>

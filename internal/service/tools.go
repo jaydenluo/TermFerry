@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -46,9 +47,10 @@ type ToolOutput struct {
 type ToolTextFragments []string
 
 type ToolResult struct {
-	Status    ToolStatus   `json:"status"`
-	Source    ToolResource `json:"source"`
-	StartedAt time.Time    `json:"startedAt"`
+	changeState string
+	Status      ToolStatus   `json:"status"`
+	Source      ToolResource `json:"source"`
+	StartedAt   time.Time    `json:"startedAt"`
 	ToolOutput
 	Err error `json:"-"`
 	// Preserve the data policy at collection time for later model turns.
@@ -77,6 +79,7 @@ type ToolTarget struct {
 type toolExecution func(context.Context, ToolTarget) (ToolOutput, error)
 
 type registeredTool struct {
+	parameters    map[string]any
 	kind          string
 	peerKind      string
 	readPeer      bool
@@ -140,6 +143,7 @@ func registerPairedTool[P any](
 		s.tools.registry = make(map[string]registeredTool)
 	}
 	s.tools.registry[name] = registeredTool{
+		parameters:    parameterSchema(reflect.TypeFor[P](), 0),
 		kind:          kind,
 		peerKind:      peerKind,
 		need:          need,
@@ -321,6 +325,7 @@ func (s *Service) auditToolEvent(caller toolCaller, request ToolRequest, callID 
 func (session *ToolSession) run(ctx, executionCtx context.Context, state *toolSessionState, id string, request ToolRequest, target ToolTarget, execute toolExecution, tool registeredTool, done chan<- ToolResult) {
 	s := session.service
 	result := ToolResult{Source: target.ToolResource}
+	var changeState string
 	s.wsMu.Lock()
 	call := state.calls[id]
 	now := time.Now()
@@ -339,7 +344,7 @@ func (session *ToolSession) run(ctx, executionCtx context.Context, state *toolSe
 			// Arbitrary processes use interactive approvals and have no automatic rollback.
 			result.ToolOutput, result.Err = execute(executionCtx, target)
 		} else if tool.need&changePermissions != 0 {
-			result.ToolOutput, result.Err = session.executeChange(executionCtx, state, id, request, target, execute, tool)
+			result.ToolOutput, result.Err = session.executeChange(executionCtx, state, id, request, target, execute, tool, &changeState)
 		} else {
 			if result.Err = agentStepBoundary(executionCtx); result.Err == nil {
 				result.ToolOutput, result.Err = execute(executionCtx, target)
@@ -386,6 +391,7 @@ func (session *ToolSession) run(ctx, executionCtx context.Context, state *toolSe
 	} else {
 		result.Status = ToolSucceeded
 	}
+	result.changeState = changeState
 	auditResult := model.ResultSuccess
 	switch result.Status {
 	case ToolCanceled:

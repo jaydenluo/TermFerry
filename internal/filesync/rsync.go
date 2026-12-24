@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -35,6 +36,24 @@ var syncHostPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
 
 // NewRsyncTransfer 创建本机 rsync 或源服务器直传的传输函数。
 func NewRsyncTransfer(ctx context.Context, source, target RsyncEndpoint, direct bool) (StagedTransfer, func(), error) {
+	run, cleanup, err := newRsyncRunner(ctx, source, target, direct)
+	if err != nil {
+		return nil, cleanup, err
+	}
+	return func(ctx context.Context, name, temp string, exists bool) error {
+		return run(ctx, name, temp, exists, nil, nil)
+	}, cleanup, nil
+}
+
+type rsyncRunner func(context.Context, string, string, bool, []string, io.Writer) error
+
+func rsyncFileList(names []string) io.Reader {
+	if len(names) == 0 {
+		return nil
+	}
+	return strings.NewReader("./" + strings.Join(names, "\x00./") + "\x00")
+}
+func newRsyncRunner(ctx context.Context, source, target RsyncEndpoint, direct bool) (rsyncRunner, func(), error) {
 	cleanup := func() {}
 	if direct {
 		if source.Conn == nil || target.Conn == nil {
@@ -47,10 +66,19 @@ func NewRsyncTransfer(ctx context.Context, source, target RsyncEndpoint, direct 
 		if err := runRemote(ctx, source.Conn, "rsync --version"); err != nil {
 			return nil, cleanup, fmt.Errorf("源主机需要可执行的 rsync: %w", err)
 		}
-		return func(ctx context.Context, name, temp string, exists bool) error {
+		return func(ctx context.Context, name, temp string, exists bool, names []string, progress io.Writer) error {
 			left := path.Join(source.Root, name)
+			if len(names) > 0 {
+				left = path.Dir(left) + "/"
+			}
 			right := remoteArg(target, path.Dir(path.Join(target.Root, temp))+"/")
 			args := rsyncArgs(left, right, path.Dir(path.Join(target.Root, name)), exists, true)
+			if len(names) > 0 {
+				args = append([]string{"--from0", "--files-from=-"}, args...)
+			}
+			if progress != nil {
+				args = append([]string{"--progress"}, args...)
+			}
 			rsh, err := remoteShell("TERM_FERRY_KNOWN_HOSTS", target)
 			if err != nil {
 				return err
@@ -62,7 +90,7 @@ func NewRsyncTransfer(ctx context.Context, source, target RsyncEndpoint, direct 
 				"trap 'rm -f \"$tf_dir/known_hosts\"; rmdir \"$tf_dir\"' EXIT; " +
 				"printf '%s\\n' " + shellQuote(known) + " > \"$tf_dir/known_hosts\" || exit 1; " +
 				"rsync " + shellWords(args[:len(args)-3]) + " -e " + quotedRSH + " -- " + shellWords(args[len(args)-2:])
-			if err := runRemote(ctx, source.Conn, script); err != nil {
+			if err := runRemoteInput(ctx, source.Conn, script, rsyncFileList(names), progress); err != nil {
 				return fmt.Errorf("服务器直传失败，请检查两端 rsync 以及源主机到目标主机的 SSH 密钥登录: %w", err)
 			}
 			return nil
@@ -118,8 +146,11 @@ func NewRsyncTransfer(ctx context.Context, source, target RsyncEndpoint, direct 
 			return nil, func() {}, err
 		}
 	}
-	return func(ctx context.Context, name, temp string, exists bool) error {
+	return func(ctx context.Context, name, temp string, exists bool, names []string, progress io.Writer) error {
 		left := joinRsyncPath(source, name)
+		if len(names) > 0 {
+			left = joinRsyncPath(source, path.Dir(name)) + "/"
+		}
 		right := joinRsyncPath(target, path.Dir(temp)) + "/"
 		basis := joinRsyncPath(target, path.Dir(name))
 		if source.Conn != nil {
@@ -129,13 +160,23 @@ func NewRsyncTransfer(ctx context.Context, source, target RsyncEndpoint, direct 
 			right = remoteArg(target, right)
 		}
 		args := rsyncArgs(left, right, basis, exists, remote.Conn != nil)
+		if len(names) > 0 {
+			args = append([]string{"--from0", "--files-from=-"}, args...)
+		}
 		if rsh != "" {
 			args = append(append(append([]string{}, args[:len(args)-3]...), "-e", rsh), args[len(args)-3:]...)
 		}
+		if progress != nil {
+			args = append([]string{"--progress"}, args...)
+		}
 		cmd := exec.CommandContext(ctx, rsync, args...)
+		cmd.Stdin = rsyncFileList(names)
 		cmd.WaitDelay = 2 * time.Second
 		var output commandOutput
 		cmd.Stdout, cmd.Stderr = &output, &output
+		if progress != nil {
+			cmd.Stdout = progress
+		}
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("rsync 差量传输失败: %w%s", err, output.detail())
 		}
@@ -212,7 +253,7 @@ func remoteShell(pin string, endpoint RsyncEndpoint) (string, error) {
 	if runtime.GOOS == "windows" && pin != "TERM_FERRY_KNOWN_HOSTS" {
 		config, devNull = "none", "NUL"
 	}
-	args := []string{"ssh", "-F", config, "-oBatchMode=yes", "-oIdentitiesOnly=no", "-oStrictHostKeyChecking=yes", "-oCheckHostIP=no",
+	args := []string{"ssh", "-F", config, "-oBatchMode=yes", "-oForwardAgent=no", "-oNumberOfPasswordPrompts=0", "-oIdentitiesOnly=no", "-oStrictHostKeyChecking=yes", "-oCheckHostIP=no",
 		"-oGlobalKnownHostsFile=" + devNull, "-oHostKeyAlias=" + syncHostAlias, "-oUserKnownHostsFile=" + pin,
 		"-oConnectTimeout=10", "-oServerAliveInterval=10", "-oServerAliveCountMax=2", "-p", strconv.Itoa(endpoint.Port), "-l", endpoint.User}
 	for i, arg := range args {
@@ -236,6 +277,9 @@ func shellWords(args []string) string {
 }
 
 func runRemote(ctx context.Context, conn *ssh.Client, command string) error {
+	return runRemoteInput(ctx, conn, command, nil, nil)
+}
+func runRemoteInput(ctx context.Context, conn *ssh.Client, command string, input io.Reader, progress io.Writer) error {
 	session, err := conn.NewSession()
 	if err != nil {
 		return err
@@ -244,7 +288,11 @@ func runRemote(ctx context.Context, conn *ssh.Client, command string) error {
 	stop := context.AfterFunc(ctx, func() { _ = session.Close() })
 	defer stop()
 	var output commandOutput
+	session.Stdin = input
 	session.Stdout, session.Stderr = &output, &output
+	if progress != nil {
+		session.Stdout = progress
+	}
 	if err := session.Run(command); err != nil {
 		return fmt.Errorf("%w%s", err, output.detail())
 	}
@@ -272,4 +320,34 @@ func (o *commandOutput) detail() string {
 		return ": " + message
 	}
 	return ""
+}
+
+// rsync --progress emits one carriage-return-delimited record per update.
+// Only single-file transfers use it, so the counter never resets mid-job.
+type rsyncProgress struct {
+	line            []byte
+	limit, credited int64
+	report          func(int64)
+}
+
+func (p *rsyncProgress) Write(data []byte) (int, error) {
+	for _, ch := range data {
+		if ch != '\r' && ch != '\n' {
+			if len(p.line) < 512 {
+				p.line = append(p.line, ch)
+			}
+			continue
+		}
+		fields := strings.Fields(string(p.line))
+		p.line = p.line[:0]
+		if len(fields) < 4 || !strings.HasSuffix(fields[1], "%") || !strings.HasSuffix(fields[2], "/s") {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.ReplaceAll(strings.TrimSuffix(fields[0], "B"), ",", ""), 10, 64)
+		if err == nil && n > p.credited && n <= p.limit {
+			p.report(n - p.credited)
+			p.credited = n
+		}
+	}
+	return len(data), nil
 }

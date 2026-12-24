@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 )
 
@@ -48,8 +49,7 @@ func WithLocalCopy(ctx context.Context, left, right string, changes []Change) (c
 	}
 	var a, b diskInfo
 	if count > 2 || large > 0 {
-		a = inspectDisk(ctx, left)
-		b = inspectDisk(ctx, right)
+		a, b = inspectDisks(ctx, left, right, count)
 	}
 	plan := chooseLocalCopy(a, b, count, large)
 	return context.WithValue(ctx, localPlanKey{}, plan), plan.workers
@@ -124,7 +124,7 @@ func copyLocalData(ctx context.Context, input, output *os.File, size int64, lane
 		}
 		return nil
 	}
-	if lanes == 1 {
+	if lanes <= 1 {
 		return copyLane(ctx, 0)
 	}
 	// Keep the existing per-file progress callback serial.
@@ -153,7 +153,7 @@ func streamLocal(ctx context.Context, input *os.File, target *LocalTree, temp st
 	clone := p.clone && src.Size >= 64<<10
 	cloned := clone && cloneToPath(input, target, temp)
 	if !cloned {
-		output, createErr := target.root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, src.Mode.Perm())
+		output, createErr := target.root.OpenFile(filepath.FromSlash(temp), os.O_WRONLY|os.O_CREATE|os.O_EXCL, src.Mode.Perm())
 		if createErr != nil {
 			return createErr
 		}
@@ -161,7 +161,7 @@ func streamLocal(ctx context.Context, input *os.File, target *LocalTree, temp st
 		if !cloned {
 			lanes := 1
 			if src.Size >= largeFile {
-				lanes = p.lanes
+				lanes = max(1, p.lanes)
 			}
 			err = copyLocalData(ctx, input, output, src.Size, lanes, report)
 		}

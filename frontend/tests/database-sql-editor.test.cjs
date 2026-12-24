@@ -360,7 +360,12 @@ test('PostgreSQL routine browser targets a single overload through the desktop b
     assert.ok(await button('编辑定义').isDisabled());
     assert.equal(await table.locator('button').filter({ hasText: 'armor(' }).filter({ hasNotText: 'dearmor(' }).count(), 2);
   }
-  await row('lookup(x text)').click();
+  const textLookup = tree.getByRole('button', { name: 'lookup(x text)', exact: true });
+  await textLookup.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '复制签名', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.copiedResult), 'lookup(x text)');
+  await textLookup.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '查看详情', exact: true }).click();
   await info.getByText(/SELECT COALESCE/).waitFor();
   assert.equal(await tree.locator('.db-routine[aria-pressed=true] span[title]').getAttribute('title'), 'lookup(x text)');
   const before = calls.length;
@@ -445,6 +450,9 @@ test('PostgreSQL routine browser targets a single overload through the desktop b
   await action('运行').click();
   await dialog.getByRole('cell', { name: '42' }).waitFor();
   await action('关闭').click();
+  await page.locator('details[data-group=TABLE] summary').click();
+  await page.locator('.db-routines').waitFor({ state: 'hidden' });
+  await page.locator('.db-grid-output .db-list-object').filter({ hasText: 'items' }).first().waitFor();
   await button('对象').click();
   await panel.waitFor({ state: 'hidden' });
   assert.deepEqual(errors, []);
@@ -498,6 +506,8 @@ test('PostgreSQL view browser opens ordinary and materialized views as read-only
   const materializedGroup = page.locator('details[data-group="MATERIALIZED VIEW"]');
   await materializedGroup.locator('summary').click();
   await panel.waitFor();
+  await materializedGroup.locator('.db-object').filter({ hasText: 'item_mv' }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '查看详情', exact: true }).click();
   await panel.getByRole('button', { name: 'item_mv', exact: true }).waitFor();
   await panel.getByText('已填充', { exact: true }).waitFor();
   await panel.getByRole('button', { name: '打开数据', exact: true }).click();

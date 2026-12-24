@@ -93,12 +93,19 @@ func (r AIRate) valid(local bool) bool {
 	return in >= 0 && out >= 0 && (local || in > 0 && out > 0)
 }
 
+func (s *Service) policyKey() string {
+	if s.models.desktop {
+		return "ai.desktop.routing"
+	}
+	return aiPolicyKey
+}
+
 func (s *Service) readAIPolicy() (AIPolicy, error) {
 	var p AIPolicy
 	var raw string
-	err := s.db.SQL().QueryRow("SELECT v FROM settings WHERE k=?", aiPolicyKey).Scan(&raw)
+	err := s.db.SQL().QueryRow("SELECT v FROM settings WHERE k=?", s.policyKey()).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return p, nil
+		return AIPolicy{Automatic: s.models.desktop}, nil
 	}
 	if err != nil || json.Unmarshal([]byte(raw), &p) != nil {
 		return p, errModelStorage
@@ -114,10 +121,10 @@ func (s *Service) GetAIPolicy() (AIPolicy, error) {
 }
 
 func (s *Service) currentAIPolicy() (AIPolicy, error) {
-	if s.models.gptOnly {
-		return s.automaticGPTPolicy()
-	}
 	p, err := s.readAIPolicy()
+	if err == nil && s.models.desktop && p.Automatic {
+		return s.automaticDesktopPolicy()
+	}
 	if err != nil {
 		return AIPolicy{}, err
 	}
@@ -136,10 +143,10 @@ func (s *Service) currentAIPolicy() (AIPolicy, error) {
 	}
 	for _, purpose := range []string{"qa", "logs", "complex", "sensitive"} {
 		r := p.route(purpose)
-		if r.Primary != "" && result.rate(r.Primary).ID == "" {
+		if r.Primary != "" && (result.rate(r.Primary).ID == "" || p.rate(r.Primary).Fingerprint != result.rate(r.Primary).Fingerprint) {
 			r = AIRoute{Purpose: purpose}
 		}
-		if r.Backup != "" && result.rate(r.Backup).ID == "" {
+		if r.Backup != "" && (result.rate(r.Backup).ID == "" || p.rate(r.Backup).Fingerprint != result.rate(r.Backup).Fingerprint) {
 			r.Backup = ""
 		}
 		r.Purpose = purpose
@@ -151,6 +158,10 @@ func (s *Service) currentAIPolicy() (AIPolicy, error) {
 func (s *Service) SaveAIPolicy(p AIPolicy) error {
 	s.models.Lock()
 	defer s.models.Unlock()
+	if s.models.desktop && p.Automatic && p.Daily == "" && p.PerTask == "" {
+		return s.settings.Set(s.policyKey(), `{"automatic":true}`)
+	}
+	p.Automatic = false
 	if usd(p.Daily, 6) <= 0 || usd(p.PerTask, 6) <= 0 {
 		return errAILimits
 	}
@@ -186,7 +197,7 @@ func (s *Service) SaveAIPolicy(p AIPolicy) error {
 		}
 	}
 	raw, err := json.Marshal(p)
-	if err != nil || s.settings.Set(aiPolicyKey, string(raw)) != nil {
+	if err != nil || s.settings.Set(s.policyKey(), string(raw)) != nil {
 		return errModelStorage
 	}
 	return nil
@@ -215,12 +226,16 @@ func (s *Service) modelMeterForSelection(c aimodel.Config, task string, approved
 		if (local || approved.Purpose == "sensitive") && !c.Local() {
 			return nil, errAILocal
 		}
-		if s.models.gptOnly {
-			// Billing stays with the provider. Keeping the meter callback
-			// preserves the transport's generation cap and per-POST checks.
+		p, err := s.readAIPolicy()
+		if err == nil && s.models.desktop && p.Automatic {
+			if approved.Purpose != "" && !explicit {
+				auto, e := s.automaticDesktopPolicy()
+				if e != nil || auto.route(approved.Purpose) != approved || fallback != "" {
+					return nil, errAIRoute
+				}
+			}
 			return func(aimodel.Usage) error { return nil }, nil
 		}
-		p, err := s.readAIPolicy()
 		if err != nil {
 			return nil, err
 		}
@@ -396,7 +411,7 @@ func (s *Service) requestAIWithModel(ctx context.Context, task, purpose, modelID
 		}
 		configured := c
 		if modelName != "" && modelName != c.Model {
-			if !p.Automatic || !validGPTName(modelName) || (key != "" && strings.Contains(modelName, key)) {
+			if !p.Automatic || !validModelName(modelName) || (gptProvider(c.Provider) && !validGPTName(modelName)) || (key != "" && strings.Contains(modelName, key)) {
 				return reply, errAIRoute
 			}
 			c.Model = modelName
@@ -426,7 +441,13 @@ func (s *Service) requestAIWithModel(ctx context.Context, task, purpose, modelID
 		}
 		clean = redacted
 		meter := s.modelMeterForSelection(configured, task, route, reply.Fallback, modelID != "", servers, sources...)
-		attempt, cancel := context.WithTimeout(ctx, timeout)
+		attemptTimeout := timeout
+		// CPU-only local inference can take longer than the remote request
+		// timeout. Preserve the outer run deadline and all explicit shorter limits.
+		if c.Provider == "ollama" && c.Local() && timeout == 90*time.Second {
+			attemptTimeout = 180 * time.Second
+		}
+		attempt, cancel := context.WithTimeout(ctx, attemptTimeout)
 		text, err := complete(attempt, c, key, clean, meter)
 		cancel()
 		if ctx.Err() != nil {

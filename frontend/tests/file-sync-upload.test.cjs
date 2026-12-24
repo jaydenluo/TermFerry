@@ -24,6 +24,7 @@ const { outputFiles } = buildSync({
     let progress = { id: '', state: '', errors: [] };
     window.requests = [];
     window.openedFiles = [];
+    window.terminalDirectories = [];
     window.runtime = { EventsOnMultiple: () => () => {} };
     window.go = { main: { App: {
       ListFileSyncTasks: async () => [task, download],
@@ -41,7 +42,8 @@ const { outputFiles } = buildSync({
       StartFileSyncUpload: async (chosen, directory) => {
         window.requests.push(['upload', chosen.id, directory]);
         progress = { id: 'upload-1', taskId: task.id, uploadDirectory: directory,
-          state: 'running', completed: 0, total: 1, bytes: 0, totalBytes: 8, errors: [] };
+          state: 'running', completed: 0, total: 1, bytes: 10485760, totalBytes: 20971520,
+          method: 'sftp', speed: 2097152, average: 1048576, eta: 10, resumed: 8388608, errors: [] };
         return progress;
       },
       StartFileSyncFiles: async (chosen, paths) => {
@@ -69,7 +71,7 @@ const { outputFiles } = buildSync({
         {!syncActive && <FileTree activeFilePath={activeFilePath} serverId="host" workspaceId="workspace-1" homeDir="/srv"
           onCreateSyncTask={(path) => { setDraft({ serverId: 'host', path }); setSyncActive(true); }}
           onNavigate={async () => { window.changedDefault = true; }} onOpenFile={path => window.openedFiles.push(path)} onNotify={() => {}}
-          onTransferQueued={() => {}} onTerminalDirectory={() => {}} onPathChange={() => {}} />}
+          onTransferQueued={() => {}} hasTerminal onTerminalDirectory={(path, create) => window.terminalDirectories.push([path, create])} onPathChange={() => {}} />}
         <FileSyncPanel active={syncActive} servers={servers} draftTarget={draft} onDraftOpened={() => setDraft(undefined)} />
       </>;
     }
@@ -136,6 +138,7 @@ test('remote directory menu opens a task draft with the destination selected', a
   await page.getByRole('menuitem', { name: '创建同步任务…' }).click();
   const dialog = page.getByRole('dialog', { name: '新建任务' });
   await dialog.waitFor();
+  assert.equal(await dialog.getByRole('radio', {name: '智能传输'}).isChecked(), true);
   assert.equal(await dialog.getByRole('textbox', { name: '右侧目录' }).inputValue(), '/srv/docs');
   assert.match(await dialog.getByRole('combobox', { name: '右侧位置' }).innerText(), /测试服务器/);
   assert.equal(await dialog.getByRole('textbox', { name: '左侧目录' }).inputValue(), '');
@@ -158,6 +161,7 @@ test('directory context menu starts a scoped upload without comparing first', as
       await images.click({ button: 'right' });
       await page.getByRole('menuitem', { name: '同步更新' }).click();
       await page.getByRole('heading', { name: '正在同步更新' }).waitFor();
+      await page.getByText(/SFTP 加速 · 当前 2.0 MB\/s · 平均 1.0 MB\/s · 剩余约 10 秒 · 已复用 8.0 MB/).waitFor();
       assert.deepEqual(await page.evaluate(() => window.requests), [
         ['list', '.'], ['list', 'assets'], ['upload', 'upload-task', 'assets/images'],
       ]);
@@ -177,10 +181,20 @@ test('remote tree selects on click and opens text and images on double click', a
   const docs = row('docs');
   await docs.click();
   assert.equal(await docs.getAttribute('aria-selected'), 'true');
+  await row('test.txt').waitFor();
+  assert.equal(await docs.getAttribute('aria-expanded'), 'true');
+  const caret = docs.locator('.tree-caret');
+  await caret.click();
+  await row('test.txt').waitFor({ state: 'hidden' });
   assert.equal(await docs.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(await page.evaluate(() => window.terminalDirectories), []);
   await docs.dblclick();
-  await page.locator('[role=treeitem][aria-expanded=true]').waitFor();
+  await row('test.txt').waitFor();
   await docs.dblclick();
+  assert.equal(await docs.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(await page.evaluate(() => window.terminalDirectories),
+    [['/srv/docs', false], ['/srv/docs', false]]);
+  await docs.click();
   assert.equal(await docs.getAttribute('aria-expanded'), 'false');
   await row('notes.txt').click();
   await row('README').click({ modifiers: ['ControlOrMeta'] });
@@ -210,7 +224,7 @@ test('active file reveals the tree row without changing focus or server defaults
   await select('/srv/docs/test.txt');
   assert.equal(await button.evaluate(el => document.activeElement === el), true);
   await select('/srv/README');
-  await page.getByRole('treeitem').filter({ hasText: 'docs' }).dblclick();
+  await page.getByRole('treeitem').filter({ hasText: 'docs' }).click();
   await select('/srv/docs/test.txt');
   await select('/other/photo.png');
   await select('/srv/notes.txt');

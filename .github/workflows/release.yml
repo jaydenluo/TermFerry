@@ -83,6 +83,23 @@ jobs:
           $prefix = "release-assets/TermFerry-$env:GITHUB_REF_NAME-Windows-x64"
           Copy-Item build/bin/TermFerry.exe "$prefix-portable.exe"
           Copy-Item build/bin/TermFerry-amd64-installer.exe "$prefix-setup.exe"
+      - name: Build macOS database components
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          bash scripts/build-database-components.sh "${GITHUB_REF_NAME#v}" darwin amd64 release-assets
+          bash scripts/build-database-components.sh "${GITHUB_REF_NAME#v}" darwin arm64 release-assets
+      - name: Set up MinGW for the Windows DuckDB component
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: mingw64
+          path-type: inherit
+          install: mingw-w64-x86_64-gcc
+      - name: Build Windows database components
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash scripts/build-database-components.sh "${GITHUB_REF_NAME#v}" windows amd64 release-assets
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
@@ -134,6 +151,9 @@ jobs:
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
       - name: Build Debian and RPM packages
         run: bash scripts/build-linux.sh release-assets
+      - name: Build Linux database components
+        shell: bash
+        run: bash scripts/build-database-components.sh "${GITHUB_REF_NAME#v}" linux "${{ matrix.arch }}" release-assets
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.arch }}
@@ -182,6 +202,11 @@ jobs:
             "release-assets/TermFerry-$tag-linux-x86_64.rpm"
             "release-assets/TermFerry-$tag-linux-aarch64.rpm"
           )
+          for engine in duckdb clickhouse; do
+            for target in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64; do
+              assets+=("release-assets/termferry-$engine-$tag-$target.gz")
+            done
+          done
           for asset in "${assets[@]}"; do
             test -s "$asset"
           done

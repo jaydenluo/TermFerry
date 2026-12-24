@@ -1,12 +1,12 @@
 import { useAIReferences } from '../AIWorkspace';
 import type { AIReference } from '../AIWorkspace';
-import { RevealDatabaseDirectory } from './DatabaseDirectoryContext';
 import DatabaseViews, { supportsViewBrowser } from './DatabaseViews';
 import type { ObjectBrowserState } from './DatabaseObjectList';
 import DatabaseRoutines, { routineKey } from './DatabaseRoutines';
 import { useDatabaseResource } from './useDatabaseResource';
 import DatabaseCreateTable from './DatabaseCreateTable';
-import { GridTool } from './DatabaseGridTools';
+import { GridTool, GridToolIcon } from './DatabaseGridTools';
+import { qualifiedTableName } from './databaseGridFormats';
 import { useDatabasePolicy } from './DatabasePolicy';
 import { Grid, StructureTables, ResultGrid, appendMapping, type AppendPaste } from './DatabaseResultGrid';
 import { DatabaseTabScope, useDatabaseActivity } from './DatabaseActivity';
@@ -21,7 +21,7 @@ import DatabaseFilters, { applyFilters, editFilters, hasOversizedList } from './
 import Dropdown from '../../components/Dropdown';
 import { TreeCaretIcon } from '../../components/FileIcons';
 import ActionMenu from '../../components/ActionMenu';
-import { copyMenuText, pasteMenuText } from '../../components/ContextMenu';
+import { copyMenuText, pasteMenuText, useContextMenu } from '../../components/ContextMenu';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { useToast } from '../../components/Toast';
 import { diagnostic, t } from '../../i18n';
@@ -88,7 +88,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
   activeTab?: string;
   browserView?: ObjectBrowserState;
   drafts: QueryTab[];
-  onOpenTable(target: TableTarget): void;
+  onOpenTable(target: TableTarget, view?: TableTab['view']): void;
   onViewChanged(target: TableTarget, dropped: boolean): void;
   onOpenQuery(database: string, schema: string, draft?: QueryTab, sql?: string): void;
   onOpenBackup?(database: string): void;
@@ -98,14 +98,15 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
   onTransactionChange(id: string, transaction?: QueryTransaction): void;
 }) {
   const { readOnly } = useDatabasePolicy();
+  const openMenu = useContextMenu();
   const [creating, setCreating] = useState(false);
   const [database, setDatabase] = useState(connection.database ?? '');
   const [schema, setSchema] = useState('');
   const [closedDatabase, setClosedDatabase] = useState<string>();
   const [closedSchema, setClosedSchema] = useState<string>();
-  const [filter, setFilter] = useState('');
-  const [showCatalogSearch, setShowCatalogSearch] = useState(false);
-  const catalogSearchId = useId();
+  const [objectFilter, setObjectFilter] = useState('');
+  const [showObjectSearch, setShowObjectSearch] = useState(false);
+  const objectSearchId = useId();
   const favoriteKey = 'termferry.database-favorites.' + profileId;
   const [favorites, setFavorites] = useState(() => readFavorites(favoriteKey));
   const [catalogView, setCatalogView] = useState<'all' | 'favorites' | 'recent'>('all');
@@ -156,11 +157,15 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
   const view = selected?.kind === 'table' ? selected.view : selected ? 'sql' : 'objects';
   const [knownDatabases, setKnownDatabases] = useState<string[]>([]);
   const [knownSchemas, setKnownSchemas] = useState<{ database: string; names: string[] }>();
-  const tableGroup = useRef<HTMLDetailsElement>(null);
-  const search = useRef<HTMLInputElement>(null);
+  const objectSearch = useRef<HTMLInputElement>(null);
+  const objectResults = useRef<HTMLDivElement>(null);
+  const focusSearch = useRef(false);
   useLayoutEffect(() => {
-    if (showCatalogSearch) search.current?.focus();
-  }, [showCatalogSearch]);
+    if (visible && focusSearch.current && objectSearch.current) {
+      focusSearch.current = false;
+      objectSearch.current.focus({ preventScroll: true });
+    }
+  }, [showObjectSearch, view, visible]);
   const loadCatalog = useCallback((requestId: string) => {
     const input = { connectionId: profileId, database, schema, includeRoutines: true };
     return ListDatabaseCatalog(workspaceId, input, requestId);
@@ -181,18 +186,21 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
   }, [visible, ready, view, browserView]);
   const tables = ready ? catalog.data?.tables ?? [] : [];
   const routines = catalog.data?.routines;
-  const visibleRoutines = ready && catalogView === 'all' ? (routines ?? []).filter((item) =>
-    item.name.toLowerCase().includes(filter.trim().toLowerCase())) : [];
+  const searchTerm = objectFilter.trim().toLowerCase();
+  const matchesSearch = ({ name }: { name: string }) => name.toLowerCase().includes(searchTerm);
   const isView = (item: service.DatabaseCatalogTable) => item.kind.toLowerCase().includes('view');
   const isMaterialized = (item: service.DatabaseCatalogTable) => item.kind.toUpperCase() === 'MATERIALIZED VIEW';
   const currentTable = selected?.kind === 'table' && selected.database === currentDatabase
     ? tables.find((table) => table.name === selected.table && table.schema === selected.schema) : undefined;
   const identity = (table: service.DatabaseCatalogTable) => JSON.stringify([currentDatabase, table.schema, table.name]);
   const isFavorite = (table: service.DatabaseCatalogTable) => favorites.includes(identity(table));
-  const visibleTables = tables.filter((table) => (catalogView === 'all' || (catalogView === 'favorites' ? isFavorite(table) : recent.includes(identity(table)))) &&
-    table.name.toLowerCase().includes(filter.trim().toLowerCase()))
+  const catalogTables = tables.filter((table) => catalogView === 'all' ||
+    (catalogView === 'favorites' ? isFavorite(table) : recent.includes(identity(table))))
     .sort((a, b) => catalogView === 'recent' ? recent.indexOf(identity(a)) - recent.indexOf(identity(b))
       : Number(isFavorite(b)) - Number(isFavorite(a)));
+  const catalogRoutines = ready && catalogView === 'all' ? (routines ?? []) : [];
+  const visibleTables = catalogTables.filter(matchesSearch);
+  const visibleRoutines = catalogRoutines.filter(matchesSearch);
 
   useAIReferences(ready ? tables.map((table): AIReference => ({
     id: JSON.stringify([workspaceId, profileId, 'catalog-table', currentDatabase, table.schema, table.name]),
@@ -200,12 +208,12 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
     source: profileName + ' · ' + currentDatabase, workspaceId,
   })) : []);
   const groups: { kind: string; title: string; objects: (service.DatabaseCatalogTable | service.DatabaseRoutine)[] }[] = [
-    { kind: 'TABLE', title: t('表'), objects: visibleTables.filter((item) => !isView(item)) },
-    { kind: 'VIEW', title: t('视图'), objects: visibleTables.filter(item => isView(item) && !isMaterialized(item)) },
-    { kind: 'MATERIALIZED VIEW', title: t('物化视图'), objects: visibleTables.filter(isMaterialized) },
+    { kind: 'TABLE', title: t('表'), objects: catalogTables.filter((item) => !isView(item)) },
+    { kind: 'VIEW', title: t('视图'), objects: catalogTables.filter(item => isView(item) && !isMaterialized(item)) },
+    { kind: 'MATERIALIZED VIEW', title: t('物化视图'), objects: catalogTables.filter(isMaterialized) },
     ...(['mysql', 'mariadb', 'postgres', 'sqlserver', 'oracle'].includes(engine) ? [
-      { kind: 'FUNCTION', title: t('函数'), objects: visibleRoutines.filter((item) => item.kind === 'FUNCTION') },
-      { kind: 'PROCEDURE', title: t('存储过程'), objects: visibleRoutines.filter((item) => item.kind === 'PROCEDURE') },
+      { kind: 'FUNCTION', title: t('函数'), objects: catalogRoutines.filter((item) => item.kind === 'FUNCTION') },
+      { kind: 'PROCEDURE', title: t('存储过程'), objects: catalogRoutines.filter((item) => item.kind === 'PROCEDURE') },
     ] : []),
   ];
 
@@ -229,7 +237,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
     }
   }, [browserView?.selected, visible, ready]);
   function highlight(name: string) {
-    const term = filter.trim();
+    const term = objectFilter.trim();
     const i = name.toLowerCase().indexOf(term.toLowerCase());
     if (!term || i < 0) return name;
     return <>{name.slice(0, i)}<mark>{name.slice(i, i + term.length)}</mark>{name.slice(i + term.length)}</>;
@@ -238,8 +246,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
     const buttons = [...(objectList.current?.querySelectorAll<HTMLButtonElement>('details[open] .db-object') ?? [])];
     const i = buttons.findIndex(item => item === document.activeElement);
     const next = i < 0 ? (direction > 0 ? 0 : buttons.length - 1) : i + direction;
-    if (next < 0) search.current?.focus();
-    else buttons[next]?.focus();
+    buttons[next]?.focus();
   }
   const favoriteButton = (table: service.DatabaseCatalogTable) => {
     const label = t(isFavorite(table) ? '取消收藏 {0}' : '收藏 {0}', table.name);
@@ -249,7 +256,8 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
   };
   const databases = [...new Set([...(catalog.data?.databases ?? knownDatabases), currentDatabase].filter(Boolean))];
   const schemas = [...new Set([currentSchema, ...(catalog.data?.schemas ?? (knownSchemas?.database === database ? knownSchemas.names : []))])];
-  const emptyCatalogMessage = t(filter.trim() || catalogView !== 'all' ? '没有匹配的对象。' : '当前库没有对象。');
+  const emptyCatalogMessage = t(catalogView !== 'all' ? '没有匹配的对象。' : '当前库没有对象。');
+  const emptyObjectMessage = t(objectFilter.trim() || catalogView !== 'all' ? '没有匹配的对象。' : '当前库没有对象。');
 
   const confirm = useConfirmation();
   async function chooseDatabase(name: string) {
@@ -266,7 +274,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
   }
 
   function showRoutines(kind: string, item?: service.DatabaseRoutine) {
-    const first = item ?? visibleRoutines.find(r => r.kind === kind);
+    const first = item ?? catalogRoutines.find(r => r.kind === kind);
     onShowObjects({ kind, selected: first && routineKey(first), search: '' });
   }
 
@@ -274,30 +282,80 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
     onShowObjects({ kind, selected: name, search: '' });
   }
 
-  function chooseObject(table: service.DatabaseCatalogTable) {
-    onOpenTable({ connectionId: profileId, database: currentDatabase, schema: table.schema, table: table.name, viewKind: isView(table) ? table.kind : undefined });
+  function showObjects() {
+    // The table group is the root object view. Clear a previously selected
+    // routine/view browser before the native details disclosure toggles.
+    onShowObjects();
+  }
+
+  function chooseObject(table: service.DatabaseCatalogTable, view?: TableTab['view']) {
+    onOpenTable({ connectionId: profileId, database: currentDatabase, schema: table.schema, table: table.name, viewKind: isView(table) ? table.kind : undefined }, view);
   }
 
   function chooseSchema(name: string) {
     setClosedSchema(undefined);
-    if (name === currentSchema) return;
-    setSchema(name);
+    if (name !== currentSchema) setSchema(name);
     onShowObjects();
   }
 
-  const focusCatalogSearch = useCallback(() => {
-    setClosedDatabase(undefined);
-    setClosedSchema(undefined);
-    setShowCatalogSearch(true);
-    const input = search.current;
-    input?.focus();
-    if (input && document.activeElement !== input) requestAnimationFrame(() => input.focus());
-  }, []);
+  function closeObjectSearch() {
+    setObjectFilter('');
+    setShowObjectSearch(false);
+    document.getElementById(objectSearchId + '-toggle')?.focus({ preventScroll: true });
+  }
 
-  function closeCatalogSearch() {
-    setFilter('');
-    setShowCatalogSearch(false);
-    document.getElementById(catalogSearchId + '-toggle')?.focus();
+  const openObjectSearch = useCallback(() => {
+    if (selected) onShowObjects();
+    setShowObjectSearch(true);
+    if (objectSearch.current) objectSearch.current.focus({ preventScroll: true });
+    else focusSearch.current = true;
+  }, [selected, onShowObjects]);
+
+  const queryAvailable = sqlEngines.includes(engine);
+  const backupAvailable = !!onOpenBackup && ['mysql', 'postgres', 'doris', 'sqlite'].includes(engine);
+  function openScopeMenu(event: React.MouseEvent<HTMLButtonElement>, name: string, databaseName: string, schemaName?: string) {
+    event.currentTarget.focus({ preventScroll: true });
+    const refreshable = databaseName === currentDatabase && (schemaName === undefined || schemaName === currentSchema);
+    openMenu(event, name, [[
+      { label: t('查看对象'), icon: <GridToolIcon icon="open" />, run: () => schemaName === undefined
+        ? chooseDatabase(databaseName) : chooseSchema(schemaName) },
+      ...(queryAvailable ? [{ label: t('新建查询'), icon: <GridToolIcon icon="query" />,
+        run: () => onOpenQuery(databaseName, schemaName ?? (databaseName === currentDatabase ? currentSchema : '')) }] : []),
+      ...(backupAvailable && schemaName === undefined ? [{ label: t('备份与恢复'), icon: <GridToolIcon icon="export" />,
+        run: () => onOpenBackup?.(databaseName) }] : []),
+    ], [
+      ...(refreshable ? [{ label: t('刷新库表'), icon: <GridToolIcon icon="refresh" />, disabled: catalog.busy, run: catalog.refresh }] : []),
+      { label: t('复制名称'), icon: <GridToolIcon icon="copy" />, run: () => copyMenuText(name) },
+    ]]);
+  }
+
+  function openRelationMenu(event: React.MouseEvent<HTMLButtonElement>, item: service.DatabaseCatalogTable) {
+    event.currentTarget.focus({ preventScroll: true });
+    openMenu(event, item.name, [[
+      { label: t('打开数据'), icon: <GridToolIcon icon="open" />, run: () => chooseObject(item) },
+      { label: t('查看结构'), icon: <GridToolIcon icon="inspector" />, run: () => chooseObject(item, 'structure') },
+      ...(supportsViewBrowser(engine, item.kind.toUpperCase()) ? [{ label: t('查看详情'), icon: <GridToolIcon icon="query" />,
+        run: () => {
+          setObjectFilter('');
+          showViews(item.kind.toUpperCase(), item.name);
+        } }] : []),
+    ], [
+      { label: t(isFavorite(item) ? '取消收藏 {0}' : '收藏 {0}', item.name), icon: <GridToolIcon icon="pin" />, run: () => toggleFavorite(item) },
+      { label: t('复制名称'), icon: <GridToolIcon icon="copy" />, run: () => copyMenuText(item.name) },
+      ...(item.schema ? [{ label: t('复制限定名称'), icon: <GridToolIcon icon="copy" />,
+        run: () => copyMenuText(qualifiedTableName({ engine, connectionId: profileId, database: currentDatabase, schema: item.schema, table: item.name })) }] : []),
+    ]]);
+  }
+
+  function openRoutineMenu(event: React.MouseEvent<HTMLButtonElement>, item: service.DatabaseRoutine) {
+    event.currentTarget.focus({ preventScroll: true });
+    openMenu(event, item.name, [[
+      { label: t('查看详情'), icon: <GridToolIcon icon="inspector" />, run: () => {
+        setObjectFilter('');
+        showRoutines(item.kind, item);
+      } },
+      { label: t('复制签名'), icon: <GridToolIcon icon="copy" />, run: () => copyMenuText(item.name) },
+    ]]);
   }
 
   const schemaDropdown = <Dropdown aria-label="Schema" value={currentSchema} onValueChange={chooseSchema}>
@@ -314,56 +372,34 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
           </Dropdown>
         </label>
         {schemaEngines.includes(engine) && <label className="field"><span className="field-label">Schema</span>{schemaDropdown}</label>}
+        <GridTool icon="refresh" label={t('刷新库表')} onClick={catalog.refresh} disabled={catalog.busy} />
         </>}
         {directory && <div className="db-catalog-toolbar">
           {favoritesFilter}
           <div className="db-catalog-actions">
-            <GridTool icon="search" label={t('筛选对象')} id={catalogSearchId + '-toggle'}
-              aria-expanded={showCatalogSearch} aria-controls={catalogSearchId}
-              onClick={showCatalogSearch ? closeCatalogSearch : focusCatalogSearch} />
             <GridTool icon="refresh" label={t('刷新库表')} onClick={catalog.refresh} disabled={catalog.busy} />
           </div>
         </div>}
-        <div id={catalogSearchId} className="db-catalog-search" hidden={!!directory && !showCatalogSearch}>
-          <input ref={search} className="input" aria-label={t('筛选对象')} placeholder={t('筛选对象')} value={filter}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === 'Enter') {
-                if (visibleTables.length) chooseObject(visibleTables[0]);
-                else if (visibleRoutines.length) showRoutines(visibleRoutines[0].kind, visibleRoutines[0]);
-              }
-              if (event.key === 'Escape') {
-                if (directory) closeCatalogSearch();
-                else setFilter('');
-              }
-              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                event.preventDefault();
-                focusObject(event.key === 'ArrowDown' ? 1 : -1);
-              }
-            }}
-            onChange={(event) => setFilter(event.target.value)} />
-          {!directory && <button className="btn btn-ghost btn-sm" type="button" title={t('刷新库表')} aria-label={t('刷新库表')}
-            onClick={catalog.refresh} disabled={catalog.busy}>↻</button>}
-        </div>
         {!directory && favoritesFilter}
       </div>;
   const catalogObjects = <>
       {catalog.error && <p className="alert alert-error" role="alert">{catalog.error}</p>}
       {catalog.busy ? <p className="db-message" role="status">{t('正在读取库表…')}</p>
-        : !catalog.error && !visibleTables.length && !visibleRoutines.length && <p className="db-message" role="status">{emptyCatalogMessage}</p>}
+        : !catalog.error && !catalogTables.length && !catalogRoutines.length && <p className="db-message" role="status">{emptyCatalogMessage}</p>}
       <div className="db-object-list" ref={objectList} onKeyDown={e => {
-        if (e.key === 'Escape') focusCatalogSearch();
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           e.preventDefault();
           focusObject(e.key === 'ArrowDown' ? 1 : -1);
         }
       }}>
         {groups.filter(group => group.objects.length > 0 || (
-          (directory || supportsViewBrowser(engine, group.kind) || group.kind === 'FUNCTION' || group.kind === 'PROCEDURE') && ready && catalogView === 'all' && !filter.trim() &&
+          (directory || supportsViewBrowser(engine, group.kind) || group.kind === 'FUNCTION' || group.kind === 'PROCEDURE') && ready && catalogView === 'all' &&
           (group.kind !== 'MATERIALIZED VIEW' || engine === 'postgres'))).map(({ kind, title, objects }) => <details key={JSON.stringify([currentDatabase, currentSchema, kind])}
-          ref={kind === 'TABLE' ? tableGroup : undefined} data-group={kind} open={browserView?.kind === kind || !!filter.trim() || catalogView !== 'all' || !directory && kind === 'VIEW' && !tables.some((item) => !isView(item))}>
+          data-group={kind} open={browserView?.kind === kind || catalogView !== 'all' || !directory && kind === 'VIEW' && !tables.some((item) => !isView(item))}>
           <summary aria-current={browserView?.kind === kind || undefined} onClick={event => {
-            if (supportsViewBrowser(engine, kind)) {
+            if (kind === 'TABLE') {
+              if (browserView) showObjects();
+            } else if (supportsViewBrowser(engine, kind)) {
               if (browserView?.kind !== kind) {
                 event.preventDefault();
                 showViews(kind);
@@ -373,22 +409,24 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
                 event.preventDefault();
                 showRoutines(kind);
               }
-            } else if (browserView) onShowObjects();
+            } else if (browserView) showObjects();
           }}>{directory && <CatalogTreeIcon kind={kind} />}<span>{title} ({objects.length})</span></summary>
           {objects.map((item) => 'rawName' in item
             ? <button key={routineKey(item)} type="button" className="db-object db-routine"
+              aria-haspopup="menu" onContextMenu={event => openRoutineMenu(event, item)}
               aria-pressed={browserView?.kind === kind && browserView.selected === routineKey(item)}
               onClick={() => showRoutines(kind, item)}>
-              <CatalogTreeIcon kind={kind} /><span title={item.name}>{highlight(item.name)}</span>
+              <CatalogTreeIcon kind={kind} /><span title={item.name}>{item.name}</span>
             </button>
             : <div key={identity(item)} className="db-object-row">
               <button type="button" className="db-object" aria-pressed={currentTable === item || (browserView?.kind === kind && browserView.selected === item.name)}
+                aria-haspopup="menu" onContextMenu={event => openRelationMenu(event, item)}
                 onClick={event => {
                   if (supportsViewBrowser(engine, kind)) showViews(kind, item.name);
                   else if (!event.detail) chooseObject(item);
                 }} onDoubleClick={() => chooseObject(item)}>
                 <span className="db-object-icon" data-kind={kind.toLowerCase()} aria-label={title} />
-                <span title={item.name}>{highlight(item.name)}</span>
+                <span title={item.name}>{item.name}</span>
               </button>{favoriteButton(item)}
             </div>)}
         </details>)}
@@ -412,6 +450,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
         const expanded = active && databaseOpen;
         return <div key={name} className="db-catalog-database">
           <button type="button" className="db-catalog-node" aria-expanded={expanded} aria-label={t('数据库') + ' ' + name}
+            aria-haspopup="menu" onContextMenu={event => openScopeMenu(event, name, name)}
             aria-current={active || undefined} title={name}
             onClick={() => active ? setClosedDatabase(expanded ? name : undefined) : void chooseDatabase(name)}>
             <TreeCaretIcon open={expanded} /><CatalogTreeIcon kind="database" /><span>{name}</span>
@@ -422,6 +461,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
               const expanded = active && schemaOpen;
               return <div key={name}>
                 <button type="button" className="db-catalog-node" aria-expanded={expanded} aria-label={'Schema ' + name}
+                  aria-haspopup="menu" onContextMenu={event => openScopeMenu(event, name, currentDatabase, name)}
                   aria-current={active || undefined} title={name}
                   onClick={() => active ? setClosedSchema(expanded ? name : undefined) : chooseSchema(name)}>
                   <TreeCaretIcon open={expanded} /><CatalogTreeIcon kind="schema" /><span>{name}</span>
@@ -437,38 +477,51 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
   </aside>;
 
 
-  const revealDirectory = useContext(RevealDatabaseDirectory);
-  const findTable = useCallback(() => {
-    revealDirectory();
-    setCatalogView('all');
-    setFilter('');
-    if (tableGroup.current) tableGroup.current.open = true;
-    focusCatalogSearch();
-  }, [revealDirectory, focusCatalogSearch]);
   useEffect(() => {
     if (!visible) return;
     function shortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
           !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'p' || document.querySelector('dialog[open]')) return;
       event.preventDefault();
-      findTable();
+      openObjectSearch();
     }
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, [visible, findTable]);
+  }, [visible, openObjectSearch]);
 
   const actions = (
       <div className="db-explorer-bar">
         <div className="db-view-tabs" role="group" aria-label={t('数据库视图')}>
           {selected?.kind === 'table' && (['data', 'structure'] as const).map((item) =>
-            <button type="button" key={item} aria-pressed={view === item}
-              onClick={() => onTableView(selected.id, item)}>{t(item === 'data' ? '数据' : '结构')}</button>)}
-          {sqlEngines.includes(engine) && <GridTool icon="query" text label={t('新建查询')}
+            <GridTool key={item} icon={item === 'data' ? 'open' : 'inspector'} text label={t(item === 'data' ? '数据' : '结构')} aria-pressed={view === item}
+              onClick={() => onTableView(selected.id, item)} />)}
+          {queryAvailable && <GridTool icon="query" text label={t('新建查询')}
             onClick={() => onOpenQuery(currentDatabase, currentSchema)} />}
           {sqlEngines.includes(engine) && <GridTool icon="history" label={t('SQL 历史与收藏')} onClick={() => setShowSQLLibrary(true)} />}
-          <GridTool icon="search" label={t('打开表')} title={t('打开表') + ' (⌘/Ctrl + P)'} onClick={findTable} />
+          <GridTool icon="search" label={t('筛选对象')} title={t('筛选对象') + ' (⌘/Ctrl + P)'} id={objectSearchId + '-toggle'}
+            aria-expanded={showObjectSearch && view === 'objects'} aria-controls={showObjectSearch && view === 'objects' ? objectSearchId : undefined}
+            onClick={showObjectSearch && view === 'objects' ? closeObjectSearch : openObjectSearch} />
           {!readOnly && ['mysql', 'postgres'].includes(engine) && <GridTool icon="add" text label={t('新建表')}
             disabled={!ready || !currentDatabase} onClick={() => setCreating(true)} />}
+          {showObjectSearch && view === 'objects' && <input ref={objectSearch} id={objectSearchId} className="input db-object-search" aria-label={t('筛选对象')}
+              placeholder={t('筛选对象')} value={objectFilter}
+              onChange={event => setObjectFilter(event.target.value)}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  closeObjectSearch();
+                } else if (event.key === 'ArrowDown' && !browserView) {
+                  const first = objectResults.current?.querySelector<HTMLButtonElement>('.db-list-object');
+                  if (first) {
+                    event.preventDefault();
+                    first.focus();
+                  }
+                } else if (event.key === 'Enter' && !browserView) {
+                  if (visibleTables.length) chooseObject(visibleTables[0]);
+                  else if (visibleRoutines.length) showRoutines(visibleRoutines[0].kind, visibleRoutines[0]);
+                }
+              }} />}
           <span ref={setTransferSlot} style={{ display: 'contents' }} />
           {!!drafts.length && <ActionMenu label={t('恢复 SQL 草稿')}>
             {drafts.map(draft => <button key={draft.id} type="button"
@@ -488,7 +541,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
         target={{ connectionId: profileId, database: currentDatabase, schema: currentSchema }}
         onClose={() => setCreating(false)} onCreated={target => {
           setCreating(false);
-          setFilter('');
+          setObjectFilter('');
           setCatalogView('all');
           catalog.refresh();
           onOpenTable(target);
@@ -500,19 +553,27 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
           onOpenQuery(record.database, record.schema, undefined, record.sql);
         }} />}
       {favoriteError && <p className="alert alert-error" role="alert">{favoriteError}</p>}
-      {view === 'objects' ? <div className="db-grid-output">
+      {view === 'objects' ? <div className="db-grid-output" ref={objectResults} onKeyDown={event => {
+        if (browserView || !(event.target instanceof HTMLButtonElement) || !event.target.matches('.db-list-object')) return;
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+        const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('.db-list-object')];
+        const index = buttons.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1);
+        event.preventDefault();
+        if (index < 0) objectSearch.current?.focus();
+        else buttons[index]?.focus();
+      }}>
         {catalog.error ? <p className="alert alert-error db-result-message" role="alert">{catalog.error}</p>
           : catalog.busy ? <p className="db-message" role="status">{t('正在读取库表…')}</p>
           : browserView && supportsViewBrowser(engine, browserView.kind) && catalog.data ? <DatabaseViews
             key={JSON.stringify([workspaceId, profileId, currentDatabase, currentSchema, browserView.kind])}
             workspaceId={workspaceId} connectionId={profileId} profileName={profileName} engine={engine} catalog={catalog.data}
             view={browserView} setView={onShowObjects} visible={shown && visible} open={chooseObject}
-            scope={catalogView === 'all' && !filter.trim() ? undefined : new Set(visibleTables.map(item => item.name))}
+            scope={catalogView === 'all' && !searchTerm ? undefined : new Set(visibleTables.map(item => item.name))}
             refresh={(name, dropped) => {
               if (name) {
                 onViewChanged({ connectionId: profileId, database: currentDatabase, schema: currentSchema, table: name, viewKind: browserView.kind }, !!dropped);
                 onShowObjects({ kind: browserView.kind, selected: dropped ? undefined : name, search: '' });
-                setFilter('');
+                setObjectFilter('');
                 setCatalogView('all');
               }
               catalog.refresh();
@@ -521,21 +582,21 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
             workspaceId={workspaceId} connectionId={profileId} profileName={profileName} engine={engine}
             database={currentDatabase} schema={currentSchema} routines={visibleRoutines.filter(r => r.kind === browserView.kind)}
             view={browserView} setView={onShowObjects} visible={shown && visible}
-            refresh={clearFilter => { if (clearFilter) setFilter(''); catalog.refresh(); }} />
-          : <Grid columns={[t('名称'), t('类型'), 'Schema', t('收藏')]} emptyMessage={emptyCatalogMessage}
+            refresh={clearFilter => { if (clearFilter) setObjectFilter(''); catalog.refresh(); }} />
+          : <Grid columns={[t('名称'), t('类型'), 'Schema', t('收藏')]} emptyMessage={emptyObjectMessage}
             onOpenRow={index => { if (visibleTables[index]) chooseObject(visibleTables[index]); }}
             rows={[...visibleTables.map(table => {
               const last = identity(table) === lastTable;
               return [<button type="button" className="db-list-object" ref={last ? lastObject : undefined}
                 aria-current={last || undefined} onClick={event => { if (!event.detail) chooseObject(table); }}>
-                <span className="db-object-icon" data-kind={table.kind} aria-hidden="true" />{table.name}
+                <span className="db-object-icon" data-kind={table.kind} aria-hidden="true" /><span>{highlight(table.name)}</span>
               </button>, t(isMaterialized(table) ? '物化视图' : isView(table) ? '视图' : '表'), table.schema || '—', favoriteButton(table)];
             }),
               ...visibleRoutines.map((item) => [<button type="button" className="db-list-object" onClick={() => {
                 const group = objectList.current?.querySelector<HTMLDetailsElement>('details[data-group="' + item.kind + '"]');
                 if (group) group.open = true;
                 showRoutines(item.kind, item);
-              }}><CatalogTreeIcon kind={item.kind} />{item.name}</button>, t(item.kind === 'FUNCTION' ? '函数' : '存储过程'), item.schema, '—'])]} />}
+              }}><CatalogTreeIcon kind={item.kind} /><span>{highlight(item.name)}</span></button>, t(item.kind === 'FUNCTION' ? '函数' : '存储过程'), item.schema, '—'])]} />}
       </div> : null}
       <TransferSlot.Provider value={transferSlot}>{tabs.map((tab) => {
         const shown = activeTab === tab.id;
@@ -693,6 +754,13 @@ function TablePreview({ engine, workspaceId, table, structure, shown, visible }:
     setAdding(true);
     setFailure('');
     setFailureField('');
+  }
+
+  function copySelectedRows() {
+    const selection = selectedRows;
+    if (!selection || !page.data || selection.result !== page.data || !selection.indexes.length) return;
+    const rows = [...selection.indexes].sort((a, b) => a - b).map(index => page.data!.rows[index]).filter(Boolean);
+    void copyMenuText(formatDatabaseClipboard(rows)).catch(error => setFailure(diagnostic(error)));
   }
 
   function stageInsert(event: FormEvent<HTMLFormElement>) {
@@ -919,13 +987,12 @@ function TablePreview({ engine, workspaceId, table, structure, shown, visible }:
         }
         setQueryOptions(!queryOptions);
       }} />
-      {!!criteria.filters.length && <button className="btn btn-sm btn-ghost" type="button" onClick={() => {
+      {!!criteria.filters.length && <GridTool icon="remove" label={t('清除筛选')} onClick={() => {
         setDraftFilters(editFilters([]));
         setOffsets([0]);
         setCriteria((current) => ({ ...current, filters: [], orGroups: false }));
-      }}>{t('清除筛选')}</button>}
-      {!!criteria.sorts.length && <button className="btn btn-sm btn-ghost" type="button"
-        onClick={() => setSorts([])}>{t('清除排序')}</button>}
+      }} />}
+      {!!criteria.sorts.length && <GridTool icon="reset" label={t('清除排序')} onClick={() => setSorts([])} />}
       {page.data && <>
         {!!primary.length && primary.every(key => page.data?.columns?.some(c => c.name === key)) &&
           <GridTool icon="pin" data-group-start label={t('冻结主键')} onClick={() => preferences.update({ ...layout, frozen: [...primary] })} />}
@@ -938,21 +1005,22 @@ function TablePreview({ engine, workspaceId, table, structure, shown, visible }:
       {!readOnly && page.data?.editing?.canInsert && <GridTool icon="add" data-group-start label={t('新增记录')} text disabled={saving || page.busy} onClick={startInsert} />}
       {!readOnly && page.data?.editing?.canInsert && <GridTool icon="paste" label={t('从 Excel 追加')} text disabled={saving || page.busy}
         onClick={() => void startPasteAppend()} />}
+      <GridTool icon="copy" label={t('复制')} disabled={!selectedCount || saving || page.busy} onClick={copySelectedRows} />
       {!readOnly && page.data?.editing?.canInsert && selectedCount === 1 &&
         <GridTool icon="copy" text label={t('复制已选行')} disabled={saving || page.busy} onClick={startCopy} />}
       {!readOnly && page.data?.editing?.canDelete && selectedCount > 0 &&
         <GridTool icon="remove" text data-danger label={t('删除已选 {0} 行', selectedCount)}
           disabled={saving || page.busy} onClick={stageDelete} />}
       {!!drafts.size && <>
-        <button className="btn btn-sm" type="button" aria-expanded={review} onClick={() => setReview(!review)}>
-          {t('SQL 预览')} · {t('已暂存 {0} 行。', drafts.size)}</button>
+        <GridTool icon="plan" text label={t('SQL 预览') + ' · ' + t('已暂存 {0} 行。', drafts.size)} aria-expanded={review}
+          onClick={() => setReview(!review)} />
         <GridTool icon="undo" label={t('撤销')} disabled={saving} onClick={() => {
           const [id, row] = [...drafts].at(-1)!;
           undo(id, row.operation === 'update' || !row.operation ? row.changes?.at(-1)?.column : undefined);
         }} />
-        <button className="btn btn-sm btn-primary" type="button" disabled={readOnly || needsReconciliation || saving || page.busy || !!page.error || !page.data?.editing}
-          onClick={() => void commit()}>{t(saving ? '正在提交…' : '统一提交')}</button>
-        {saving && <button className="btn btn-sm btn-ghost" type="button" onClick={cancelCommit}>{t('取消提交')}</button>}
+        <GridTool icon="run" text label={t(saving ? '正在提交…' : '统一提交')} disabled={readOnly || needsReconciliation || saving || page.busy || !!page.error || !page.data?.editing}
+          onClick={() => void commit()} />
+        {saving && <GridTool icon="remove" text label={t('取消提交')} onClick={cancelCommit} />}
       </>}
     </div>
     {transfer === 'export' && <DatabaseExport onBusyChange={setTransferBusy} workspaceId={workspaceId} engine={engine} visible={visible} tableName={name}

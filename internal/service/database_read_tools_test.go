@@ -17,14 +17,22 @@ func a04Call(t *testing.T, session *ToolSession, name, resource, peer string, ar
 	if err != nil {
 		t.Fatal(err)
 	}
-	call, err := session.Start(t.Context(), ToolRequest{Name: name, Resource: resource, Peer: peer, Arguments: raw})
+	timeout := 12 * time.Second
+	if name == "files.release" {
+		// One release can spawn multiple SSH commands for build, backup,
+		// publication, health checks and rollback. Bound the whole sequence.
+		timeout = 55 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+	call, err := session.Start(ctx, ToolRequest{Name: name, Resource: resource, Peer: peer, Arguments: raw})
 	if err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case result := <-call.Done:
 		return result
-	case <-time.After(12 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("tool call stalled")
 	}
 	return ToolResult{}

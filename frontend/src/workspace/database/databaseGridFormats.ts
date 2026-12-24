@@ -12,6 +12,10 @@ function dialect(target: GridTarget) {
   return { mysql, quote, table };
 }
 
+export function qualifiedTableName(target: GridTarget) {
+  return dialect(target).table;
+}
+
 export function referenceDDL(target: GridTarget, structure: service.DatabaseTableStructure) {
   const { table, quote } = dialect(target);
   const definitions = (structure.columns ?? []).map(column =>

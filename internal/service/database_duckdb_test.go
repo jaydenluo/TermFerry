@@ -1,11 +1,17 @@
-//go:build cgo && ((darwin && (amd64 || arm64)) || (linux && (amd64 || arm64)) || (windows && amd64))
+//go:build duckdb_component_test && cgo && ((darwin && (amd64 || arm64)) || (linux && (amd64 || arm64)) || (windows && amd64))
 
 package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"fmt"
+	_ "github.com/duckdb/duckdb-go/v2"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -23,11 +29,29 @@ func TestDatabaseDuckDBReadOnlyFile(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := New(t.TempDir())
+	dataDir := t.TempDir()
+	component := filepath.Join(dataDir, "components", "termferry-duckdb-v0.0.0-"+runtime.GOOS+"-"+runtime.GOARCH)
+	if runtime.GOOS == "windows" {
+		component += ".exe"
+	}
+	cmd := exec.Command("go", "build", "-tags", "component_duckdb", "-o", component, "./cmd/database-component")
+	cmd.Dir = "../.."
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build DuckDB component: %v %s", err, out)
+	}
+	raw, err := os.ReadFile(component)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(component+".sha256", []byte(fmt.Sprintf("%x", sha256.Sum256(raw))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = svc.Close() })
+	svc.SetDatabaseComponentVersion("0.0.0")
 	server, err := svc.AddServer(ServerInput{Alias: "local-duckdb", Host: "local.fixture", User: "test"})
 	if err != nil {
 		t.Fatal(err)

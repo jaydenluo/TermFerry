@@ -6,6 +6,7 @@ import { ConnectionChallenge, useConnectionChallenge } from './ConnectionChallen
 import * as api from '../../wailsjs/go/main/App';
 import { filesync } from '../../wailsjs/go/models';
 import type { service } from '../../wailsjs/go/models';
+import { duration } from './OperationTime';
 import ActionMenu from './ActionMenu';
 import { FileIcon, FolderIcon } from './FileIcons';
 import FileSyncDirection, { getSyncDirection, syncDirectionSettings } from './FileSyncDirection';
@@ -16,6 +17,21 @@ import type { ServerWithKeys } from '../types';
 import { useConfirmation } from './ConfirmationDialog';
 import RsyncInstallHelp from './RsyncInstallHelp';
 import RsyncInstallingDialog from './RsyncInstallingDialog';
+
+const transferMethods: Record<string, string> = {
+  local: '本机智能复制', sftp: 'SFTP 加速', relay: 'SFTP 本机中转', server: '服务器内部复制',
+  rsync: 'rsync 差量传输', direct: '服务器直传', tar: '打包传输', gzip: '压缩打包传输',
+};
+
+function syncStats(p: filesync.Progress) {
+  return [
+    p.method && t(transferMethods[p.method] ?? p.method),
+    p.state === 'running' && !p.paused && !!p.speed && t('当前 {0}/s', sizeLabel(p.speed)),
+    !!p.average && t('平均 {0}/s', sizeLabel(p.average)),
+    p.state === 'running' && !p.paused && !!p.eta && t('剩余约 {0}', duration(p.eta)),
+    !!p.resumed && t('已复用 {0}', sizeLabel(p.resumed)),
+  ].filter(Boolean).join(' · ');
+}
 
 const resultLabels: Record<string, string> = { running: '运行中', success: '成功', failed: '部分或全部失败', cancelled: '已取消' };
 const actionLabels: Record<string, string> = { copy: '新增', replace: '覆盖', delete: '删除', mkdir: '创建文件夹', conflict: '文件冲突' };
@@ -229,10 +245,9 @@ function SyncChangeTable({ changes, directories, taskDirection, renderAction, re
   );
 }
 
-export default function FileSyncPanel({ servers, active, taskTarget, draftTarget, onDraftOpened }: {
+export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpened }: {
   servers: ServerWithKeys[];
   active: boolean;
-  taskTarget?: { taskId: string; runId?: string };
   draftTarget?: { serverId: string; path: string };
   onDraftOpened?(): void;
 }) {
@@ -277,10 +292,6 @@ export default function FileSyncPanel({ servers, active, taskTarget, draftTarget
   const lastRun = useRef('');
   const runTask = useRef<string>();
   const listRevision = useRef(0);
-  const requestedTask = useRef<typeof taskTarget>();
-  const requestedRun = useRef<typeof taskTarget>();
-  const targetTaskRow = useRef<HTMLButtonElement>(null);
-  const targetProgress = useRef<HTMLElement>(null);
   const task = tasks.find(({ id }) => id === selectedId) ?? tasks[0];
   const taskId = task?.id;
   const previous = history?.taskId === taskId ? history?.result : undefined;
@@ -440,22 +451,6 @@ export default function FileSyncPanel({ servers, active, taskTarget, draftTarget
     setShowDeletions(false);
     setPreviewFilter('changes');
   }
-
-  useEffect(() => {
-    if (!active || !taskTarget || taskTarget === requestedTask.current || pending || confirmDeletion ||
-      !tasks.some(item => item.id === taskTarget.taskId)) return;
-    if (task?.id !== taskTarget.taskId) selectTask(taskTarget.taskId);
-    requestedTask.current = taskTarget;
-    targetTaskRow.current?.scrollIntoView({ block: 'nearest' });
-  }, [active, taskTarget, pending, confirmDeletion, tasks, task?.id]);
-
-  useEffect(() => {
-    if (!active || !taskTarget?.runId || taskTarget === requestedRun.current ||
-      taskTarget.runId !== progress?.id || task?.id !== taskTarget.taskId || !targetProgress.current) return;
-    requestedRun.current = taskTarget;
-    targetProgress.current.focus({ preventScroll: true });
-    targetProgress.current.scrollIntoView({ block: 'nearest' });
-  }, [active, taskTarget, task?.id, progress?.id]);
 
   async function perform(label: string, execute: () => Promise<void>) {
     if (action.current) return;
@@ -704,7 +699,6 @@ export default function FileSyncPanel({ servers, active, taskTarget, draftTarget
                 : '';
               return (
                 <button type="button" className="sync-task" key={item.id} aria-pressed={task?.id === item.id}
-                  ref={item.id === taskTarget?.taskId ? targetTaskRow : undefined}
                   disabled={disabled} onClick={() => selectTask(item.id)}>
                   <span className="sync-task-heading">
                     <strong title={item.name}>{item.name}</strong>
@@ -966,13 +960,13 @@ export default function FileSyncPanel({ servers, active, taskTarget, draftTarget
               </section>
             )}
             {progress?.id && (running || (task && runTask.current === task.id)) && (
-              <section className="sync-preview" ref={targetProgress} tabIndex={-1}>
+              <section className="sync-preview">
                 <h2>{running ? t(directUpload ? "正在同步更新" : "正在同步") : t("最近执行结果")}</h2>
                 {progress.uploadDirectory && (
                   <div className="sync-quiet mono">{t('同步目录 {0}', progress.uploadDirectory === '.' ? t('任务根目录') : progress.uploadDirectory)}</div>
                 )}
                 <div role="status" className="sync-preview-tools">
-                  <span>{(progress.paused && running ? t("已暂停") : t(resultLabels[progress.state] ?? '—'))} · {progress.completed}/{progress.total} · {sizeLabel(progress.bytes)} / {sizeLabel(progress.totalBytes)}</span>
+                  <span>{(progress.paused && running ? t(["rsync", "server", "direct"].includes(progress.method ?? "") ? "暂停中，已开始的文件会先完成" : "已暂停") : t(resultLabels[progress.state] ?? '—'))} · {progress.completed}/{progress.total} · {sizeLabel(progress.bytes)} / {sizeLabel(progress.totalBytes)}</span>
                   {!running && progress.retryable && <button type="button" className="btn btn-primary" disabled={disabled}
                     onClick={() => void retryTransfer()}>{t('重试未完成项')}</button>}
                   {running && <button type="button" className="btn btn-ghost" disabled={changingPause || cancelRequested}
@@ -986,6 +980,7 @@ export default function FileSyncPanel({ servers, active, taskTarget, draftTarget
                 {twoWay && !running && (progress.state === 'failed' || progress.state === 'cancelled') && (
                   <p className="sync-quiet">{t("请重新比较目录，确认尚未完成的变更。")}</p>
                 )}
+                {progress.method && <div className="sync-quiet">{syncStats(progress)}</div>}
                 {progress.current && <div className="sync-quiet mono">{progress.current}</div>}
                 {running && <progress max={progress.totalBytes || progress.total || 1}
                   value={progress.total === 0 ? undefined : progress.totalBytes ? progress.bytes : progress.completed} />}

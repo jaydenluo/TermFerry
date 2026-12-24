@@ -116,6 +116,8 @@ export const App = {
   ForgetPassword: (serverID: string): Promise<void> => WailsApp.ForgetPassword(serverID),
   HasPassword: (serverID: string): Promise<boolean> => WailsApp.HasPassword(serverID),
   RevealPassword: (serverID: string): Promise<string> => WailsApp.RevealPassword(serverID),
+  GetPastePreferences: WailsApp.GetPastePreferences,
+  SetPastePreferences: WailsApp.SetPastePreferences,
   GetAppInfo: (): Promise<AppInfo> => WailsApp.GetAppInfo(),
   OpenDataDir: (): Promise<void> => WailsApp.OpenDataDir(),
   OpenKeyDir: (): Promise<void> => WailsApp.OpenKeyDir(),
@@ -195,7 +197,7 @@ export const Workspace = {
 export type WorkspaceAIMode = 'ask' | 'diagnose' | 'plan' | 'agent';
 export type WorkspaceAIGrant = Pick<automation.AgentResourceSelection,
   'kind' | 'workspaceId' | 'serverId' | 'account' | 'resourceId' | 'connectionId' | 'database' | 'schema'>;
-export type WorkspaceAIInput = Pick<service.AgentInput, 'images' | 'mode' | 'goal' | 'selected' | 'sensitive' | 'maxTurns'> & {
+export type WorkspaceAIInput = Pick<service.AgentInput, 'workflow' | 'engine' | 'codexModel' | 'images' | 'mode' | 'goal' | 'constraints' | 'selected' | 'sensitive' | 'maxTurns'> & {
   modelId?: string;
   modelName?: string;
   reasoningEffort?: string;
@@ -203,23 +205,7 @@ export type WorkspaceAIInput = Pick<service.AgentInput, 'images' | 'mode' | 'goa
   sourceWorkspaces: string[];
   opsMemory?: Pick<service.OpsMemoryReference, 'scope' | 'ids'>;
 };
-export type WorkspaceAIUpdate = { phase: 'connecting' | 'receiving' | 'reading'; preview?: string; turn: number };
-
-export type WorkspaceAITask = {
-  id: string;
-  goal: string;
-  status: string;
-  active: boolean;
-  cancelRequested: boolean;
-  plan: string[];
-  selections: WorkspaceAIGrant[];
-  steps: {
-    name: string; arguments: string; resource: number; peer: number; status: string;
-    remote: boolean; evidence?: import("./workspace/diagnosticEvidence").DiagnosticEvidence;
-  }[];
-  log: { at: string; status: string; message?: string }[];
-  result: service.AgentRunResult;
-};
+export type WorkspaceAIUpdate = { phase: string; total?: number; preview?: string; turn: number; tool?: string; resource?: string };
 
 // Preserve optional one-run authorization with both existing and regenerated
 // desktop bindings. Task selections contain identity only.
@@ -227,16 +213,28 @@ function agentSelections(grants: WorkspaceAIGrant[]) {
   return grants.map(grant => Object.assign(new automation.AgentResourceSelection(), grant));
 }
 
+export const CodexAI = {
+  check: WailsApp.CheckCodexCLI,
+  folder: () => WailsApp.PickLocalFolder(t('项目目录')),
+  steer: WailsApp.SteerCodexProject,
+  run: (id: string, project: Omit<service.CodexProject, 'convertValues'>) =>
+    WailsApp.RunCodexProject(id, new service.CodexProject(project)),
+  subscribe(handler: (id: string, update: {kind: string; text: string}) => void): () => void {
+    const runtime = (window as unknown as {runtime?: {EventsOn?(name: string, cb: typeof handler): () => void}}).runtime;
+    return runtime?.EventsOn?.('codex:project', handler) ?? (() => {});
+  },
+};
+
 export const WorkspaceAI = {
+  loadHistory: WailsApp.LoadAIHistory,
+  saveHistory: WailsApp.SaveAIHistory,
   models: WailsApp.ListAIModels,
   catalog: WailsApp.ConversationModelCatalog,
   policy: WailsApp.GetAIPolicy,
   run: (id: string, { opsMemory, ...input }: WorkspaceAIInput, grants: WorkspaceAIGrant[]) =>
     WailsApp.RunAgent(id, new service.AgentInput({ ...input, opsMemory }), agentSelections(grants)),
   stop: WailsApp.CancelAgentRun,
-  tasks: () => WailsApp.ListAgentTasks() as Promise<WorkspaceAITask[]>,
   controlTask: WailsApp.ControlAgentTask,
-  resumeTask: (id: string, grants: WorkspaceAIGrant[]) => WailsApp.ResumeAgentTask(id, agentSelections(grants)),
   subscribe(handler: (id: string, update: WorkspaceAIUpdate) => void): () => void {
     const runtime = (window as unknown as { runtime?: {
       EventsOn?(name: string, cb: (id: string, update: WorkspaceAIUpdate) => void): () => void;

@@ -132,7 +132,7 @@ func fileSyncSFTPFixture(t *testing.T) (int, string) {
 				defer conn.Close()
 				go ssh.DiscardRequests(requests)
 				for channel := range channels {
-					serveFileSyncSFTP(channel)
+					clients.Go(func() { serveFileSyncSFTP(channel) })
 				}
 			})
 		}

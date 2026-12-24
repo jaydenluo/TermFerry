@@ -3,6 +3,7 @@
 export const MOCK_BACKEND = `
 (function () {
   const now = new Date().toISOString();
+  let pastePreferences = { enabled: true, autoClose: true, verify: false };
   const keys = [
     { id: 'k1', name: 'ops-2026', algorithm: 'ed25519', privateKeyPath: '/Users/szys/.ssh/id_ed25519',
       publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... ops@company.com', fingerprint: 'SHA256:8kZ2mNpQxV7rLbWc3jYhTn5AsDfGkLwPqXcVbNmEjKu',
@@ -115,10 +116,11 @@ export const MOCK_BACKEND = `
     ClearHistory: async () => { audit.splice(0); logs.splice(0); },
     GetAIPolicy: async () => ({daily: '', perTask: '', rates: [], routes: []}),
     AIUsage: async () => [],
+    LoadAIHistory: async () => '{}',
+    SaveAIHistory: async () => {},
     ListAIModels: async () => [],
     RevealAIModelKey: async () => "",
     RevealProxyPassword: async () => "",
-    ListAgentTasks: async () => [],
     SearchOpsMemories: async () => [],
     ProjectLocalOnly: async () => false,
     SetProjectLocalOnly: async () => { throw new Error('项目外发限制仅在桌面应用中可用'); },
@@ -132,6 +134,8 @@ export const MOCK_BACKEND = `
     SavePassword: async () => {},
     ForgetPassword: async () => {},
     HasPassword: async () => true,
+    GetPastePreferences: async () => pastePreferences,
+    SetPastePreferences: async (value) => { pastePreferences = value; },
     GetAppInfo: async () => ({ version: '1.0.0', dataDir: '/Users/szys/Library/Application Support/ServerKeyManager', keyDir: '/Users/szys/Library/Application Support/ServerKeyManager/keys', vaultOk: true, platform: 'darwin/arm64', buildTime: '2026-12-07' }),
     OpenDataDir: async () => {},
     OpenKeyDir: async () => {},

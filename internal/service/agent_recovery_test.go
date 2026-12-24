@@ -14,6 +14,46 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestAgentUpdateIncludesCurrentToolAndResource(t *testing.T) {
+	var calls atomic.Int32
+	var handle string
+	s, session, granted, _ := agentFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			agentFixtureCall(w, 1, "fixture.read", handle, `{}`, "")
+		case 2:
+			agentFixtureAnswer(w, "read complete", `["E1"]`)
+		default:
+			t.Error("unexpected model request")
+		}
+	})
+	handle = granted
+	if err := registerTool(s, "fixture.read", ToolWorkspaceResource, 0,
+		func(map[string]any) error { return nil },
+		func(context.Context, ToolTarget, map[string]any) (ToolOutput, error) {
+			return ToolOutput{Content: "fixture"}, nil
+		}); err != nil {
+		t.Fatal(err)
+	}
+	updates := []AgentUpdate{}
+	result, err := s.runAgent(t.Context(), AgentInput{Mode: AgentDiagnose, Goal: "inspect"}, session, []string{handle},
+		agentLimits{5 * time.Second, 250 * time.Millisecond, 75 * time.Millisecond}, func(update AgentUpdate) {
+			updates = append(updates, update)
+		})
+	if err != nil || result.Status != "completed" {
+		t.Fatalf("status=%s err=%v", result.Status, err)
+	}
+	found := false
+	for _, update := range updates {
+		if update.Phase == "reading" && update.Tool == "fixture.read" && update.Resource == handle {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("tool/resource missing from updates: %+v", updates)
+	}
+}
+
 func TestAgentOllamaEmptyRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		scenario, status string

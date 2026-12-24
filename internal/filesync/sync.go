@@ -47,18 +47,21 @@ type Task struct {
 
 // Change 是预览清单中的一项文件变更。
 type Change struct {
-	Path       string       `json:"path"`
-	Action     string       `json:"action"`
-	Bytes      int64        `json:"bytes"`
-	Left       *FileVersion `json:"left,omitempty"`
-	Right      *FileVersion `json:"right,omitempty"`
-	Direction  string       `json:"direction,omitempty"`
-	Review     bool         `json:"review,omitempty"`
-	source     stamp
-	target     stamp
-	sourceHash string
-	targetHash string
-	upload     bool
+	Path        string       `json:"path"`
+	Action      string       `json:"action"`
+	Bytes       int64        `json:"bytes"`
+	Left        *FileVersion `json:"left,omitempty"`
+	Right       *FileVersion `json:"right,omitempty"`
+	Direction   string       `json:"direction,omitempty"`
+	Review      bool         `json:"review,omitempty"`
+	verifyPaste bool
+	source      stamp
+	target      stamp
+	sourceHash  string
+	targetHash  string
+	credited    int64
+	staged      string
+	upload      bool
 }
 
 // DirectorySize reports the bytes in scope on each side. Nil means the directory is absent.
@@ -101,6 +104,11 @@ type Progress struct {
 	Current         string   `json:"current"`
 	Errors          []string `json:"errors"`
 	Paused          bool     `json:"paused"`
+	Method          string   `json:"method,omitempty"`
+	Speed           int64    `json:"speed,omitempty"`
+	Average         int64    `json:"average,omitempty"`
+	ETA             int64    `json:"eta,omitempty"`
+	Resumed         int64    `json:"resumed,omitempty"`
 }
 
 // Tree 在同步根目录内操作，以斜杠表示相对路径。
@@ -149,7 +157,7 @@ func ValidateImportedTask(task Task) error {
 		return errors.New("并行复制数需要在 1 到 16 之间，或选择自动设置")
 	}
 	switch task.Transport {
-	case "", "sftp":
+	case "", "auto", "sftp":
 	case "rsync":
 		if task.Left.ServerID != "" && task.Right.ServerID != "" {
 			return errors.New("两台远程主机请选择服务器直传")
@@ -350,54 +358,81 @@ func (r *scanReporter) send() {
 
 // scanDirectory 只进入实际目录，符号链接和其他特殊文件在清单中用于检测冲突。
 func scanDirectory(ctx context.Context, tree Tree, dir string, rules filter, entries map[string]stamp, emptyDirs map[string]bool, report *scanReporter) error {
-	if err := Checkpoint(ctx); err != nil {
-		return err
-	}
-	report.progress.Current = dir
-	report.emit(dir == ".")
-	children, err := tree.ReadDir(dir)
-	if err != nil {
-		return fmt.Errorf("读取 %s: %w", dir, err)
-	}
-	if emptyDirs != nil && dir != "." && len(children) == 0 {
-		emptyDirs[dir] = true
-	}
-	report.progress.Directories++
-	var subdirs []string
-	for _, child := range children {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var mu sync.Mutex
+	var group sync.WaitGroup
+	// Only directory reads run concurrently. Protect the inventory and reporter together.
+	slots := make(chan struct{}, 3)
+	var walk func(string) error
+	walk = func(dir string) error {
 		if err := Checkpoint(ctx); err != nil {
 			return err
 		}
-		name := child.Name()
-		if name == "." || !validSyncPath(name) || strings.Contains(name, "/") {
-			return fmt.Errorf("无法同步文件名 %q", name)
+		mu.Lock()
+		report.progress.Current = dir
+		report.emit(dir == ".")
+		mu.Unlock()
+		children, err := tree.ReadDir(dir)
+		if err != nil {
+			return fmt.Errorf("读取 %s: %w", dir, err)
 		}
-		// 中断的传输可能留下临时文件，后续同步不传播或删除它。
-		if isSyncTemporary(name) {
-			continue
+		var subdirs []string
+		mu.Lock()
+		if emptyDirs != nil && dir != "." && len(children) == 0 {
+			emptyDirs[dir] = true
 		}
-		relative := path.Join(dir, name)
-		entries[relative] = fingerprint(child)
-		if child.Mode().IsRegular() {
-			report.progress.Files++
+		report.progress.Directories++
+		for _, child := range children {
+			if err := Checkpoint(ctx); err != nil {
+				mu.Unlock()
+				return err
+			}
+			name := child.Name()
+			if name == "." || !validSyncPath(name) || strings.Contains(name, "/") {
+				mu.Unlock()
+				return fmt.Errorf("无法同步文件名 %q", name)
+			}
+			if isSyncTemporary(name) {
+				continue
+			}
+			relative := path.Join(dir, name)
+			entries[relative] = fingerprint(child)
+			if child.Mode().IsRegular() {
+				report.progress.Files++
+			}
+			if child.IsDir() && !rules.excludesDirectory(relative) {
+				subdirs = append(subdirs, relative)
+				report.progress.Recent = append(report.progress.Recent, relative)
+				if len(report.progress.Recent) > 8 {
+					report.progress.Recent = report.progress.Recent[1:]
+				}
+			}
 		}
-		if child.IsDir() && !rules.excludesDirectory(relative) {
-			subdirs = append(subdirs, relative)
+		report.emit(false)
+		mu.Unlock()
+		for _, subdir := range subdirs {
+			select {
+			case slots <- struct{}{}:
+				group.Go(func() {
+					defer func() { <-slots }()
+					if err := walk(subdir); err != nil {
+						cancel(err)
+					}
+				})
+			default:
+				if err := walk(subdir); err != nil {
+					return err
+				}
+			}
 		}
+		return nil
 	}
-	for _, subdir := range subdirs {
-		report.progress.Recent = append(report.progress.Recent, subdir)
-		if len(report.progress.Recent) > 8 {
-			report.progress.Recent = report.progress.Recent[1:]
-		}
+	if err := walk(dir); err != nil {
+		cancel(err)
 	}
-	report.emit(false)
-	for _, subdir := range subdirs {
-		if err := scanDirectory(ctx, tree, subdir, rules, entries, emptyDirs, report); err != nil {
-			return err
-		}
-	}
-	return nil
+	group.Wait()
+	return context.Cause(ctx)
 }
 
 type scanResult struct {
@@ -414,8 +449,14 @@ func scanTrees(ctx context.Context, rules filter, source, target Tree, sourceSid
 	}
 	var notify func(ScanProgress)
 	if len(updates) > 0 {
-		notify = updates[0]
+		var callbacks sync.Mutex
+		if updates[0] != nil {
+			notify = func(progress ScanProgress) { callbacks.Lock(); defer callbacks.Unlock(); updates[0](progress) }
+		}
 	}
+	scanCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var group sync.WaitGroup
 	for _, side := range []struct {
 		name, label string
 		tree        Tree
@@ -425,15 +466,22 @@ func scanTrees(ctx context.Context, rules filter, source, target Tree, sourceSid
 		{sourceSide, "源", source, from, leftEmpty},
 		{targetSide, "目标", target, to, rightEmpty},
 	} {
-		report := scanReporter{progress: ScanProgress{Side: side.name, Phase: "scanning"}, notify: notify}
-		if err := scanDirectory(ctx, side.tree, ".", rules, side.entries, side.emptyDirs, &report); err != nil {
-			report.progress.Phase = "failed"
+		group.Go(func() {
+			report := scanReporter{progress: ScanProgress{Side: side.name, Phase: "scanning"}, notify: notify}
+			if err := scanDirectory(scanCtx, side.tree, ".", rules, side.entries, side.emptyDirs, &report); err != nil {
+				report.progress.Phase = "failed"
+				report.emit(true)
+				cancel(fmt.Errorf("读取%s目录: %w", side.label, err))
+				return
+			}
+			report.progress.Phase = "complete"
+			report.progress.Current = ""
 			report.emit(true)
-			return scanResult{}, fmt.Errorf("读取%s目录: %w", side.label, err)
-		}
-		report.progress.Phase = "complete"
-		report.progress.Current = ""
-		report.emit(true)
+		})
+	}
+	group.Wait()
+	if err := context.Cause(scanCtx); err != nil {
+		return scanResult{}, err
 	}
 	if notify != nil {
 		notify(ScanProgress{Phase: "comparing"})
@@ -717,7 +765,7 @@ func apply(ctx context.Context, source, target Tree, change Change, onBytes func
 		changedSincePlan = "扫描后本机文件已变更，请重试同步更新"
 		changedDuringTransfer = "传输期间文件已变更，请重试同步更新"
 	}
-	if src != change.source || (!change.upload && dst != change.target) {
+	if src != change.source || ((!change.upload || change.staged != "") && dst != change.target) {
 		return errors.New(changedSincePlan)
 	}
 	if change.upload && dst.Exists {
@@ -762,7 +810,10 @@ func apply(ctx context.Context, source, target Tree, change Change, onBytes func
 	}
 	temporary := path.Join(path.Dir(destination), ".termferry-sync-"+uuid.NewString())
 	temp := temporary
-	if len(transfer) != 0 {
+	network, _ := ctx.Value(networkKey{}).(*NetworkPlan)
+	if change.staged != "" {
+		temp = change.staged
+	} else if len(transfer) != 0 {
 		// 保留原文件名，让 rsync 能在 --copy-dest 中查找同名基准。
 		if err := target.Mkdir(temporary); err != nil {
 			return err
@@ -773,21 +824,29 @@ func apply(ctx context.Context, source, target Tree, change Change, onBytes func
 		if err := transfer[0](ctx, change.Path, temp, dst.Exists); err != nil {
 			return err
 		}
-		info, err := target.Lstat(temp)
+	} else if network != nil && src.Size >= 128<<10 {
+		temp, err = network.stream(ctx, source, target, change.Path, temp, src, onBytes)
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() || info.Size() != src.Size {
-			return errors.New("传输后的文件类型或大小与预览不一致")
-		}
+		defer target.Remove(temp)
 	} else {
 		if err := streamFile(ctx, source, target, change.Path, temp, src, onBytes); err != nil {
 			return err
 		}
 		defer target.Remove(temp)
 	}
+	if change.staged != "" || len(transfer) > 0 || network != nil && src.Size >= 128<<10 {
+		info, err := checkedPath(target, temp, false)
+		if err != nil {
+			return err
+		}
+		if !info.Exists || !info.Mode.IsRegular() || info.Size != src.Size {
+			return errors.New("传输后的文件类型或大小与预览不一致")
+		}
+	}
 	if change.sourceHash != "" {
-		digest, err := digestFile(ctx, target, temp)
+		digest, err := digestFile(ctx, target, temp, src.Size)
 		if err != nil {
 			return err
 		}
@@ -796,6 +855,19 @@ func apply(ctx context.Context, source, target Tree, change Change, onBytes func
 		}
 		if err := verifyPair(ctx, source, target, change); err != nil {
 			return err
+		}
+	}
+	if change.verifyPaste {
+		expected, err := checkedDigest(ctx, source, change.Path, src)
+		if err != nil {
+			return err
+		}
+		got, err := digestFile(ctx, target, temp, src.Size)
+		if err != nil {
+			return err
+		}
+		if expected != got {
+			return errors.New("复制校验失败，已保留原文件")
 		}
 	}
 	if err := target.SetTime(temp, src.Time); err != nil {
@@ -823,8 +895,8 @@ func apply(ctx context.Context, source, target Tree, change Change, onBytes func
 	if err := target.Replace(temp, destination, dst.Exists); err != nil {
 		return err
 	}
-	if len(transfer) != 0 {
-		onBytes(src.Size)
+	if len(transfer) != 0 || change.staged != "" {
+		onBytes(src.Size - change.credited)
 	}
 	return nil
 }

@@ -41,26 +41,6 @@ type Local struct {
 	aead     cipher.AEAD
 }
 
-// OpenForInspection never creates keys, migrates secrets or queries the system keychain.
-func OpenForInspection(dir string) (*Local, error) {
-	key, err := os.ReadFile(filepath.Join(dir, "credentials.key"))
-	if err != nil {
-		return nil, err
-	}
-	if len(key) != 32 {
-		return nil, errors.New("本地凭据加密密钥无效")
-	}
-	aead, err := localCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	db, err := openCredentialDB(filepath.Join(dir, "credentials.db"), "ro")
-	if err != nil {
-		return nil, err
-	}
-	return &Local{db: db, aead: aead, readOnly: true}, nil
-}
-
 func openCredentialDB(path, mode string) (*sql.DB, error) {
 	// Add a leading slash for Windows drive paths in the SQLite file URI.
 	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "mode=" + mode + "&_pragma=busy_timeout(5000)&_pragma=secure_delete(ON)&_txlock=immediate"}

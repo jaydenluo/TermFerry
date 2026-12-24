@@ -176,3 +176,11 @@ func (l *Local) migratePlaintext(db *sql.DB, databasePasswords bool) error {
 func (l *Local) SealServerPassword(id, password string) []byte {
 	return seal(l.aead, Server, id, password)
 }
+
+func (l *Local) SealAIHistory(history string) []byte {
+	return seal(l.aead, "termferry.ai-history", "v1", history)
+}
+
+func (l *Local) OpenAIHistory(data []byte) (string, error) {
+	return unseal(l.aead, "termferry.ai-history", "v1", data)
+}

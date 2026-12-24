@@ -27,7 +27,7 @@ type modelState struct {
 	keys    modelKeyStore
 	probes  map[string]context.CancelFunc
 	closed  bool
-	gptOnly bool
+	desktop bool
 }
 
 const modelPrefix = "ai.model."
@@ -59,7 +59,7 @@ func (s *Service) listAIModels() ([]aimodel.Config, error) {
 		if rows.Scan(&raw) != nil || json.Unmarshal([]byte(raw), &c) != nil || c.Validate() != nil {
 			return nil, errModelStorage
 		}
-		if !s.models.gptOnly || officialGPT(c) {
+		if !s.models.desktop || desktopModelAllowed(c) {
 			list = append(list, c)
 		}
 	}
@@ -79,8 +79,8 @@ func (s *Service) readModel(id string) (aimodel.Config, error) {
 	if err != nil || json.Unmarshal([]byte(raw), &c) != nil || c.ID != id || c.Validate() != nil {
 		return aimodel.Config{}, errModelStorage
 	}
-	if s.models.gptOnly && !officialGPT(c) {
-		return aimodel.Config{}, errGPTOnly
+	if s.models.desktop && !desktopModelAllowed(c) {
+		return aimodel.Config{}, errDesktopModel
 	}
 	return c, nil
 }
@@ -148,8 +148,8 @@ func (s *Service) saveAIModel(c aimodel.Config, key string, clearKey bool) (aimo
 	c.EffortLevels = 0
 	key = strings.TrimSpace(key)
 	c.HasKey = key != "" || old.HasKey && !clearKey
-	if s.models.gptOnly && !officialGPT(c) {
-		return aimodel.Config{}, errGPTOnly
+	if s.models.desktop && !desktopModelAllowed(c) {
+		return aimodel.Config{}, errDesktopModel
 	}
 	if err = c.Validate(); err != nil {
 		return aimodel.Config{}, err

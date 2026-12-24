@@ -12,6 +12,7 @@ import (
 )
 
 const outputLimit = 1024
+const agentOutputLimit = 4096
 
 var errTimeout = errors.New("模型请求超时")
 
@@ -21,6 +22,8 @@ func FallbackReason(err error) string {
 		return "timeout"
 	case errors.Is(err, errLimit):
 		return "rate_limit"
+	case errors.Is(err, ErrEmptyResponse):
+		return "empty_response"
 	}
 	return ""
 }
@@ -62,6 +65,15 @@ func requireLoopback(_, address string, _ syscall.RawConn) error {
 }
 
 type Meter func(inputBound, outputBound int64) (func(Usage) error, error)
+
+// Keep capability probes inexpensive while giving Agent turns enough room
+// for structured conclusions and tool arguments.
+func (c Config) outputTokenLimit() int {
+	if c.maxOutput > 0 {
+		return c.maxOutput
+	}
+	return outputLimit
+}
 
 type Usage struct {
 	Input, Output      int64

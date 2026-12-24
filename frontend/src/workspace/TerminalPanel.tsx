@@ -19,6 +19,7 @@ import type { CommandLibrary } from './commandLibrary';
 import { suggestCommands } from './commandSuggestions';
 import { forwardMacShiftIMEInput } from './terminalInput';
 import './terminalSearch.css';
+import { terminalFontSizes, useTerminalFontSize } from './terminalAppearance';
 
 const terminalThemes: Record<Theme, ITheme> = {
   light: {
@@ -131,6 +132,7 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
   const [status, setStatus] = useState<TerminalStatus>('connecting');
   const [message, setMessage] = useState('');
   const [toolbarVisible, setToolbarVisible] = useState(true);
+  const [fontSize, setFontSize] = useTerminalFontSize();
   const [hasSelection, setHasSelection] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -245,6 +247,7 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
     }
     closeCompletion();
     if (injection.kind === 'directory') {
+      term.focus();
       ws.send(injection.text + '\r');
     } else {
       const command = injection.text.replace(/[\r\n]+$/, '');
@@ -264,8 +267,10 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
     let disposed = false;
     const term = new Terminal({
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-      fontSize: 12,
-      minimumContrastRatio: 4.5,
+      fontSize,
+      minimumContrastRatio: 3,
+      drawBoldTextInBrightColors: true,
+      allowTransparency: false,
       cursorBlink: true,
       cursorStyle: 'bar',
       cursorInactiveStyle: 'bar',
@@ -486,6 +491,13 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
   }, [workspaceId]);
 
   useEffect(() => {
+    if (!terminalRef.current) return;
+    terminalRef.current.options.fontSize = fontSize;
+    // Fit after changing the cell width/height so the PTY receives the new size.
+    requestAnimationFrame(() => terminalRef.current && terminalRef.current.refresh(0, terminalRef.current.rows - 1));
+  }, [fontSize]);
+
+  useEffect(() => {
     if (terminalRef.current) terminalRef.current.options.theme = terminalThemes[theme];
   }, [theme, workspaceId]);
 
@@ -551,6 +563,12 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
     }}>
       {toolbarVisible && (
         <div className="terminal-tools" role="group" aria-label={t("终端工具条")}>
+          <label className="terminal-font-picker" title={t("终端字体大小")}>
+            <select aria-label={t("终端字体大小")} value={fontSize}
+              onChange={event => setFontSize(Number(event.target.value) as typeof fontSize)}>
+              {terminalFontSizes.map(size => <option key={size} value={size}>{size}px</option>)}
+            </select>
+          </label>
           {toolbarActions.map(({ icon, label, run, disabled }) => (
             <button key={icon} type="button" title={label} aria-label={label} data-tool={icon}
               disabled={disabled}

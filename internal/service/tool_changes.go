@@ -142,7 +142,17 @@ func (grant *toolGrant) requiresInteractiveChange() bool {
 	return false
 }
 
-func (session *ToolSession) executeChange(ctx context.Context, state *toolSessionState, id string, request ToolRequest, target ToolTarget, execute toolExecution, tool registeredTool) (ToolOutput, error) {
+// The executor records only reached checkpoints. An approval, a model
+// response or a successful backup alone cannot confirm a write.
+type changeEventKey struct{}
+
+func (session *ToolSession) executeChange(ctx context.Context, state *toolSessionState, id string, request ToolRequest, target ToolTarget, execute toolExecution, tool registeredTool, outcome *string) (ToolOutput, error) {
+	stage := func(phase string) {
+		*outcome = phase
+		if emit, ok := ctx.Value(changeEventKey{}).(func(string)); ok {
+			emit(phase)
+		}
+	}
 	s := session.service
 	policy := tool.change
 	if policy == nil {
@@ -216,6 +226,7 @@ func (session *ToolSession) executeChange(ctx context.Context, state *toolSessio
 			approval.Peer = &target.peer.ToolResource
 			approval.PeerHost = target.peer.approvalHost()
 		}
+		stage("approval")
 		if !taskToolApproval(ctx, approve, approval) || ctx.Err() != nil {
 			s.auditToolEvent(session.caller, request, id, target.ToolResource, model.ActionToolApproval, model.ResultDenied, ErrToolDenied)
 			return ErrToolDenied
@@ -229,6 +240,7 @@ func (session *ToolSession) executeChange(ctx context.Context, state *toolSessio
 		return nil
 	}
 	if request.Name == "files.release" {
+		stage("building")
 		target.releaseBuild, err = s.prepareReleaseBuild(ctx, target, request.Arguments, approvePreview)
 		if err != nil {
 			return ToolOutput{}, err
@@ -237,9 +249,13 @@ func (session *ToolSession) executeChange(ctx context.Context, state *toolSessio
 			return ToolOutput{}, err
 		}
 	}
+	stage("inspecting")
 	preview, err := policy.inspect(ctx, target, request.Arguments)
 	if err != nil {
 		if policy.manual {
+			if target.grant.database == nil {
+				return ToolOutput{}, err
+			}
 			return target.databaseOutput(nil), err
 		}
 		return ToolOutput{}, ErrToolDenied
@@ -277,6 +293,7 @@ func (session *ToolSession) executeChange(ctx context.Context, state *toolSessio
 		}
 		return nil
 	}
+	stage("rechecking")
 	if err := recheck(); err != nil {
 		return ToolOutput{}, err
 	}
@@ -288,11 +305,17 @@ func (session *ToolSession) executeChange(ctx context.Context, state *toolSessio
 		if _, _, err := checkAccess(); err != nil {
 			return ToolOutput{}, err
 		}
-		return execute(ctx, target)
+		stage("applying")
+		output, err := execute(ctx, target)
+		if err == nil {
+			stage("applied")
+		}
+		return output, err
 	}
 	if err := agentStepBoundary(ctx); err != nil {
 		return ToolOutput{}, err
 	}
+	stage("backing_up")
 	backup, err := policy.backup(ctx, target, request.Arguments, preview.Version)
 	if err != nil || strings.TrimSpace(backup) == "" {
 		return ToolOutput{}, errors.New("required backup unavailable")
@@ -314,14 +337,17 @@ func (session *ToolSession) executeChange(ctx context.Context, state *toolSessio
 	if p, a, err := checkAccess(); err != nil || p != protected || a != autonomous {
 		return ToolOutput{}, ErrToolDenied
 	}
+	stage("applying")
 	output, err := execute(ctx, target)
 	if err == nil {
+		stage("verifying")
 		err = policy.verify(ctx, target, request.Arguments)
 	}
 	if err == nil {
 		err = ctx.Err()
 	}
 	if err == nil {
+		stage("verified")
 		return output, nil
 	}
 
@@ -329,12 +355,15 @@ func (session *ToolSession) executeChange(ctx context.Context, state *toolSessio
 	// has a bounded independent deadline, even when the caller disconnected.
 	recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
+	stage("restoring")
 	restoreErr := policy.restore(recoveryCtx, target, request.Arguments, backup)
 	verifyErr := policy.verifyRestored(recoveryCtx, target, request.Arguments, preview.Version)
 	if restoreErr == nil && verifyErr == nil && recoveryCtx.Err() == nil {
+		stage("restored")
 		recordAgentRollback(ctx)
 		return ToolOutput{}, fmt.Errorf("change failed; recovery verified: %w", err)
 	}
+	stage("recovery_required")
 	s.wsMu.Lock()
 	if s.tools.recoveryBlocked == nil {
 		s.tools.recoveryBlocked = make(map[string]bool)

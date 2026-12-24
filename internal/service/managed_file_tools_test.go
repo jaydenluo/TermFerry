@@ -73,7 +73,10 @@ func c03SSH(t *testing.T, env []string, intercept func([]byte) []byte) *ssh.Clie
 		if intercept != nil {
 			input = intercept(input)
 		}
-		process := exec.Command("sh", "-c", command)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		process := exec.CommandContext(ctx, "sh", "-c", command)
+		process.WaitDelay = 2 * time.Second
 		process.Env = append(os.Environ(), env...)
 		process.Stdin = strings.NewReader(string(input))
 		process.Stdout, process.Stderr = channel, channel.Stderr()

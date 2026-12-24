@@ -86,13 +86,17 @@ function useDockerPoll<T>(load: (signal: AbortSignal) => Promise<T>, active: boo
   return { data, error, busy, refresh: () => setRequest((value) => value + 1) };
 }
 
-function containerReference(workspaceId: string, source: string, container: Container): AIReference {
+function containerReference(workspaceId: string, source: string, container: Container, serverId?: string, account?: string): AIReference {
   return { id: JSON.stringify([workspaceId, 'container', container.id]), kind: 'container', name: container.name,
-    source, workspaceId, detail: container.id, text: referenceText(JSON.stringify({ state: container.state, image: container.image, status: container.status })) };
+    source, workspaceId, containerId: container.id, detail: container.id, text: referenceText(JSON.stringify({ state: container.state, image: container.image, status: container.status })),
+    grant: serverId && account ? { kind: 'workspace', workspaceId, serverId, account, resourceId: workspaceId,
+      connectionId: '', database: '', schema: '' } : undefined };
 }
 
-function DockerLogs({ workspaceId, source, container, active, goBack }: {
+function DockerLogs({ workspaceId, serverId, account, source, container, active, goBack }: {
   workspaceId: string;
+  serverId: string;
+  account: string;
   container: Container;
   source: string;
   active: boolean;
@@ -101,7 +105,7 @@ function DockerLogs({ workspaceId, source, container, active, goBack }: {
   const ai = useAIWorkspace();
   const contextMenu = useContextMenu();
   const [selectedLog, setSelectedLog] = useState<AIReference>();
-  useAIReferences([containerReference(workspaceId, source, container), ...(selectedLog ? [selectedLog] : [])]);
+  useAIReferences([containerReference(workspaceId, source, container, serverId, account), ...(selectedLog ? [selectedLog] : [])]);
   const [live, setLive] = useState(true);
   const log = useRef<HTMLPreElement>(null);
   const stickToTail = useRef(true);
@@ -128,9 +132,9 @@ function DockerLogs({ workspaceId, source, container, active, goBack }: {
     const timestamps = [...lines.matchAll(/^(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))(?=\s)/gm)]
       .map(match => match[1]);
     const from = timestamps[0], until = timestamps[timestamps.length - 1];
-    return { ...containerReference(workspaceId, source, container), id: JSON.stringify([workspaceId, 'log', container.id]),
+    return { ...containerReference(workspaceId, source, container, serverId, account), id: JSON.stringify([workspaceId, 'log', container.id]),
       kind: 'log', text, window: from ? { from, until } : undefined };
-  }, [workspaceId, source, container]);
+  }, [workspaceId, source, container, serverId, account]);
   useEffect(() => {
     if (!ai) return;
     const onSelection = () => {
@@ -395,9 +399,11 @@ const containerColumns = [
   { id: 'ports', label: '端口', width: 38 },
 ] as const;
 
-function LiveContainers({ workspaceId, source, statusTarget }: {
+function LiveContainers({ workspaceId, serverId, account, source, statusTarget }: {
   source: string;
   workspaceId: string;
+  serverId: string;
+  account: string;
   statusTarget: HTMLDivElement | null;
 }) {
   const [sort, setSort] = useState<'name' | 'cpu' | 'memory'>('name');
@@ -423,7 +429,7 @@ function LiveContainers({ workspaceId, source, statusTarget }: {
   const loadSamples = useCallback(() => GetLiveContainerSamples(workspaceId), [workspaceId]);
   const containers = useDockerPoll(loadContainers, !selected, 5000);
   const samples = useDockerPoll(loadSamples, !selected, 10_000);
-  useAIReferences((containers.data ?? []).map(container => containerReference(workspaceId, source, container)));
+  useAIReferences((containers.data ?? []).map(container => containerReference(workspaceId, source, container, serverId, account)));
   const latest = samples.data ?? [];
   const lastTime = samples.error ? undefined : latest[0]?.time;
   const stats = new Map(latest.map((sample) => [sample.id, sample]));
@@ -456,7 +462,7 @@ function LiveContainers({ workspaceId, source, statusTarget }: {
   };
 
   if (selected) {
-    return <DockerLogs workspaceId={workspaceId} source={source} container={selected} active goBack={() => setSelected(undefined)} />;
+    return <DockerLogs workspaceId={workspaceId} serverId={serverId} account={account} source={source} container={selected} active goBack={() => setSelected(undefined)} />;
   }
 
   return <>
@@ -647,7 +653,8 @@ function CollectorSettings({ interval, days, diskIO, changing, onSave }: {
   </form>;
 }
 
-function ContainerCharts({ workspaceId, serverId, source, statusTarget, operation, onConfigure }: CollectorActions & {
+function ContainerCharts({ workspaceId, serverId, account, source, statusTarget, operation, onConfigure }: CollectorActions & {
+  account: string;
   source: string;
   workspaceId: string;
   serverId: string;
@@ -709,7 +716,9 @@ function ContainerCharts({ workspaceId, serverId, source, statusTarget, operatio
   }, [state?.latest, containers.data]);
   const selectedContainers = useMemo(() => chartContainers.filter(({ id }) => !excludedIds.has(id)), [chartContainers, excludedIds]);
   useAIReferences(chartContainers.map(container => ({
-    kind: 'metric', name: container.label, source, workspaceId,
+    kind: 'metric', name: container.label, source, workspaceId, containerId: container.id,
+    grant: account ? { kind: 'workspace', workspaceId, serverId, account, resourceId: workspaceId,
+      connectionId: '', database: '', schema: '' } : undefined,
     id: JSON.stringify([workspaceId, 'container-metric', container.id]),
     detail: t('历史周期') + ' · ' + minutes + ' ' + t('分钟'),
   })));
@@ -809,8 +818,10 @@ function ContainerCharts({ workspaceId, serverId, source, statusTarget, operatio
 
 const containerViewKey = 'termferry.container-view';
 
-export default function DockerDashboard({ serverId, source = serverId, visible = true, onBack, onConnect, operation, onConfigure, diagnosticRequest, onDismissDiagnostic }: CollectorActions & {
+export default function DockerDashboard({ serverId, preferredWorkspace, account = '', source = serverId, visible = true, onBack, onConnect, operation, onConfigure, diagnosticRequest, onDismissDiagnostic }: CollectorActions & {
   serverId: string;
+  preferredWorkspace?: string;
+  account?: string;
   source?: string;
   visible?: boolean;
   onBack(): void;
@@ -862,20 +873,22 @@ export default function DockerDashboard({ serverId, source = serverId, visible =
         <pre className="docker-log-output" aria-label={t('容器日志')}>{typeof diagnosticRequest.section.data === 'string' ?
           diagnosticRequest.section.data : t('无观测数据')}</pre>}
     </section> : <div className={`container-page-content container-page-content-${tab}`}>
-      <ConnectedContainerView key={serverId} serverId={serverId} source={source} tab={tab} onConnect={onConnect} statusTarget={statusTarget}
+      <ConnectedContainerView key={preferredWorkspace || serverId} preferredWorkspace={preferredWorkspace} serverId={serverId} account={account} source={source} tab={tab} onConnect={onConnect} statusTarget={statusTarget}
         operation={operation} onConfigure={onConfigure} />
     </div>}
   </section></DockerPageVisible.Provider>;
 }
 
-function ConnectedContainerView({ serverId, source, tab, onConnect, statusTarget, operation, onConfigure }: CollectorActions & {
+function ConnectedContainerView({ serverId, preferredWorkspace, account, source, tab, onConnect, statusTarget, operation, onConfigure }: CollectorActions & {
   serverId: string;
+  preferredWorkspace?: string;
+  account: string;
   source: string;
   tab: 'list' | 'charts';
   onConnect(): void;
   statusTarget: HTMLDivElement | null;
 }) {
-  const loadHost = useCallback(() => GetContainerWorkspaceID(serverId), [serverId]);
+  const loadHost = useCallback(() => preferredWorkspace ? Promise.resolve(preferredWorkspace) : GetContainerWorkspaceID(serverId), [preferredWorkspace, serverId]);
   const host = useDockerPoll(loadHost, true, 5000);
   const workspaceId = host.data;
   return <>
@@ -885,9 +898,9 @@ function ConnectedContainerView({ serverId, source, tab, onConnect, statusTarget
         <p>{t("连接服务器后可查看 Docker 容器。")}</p>
         <button type="button" className="btn btn-primary" onClick={onConnect}>{t("马上连接")}</button>
       </div>
-      : tab === 'list' ? <LiveContainers key={workspaceId} workspaceId={workspaceId} source={source} statusTarget={statusTarget}
+      : tab === 'list' ? <LiveContainers key={workspaceId} workspaceId={workspaceId} serverId={serverId} account={workspaceId === preferredWorkspace ? account : ''} source={source} statusTarget={statusTarget}
         />
-      : <ContainerCharts key={workspaceId} workspaceId={workspaceId} source={source} serverId={serverId} statusTarget={statusTarget}
+      : <ContainerCharts key={workspaceId} account={workspaceId === preferredWorkspace ? account : ''} workspaceId={workspaceId} source={source} serverId={serverId} statusTarget={statusTarget}
         operation={operation} onConfigure={onConfigure} />}
   </>;
 }

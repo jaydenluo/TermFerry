@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fff; --fg: #182132; --muted: #586678; --border: #d7dee6;
+  --accent: #1265ca; --fill: #f4f7fb; --danger: #b73227;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #181b20; --fg: #eef2f8; --muted: #a8b4c5; --border: #414957;
+    --accent: #75b6ff; --fill: #272d36; --danger: #ff928c; }
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body {
+  margin: 0; padding: 20px 22px 16px; height: 100vh;
+  background: var(--bg); color: var(--fg);
+  font: 13px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+  display: flex; flex-direction: column;
+}
+header, .row, footer, label { display: flex; align-items: center; gap: 9px }
+header { color: var(--accent); margin-bottom: 10px }
+h1 { font-size: 17px; font-weight: 600; margin: 0; color: var(--fg); flex: 1 }
+strong { font-size: 18px }
+.path { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0 }
+#to, #current, #speed { color: var(--muted); font-size: 12px }
+#current { flex-shrink: 1; direction: rtl; text-align: left; unicode-bidi: plaintext }
+#speed { white-space: nowrap }
+main { flex: 1; overflow: auto; margin: 12px 0 }
+progress { width: 100%; accent-color: var(--accent); height: 12px; display: block; margin: 5px 0 10px }
+.row { justify-content: space-between; padding: 2px 0 }
+#question { border-top: 1px solid var(--border); padding-top: 8px }
+label { margin-top: 8px; gap: 5px; cursor: pointer }
+input { margin: 0; accent-color: var(--accent) }
+#errors { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--danger); margin-top: 6px }
+footer { border-top: 1px solid var(--border); padding-top: 12px; gap: 7px }
+i { flex: 1 }
+button { font: inherit; padding: 5px 12px; cursor: pointer; border: 1px solid var(--border);
+  border-radius: 7px; color: var(--fg); background: var(--fill); white-space: nowrap }
+button:hover { border-color: var(--accent) }
+button:disabled { opacity: .55; cursor: default }
+#replace, #cancel { color: var(--danger) }
+.primary { background: #1265ca; color: white; border-color: #1265ca }
+button:empty { display: none }

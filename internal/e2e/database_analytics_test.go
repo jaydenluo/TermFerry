@@ -2,8 +2,12 @@ package e2e
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -31,7 +35,8 @@ func TestDatabaseAnalyticsRemoteCatalog(t *testing.T) {
 				t.Skip("enable the corresponding analytics fixture")
 			}
 			ctx := context.Background()
-			svc, err := service.New(t.TempDir())
+			dataDir := t.TempDir()
+			svc, err := service.New(dataDir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -43,6 +48,7 @@ func TestDatabaseAnalyticsRemoteCatalog(t *testing.T) {
 				Password: fixture.password,
 			}
 			if fixture.engine == service.DatabaseClickHouse {
+				installClickHouseFixtureComponent(t, dataDir, svc)
 				for _, cmd := range []string{fixture.ddl, fixture.insert} {
 					// ClickHouse adapter is read-only. Create fixture data through the test runner.
 					command := fmt.Sprintf("docker exec %s clickhouse-client --user termferry --password termferry-fixture-only --query %q", id, cmd)
@@ -133,4 +139,28 @@ exit
 			}
 		})
 	}
+}
+
+// installClickHouseFixtureComponent exercises the same executable used by releases.
+func installClickHouseFixtureComponent(t *testing.T, dataDir string, svc *service.Service) {
+	t.Helper()
+	const version = "0.0.0"
+	name := "termferry-clickhouse-v" + version + "-" + runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := filepath.Join(dataDir, "components", name)
+	cmd := exec.Command("go", "build", "-tags", "component_clickhouse", "-o", path, "./cmd/database-component")
+	cmd.Dir = "../.."
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build ClickHouse component: %v %s", err, out)
+	}
+	binary, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".sha256", []byte(fmt.Sprintf("%x", sha256.Sum256(binary))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	svc.SetDatabaseComponentVersion(version)
 }

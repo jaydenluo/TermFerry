@@ -10,7 +10,7 @@ const files = buildSync({
 }).outputFiles;
 const browserType = process.env.TERMFERRY_LAYOUT === 'webkit' ? webkit : chromium;
 
-async function openApp(browser, viewport, secondDatabase = false, platform) {
+async function openApp(browser, viewport, secondDatabase = false, platform, tools = true) {
   const page = await browser.newPage({ locale: 'zh-CN', viewport });
   page.setDefaultTimeout(6000);
   if (platform) await page.addInitScript(value => Object.defineProperty(navigator, 'platform', { value }), platform);
@@ -18,7 +18,7 @@ async function openApp(browser, viewport, secondDatabase = false, platform) {
     contentType: 'text/html', body: '<!doctype html><div id="root"></div>',
   }));
   await page.goto('http://localhost/');
-  await page.evaluate(secondDatabase => {
+  await page.evaluate(({ secondDatabase, tools }) => {
     localStorage.setItem('termferry.language', 'zh-CN');
     localStorage.setItem('termferry.workspace-sidebar-open', 'false');
     localStorage.setItem('termferry.workspace-session.v1', JSON.stringify({
@@ -27,8 +27,9 @@ async function openApp(browser, viewport, secondDatabase = false, platform) {
     const servers = ['east', 'west', ...Array.from({ length: 18 }, (_, i) => 'fixture-' + i)].map(id => ({
       id, alias: id, user: 'fixture', host: id + '.invalid', port: 22, connection: {}, keys: [],
     }));
-    const primary = { id: 'primary', model: 'gpt-6.3-astra', provider: 'openai', baseUrl: 'https://primary.invalid/v1', effortLevels: 5 };
-    const backup = { id: 'backup', model: 'gpt-4.1-mini', provider: 'custom', baseUrl: 'https://backup.invalid/v1' };
+    const primary = { id: 'primary', model: 'gpt-6.3-astra', provider: 'openai', baseUrl: 'https://primary.invalid/v1', effortLevels: 5,
+      tools };
+    const backup = { id: 'backup', tools: true, model: 'gpt-4.1-mini', provider: 'custom', baseUrl: 'https://backup.invalid/v1' };
     const profile = {
       id: 'fixture-db', serverId: '', name: 'fixture-db', database: 'shop', username: 'sales',
       engine: 'mysql', host: 'db.invalid', port: 3306, transport: 'tcp', hasPassword: true, environment: 'test',
@@ -65,6 +66,7 @@ async function openApp(browser, viewport, secondDatabase = false, platform) {
     };
     const app = {
       ListServers: () => servers,
+      PickLocalFolder: () => '/private/fixture-artifacts',
       GetAppInfo: () => ({ version: 'test' }),
       GetSchedule: () => ({}),
       OpenWorkspaceAuthenticated: id => ({
@@ -79,7 +81,7 @@ async function openApp(browser, viewport, secondDatabase = false, platform) {
       TerminalWSURL: () => 'ws://fixture.invalid',
       GetContainerWorkspaceID: id => 'ssh-' + id,
       ListDockerContainers: () => [{
-        id: 'aabbccdd1234', name: 'fixture-container', image: 'fixture', state: 'running', project: '', status: 'up', ports: '',
+        id: 'aabbccdd1234' + 'a'.repeat(52), name: 'fixture-container', image: 'fixture', state: 'running', project: '', status: 'up', ports: '',
       }],
       GetDockerContainerLogs: () => ({ text: '2026-12-17T09:04:00.123456789Z fixture timeout\n2026-12-17T09:06:00Z retry failed\n' }),
       ListSavedDatabaseProfiles: () => secondDatabase ? [profile, { ...profile, id: 'peer-db', name: 'peer-db' }] : [profile],
@@ -93,23 +95,9 @@ async function openApp(browser, viewport, secondDatabase = false, platform) {
         differences: [{ id: 'r1', kind: 'sourceOnly', key: ['1'], source: ['1'], target: [], columns: ['id'], sourceCount: 1, targetCount: 0 }],
         warnings: [], sourceRows: 1, targetRows: 0, fingerprint: 'fixture-fingerprint', comparisonMode: 'full', durationMs: 12,
       }),
-      GetInspections: () => {
-        const rule = { id: 'disk-check', serverId: 'east', kind: 'disk', target: '/', intervalMinutes: 5, threshold: 85 };
-        const sample = { at: new Date().toISOString(), status: 'alarm', detail: 'disk_percent', value: 92 };
-        const event = { id: 'disk-alarm', rule, sample, kind: 'alarm' };
-        const healthy = { rule: { ...rule, id: 'disk-healthy', serverId: 'west' },
-          samples: [{ ...sample, status: 'healthy', value: 38 }] };
-        return { autoRepair: false, checks: [healthy, { rule, samples: [sample], open: event }], events: [event] };
-      },
-      GetInspectionNotificationStatus: () => window.fixtureNotification ?? {},
-      ListAgentTasks: () => window.fixtureTasks?.ai ?? [],
-      ListWorkspaceTransfers: () => window.fixtureTasks?.transfers ?? [],
-      FileSyncProgress: () => window.fixtureTasks?.progress ?? { state: 'idle', id: '' },
-      ListFileSyncTasks: () => window.fixtureTasks?.sync ?? [],
-      ListDatabaseBackupJobs: () => {
-        if (window.fixtureTasks?.backupError) throw new Error('fixture backup unavailable');
-        return window.fixtureTasks?.backups ?? [];
-      },
+      FileSyncProgress: () => ({ state: 'idle', id: '' }),
+      LoadAIHistory: () => localStorage.getItem('fixture.vault') || '{}',
+      SaveAIHistory: raw => localStorage.setItem('fixture.vault', raw),
       ListAIModels: () => [primary, backup],
       ConversationModelCatalog: id => id === primary.id
         ? [primary, { ...primary, model: 'gpt-from-catalog', effortLevels: 0 },
@@ -120,6 +108,17 @@ async function openApp(browser, viewport, secondDatabase = false, platform) {
         rates: [], daily: '', perTask: '',
         routes: ['qa', 'complex'].map(purpose => ({ purpose, primary: primary.id, backup: '' })),
       }),
+      CheckCodexCLI: () => 'codex-cli fixture',
+      RunCodexProject: id => new Promise(resolve => {
+        runs.set(id, resolve);
+        events.get('codex:project')?.(id, { kind: 'resume', text: 'fixture-session' });
+        events.get('codex:project')?.(id, { kind: 'plan', text: 'inspect fixture project' });
+        events.get('codex:project')?.(id, { kind: 'delta', text: 'inspect in progress' });
+      }),
+      SteerCodexProject: (id, text) => {
+        events.get('codex:project')?.(id, { kind: 'steer', text });
+        return true;
+      },
       RunAgent: (id, input) => input.goal === 'refused'
         ? Promise.reject(new Error('fixture access denied'))
         : new Promise(resolve => runs.set(id, resolve)),
@@ -136,7 +135,7 @@ async function openApp(browser, viewport, secondDatabase = false, platform) {
         return object[key] ? object[key](...args) : [];
       },
     }) } };
-  }, secondDatabase);
+  }, { secondDatabase, tools });
   await page.addStyleTag({ content: files.find(file => file.path.endsWith('.css')).text });
   await page.addScriptTag({ content: files.find(file => file.path.endsWith('.js')).text });
   return page;
@@ -149,6 +148,16 @@ const messages = page => page.locator('.ai-messages');
 const field = page => page.getByRole('textbox', { name: '向 AI 提问' });
 const AI = page => page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'AI 助手', exact: true });
 const navigateTo = (page, name) => page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name, exact: true }).click();
+async function assertHighlighted(control) {
+  await control.page().mouse.move(0, 0);
+  await control.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+  assert.ok(await control.evaluate(el => {
+    const style = getComputedStyle(el);
+    return style.borderTopWidth === '0px' && style.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+      style.backgroundColor !== 'transparent';
+  }), 'the selected control stays highlighted after the pointer leaves');
+}
+
 async function selectContext(page, name) {
   await page.getByRole('combobox', { name: '会话上下文' }).click();
   await page.getByRole('option', { name, exact: true }).click();
@@ -183,741 +192,24 @@ async function pick(page, label) {
   await page.locator('.ai-options button').filter({ hasText: label }).first().click();
 }
 
-test('AI, task center and inspections have dedicated pages and notifications open their record', async t => {
+test('AI has a dedicated page and the sidebar has no task center', async t => {
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await openApp(browser, { width: 1280, height: 800 });
   const capture = process.env.TERMFERRY_OPS_SCREENSHOTS;
   const main = page.locator('main.app-content');
+  assert.equal(await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '任务中心', exact: true }).count(), 0);
   await navigateTo(page, '设置');
   const settings = await main.boundingBox();
-  assert.equal(await button(page, '任务中心').count(), 1);
-  assert.equal(await page.locator('.workspace-titlebar .inspection-trigger').count(), 0);
   await AI(page).click();
   await main.getByRole('heading', { name: 'AI 助手' }).waitFor();
   await main.getByRole('heading', { name: '你想排查什么？' }).waitFor();
   assert.equal(await AI(page).getAttribute('aria-current'), 'page');
   assert.equal(await field(page).isVisible(), true);
-  assert.equal(await main.getByRole('button', { name: '任务中心', exact: true }).count(), 0);
   if (capture) await page.screenshot({ path: capture + '/ai.png' });
-  await navigateTo(page, '任务中心');
-  assert.equal(await button(page, '任务中心').getAttribute('aria-current'), 'page');
-  await main.getByText('暂无执行任务').waitFor();
-  assert.equal(await main.getByText('任务历史 (0)').count(), 0);
   await navigateTo(page, '设置');
   assert.equal((await main.boundingBox()).width, settings.width);
   assert.equal(await page.locator('.ai-page').count(), 0);
-  await navigateTo(page, '巡检');
-  await main.getByRole('heading', { name: '巡检', exact: true }).waitFor();
-  const inspections = main.locator('.inspection-check');
-  await inspections.first().waitFor();
-  assert.equal(await inspections.first().getAttribute('data-attention'), 'true');
-  assert.equal(await inspections.count(), 2);
-  await main.getByRole('button', { name: '待处理 1', exact: true }).click();
-  assert.equal(await inspections.count(), 1);
-  await main.getByRole('button', { name: '全部 2', exact: true }).click();
-  if (capture) await page.screenshot({ path: capture + '/inspection.png' });
-  await page.setViewportSize({ width: 480, height: 620 });
-  assert.equal(await main.locator('.inspection-page').evaluate(el => el.scrollWidth <= el.clientWidth), true);
-  if (capture) await page.screenshot({ path: capture + '/inspection-narrow.png' });
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await navigateTo(page, '设置');
-  await page.evaluate(() => {
-    window.fixtureNotification = { eventId: 'disk-alarm', sequence: 1 };
-    window.dispatchEvent(new Event('focus'));
-  });
-  const event = main.locator('article[aria-current="true"]');
-  await event.waitFor();
-  await page.waitForFunction(() => document.activeElement?.matches('.inspection-card[aria-current="true"]'));
-  assert.match(await event.innerText(), /巡检异常/);
-  assert.equal(await page.locator('dialog[open]').count(), 0);
-  if (capture) await page.screenshot({ path: capture + '/notifications.png' });
-});
-
-test('AI shows only the selected host’s pending checks and opens a reviewable draft', async t => {
-  const browser = await browserType.launch();
-  t.after(() => browser.close());
-  const page = await openApp(browser, { width: 1280, height: 800 });
-  await connectWorkspace(page);
-  await AI(page).click();
-  const incident = page.locator('.ai-incidents button');
-  await incident.waitFor();
-  assert.match(await incident.innerText(), /east.*92 %/);
-  await selectContext(page, 'west');
-  await incident.waitFor({ state: 'detached' });
-  await selectContext(page, 'east');
-  await field(page).fill('检查进程');
-  await incident.click();
-  await page.getByRole('heading', { name: '分析巡检结果' }).waitFor();
-  assert.match(await field(page).inputValue(), /east/);
-  assert.match(await scope(page).innerText(), /巡检记录/);
-  assert.equal((await callsTo(page, 'RunAgent')).length, 0);
-  if (process.env.TERMFERRY_OPS_SCREENSHOTS) {
-    await page.screenshot({ path: process.env.TERMFERRY_OPS_SCREENSHOTS + '/draft.png' });
-  }
-  await button(page, '会话历史').click();
-  await button(page, '检查进程').click();
-  assert.equal(await field(page).inputValue(), '检查进程');
-});
-
-test('inspection analysis preserves drafts and stages a command for the matching terminal without running it', async t => {
-  const browser = await browserType.launch();
-  t.after(() => browser.close());
-  const page = await openApp(browser, { width: 1280, height: 800 });
-  await connectWorkspace(page);
-  await AI(page).click();
-  await field(page).pressSequentially('ssh admin@east');
-  assert.equal(await page.getByRole('textbox', { name: '搜索引用资源' }).isVisible(), false);
-  await navigateTo(page, '巡检');
-  await page.getByRole('searchbox', { name: '搜索巡检' }).fill('east');
-  await button(page, 'AI 分析').click();
-  await scope(page).getByText(/巡检记录/).first().waitFor();
-  assert.match(await field(page).inputValue(), /east/);
-  assert.equal((await callsTo(page, 'RunAgent')).length, 0);
-  await button(page, '发送').click();
-  const [[, id, input]] = await callsTo(page, 'RunAgent');
-  assert.equal(input.mode, 'diagnose');
-  assert.match(input.selected, /92 %/);
-  assert.deepEqual(input.sourceWorkspaces, ['ssh-east']);
-  const before = await callsTo(page, 'terminalInput');
-  await page.evaluate(windowId => window.fixtureFinish(windowId, {
-    status: 'completed', answer: '```bash\ndf -h\n```',
-  }), id);
-  await button(page, '填入终端 · east').waitFor();
-  assert.equal((await messages(page).innerText()).split('df -h').length, 2);
-  await page.setViewportSize({ width: 480, height: 620 });
-  const summary = scope(page).getByRole('button', { name: /2 项引用/ });
-  assert.match(await summary.innerText(), /只读.*east/);
-  for (const control of [button(page, '填入终端 · east'), button(page, '发送')]) {
-    assert.ok(await control.evaluate(el => {
-      const r = el.getBoundingClientRect();
-      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-    }));
-  }
-  if (process.env.TERMFERRY_OPS_SCREENSHOTS) {
-    await page.screenshot({ path: process.env.TERMFERRY_OPS_SCREENSHOTS + '/response-narrow.png' });
-  }
-  await summary.click();
-  assert.equal(await scope(page).getByRole('listitem').count(), 2);
-  await summary.click();
-  await page.setViewportSize({ width: 1280, height: 800 });
-  if (process.env.TERMFERRY_OPS_SCREENSHOTS) {
-    await page.screenshot({ path: process.env.TERMFERRY_OPS_SCREENSHOTS + '/response.png' });
-  }
-  await button(page, '填入终端 · east').click();
-  await waitForSingleTerminal(page, 'east');
-  assert.equal(await page.getByRole('textbox', { name: '快捷输入框' }).inputValue(), 'df -h');
-  assert.deepEqual(await callsTo(page, 'terminalInput'), before);
-  await AI(page).click();
-  await button(page, '会话历史').click();
-  await page.getByRole('button', { name: /ssh admin@east/ }).click();
-  assert.equal(await field(page).inputValue(), 'ssh admin@east');
-});
-
-test('global tasks prioritize attention, refresh independently and open the matching source record', async t => {
-  const browser = await browserType.launch();
-  t.after(() => browser.close());
-  const page = await openApp(browser, { width: 1280, height: 800 });
-  await connectWorkspace(page);
-  await page.evaluate(() => {
-    const at = '2026-12-18T10:00:00Z';
-    const endpoint = { kind: 'local', path: '/fixture' };
-    const transfer = { server: 'east', direction: 'download', total: 4096, bytes: 2048, updatedAt: at };
-    window.fixtureTasks = {
-      ai: [{ id: 'approval', goal: '审批清理计划', status: 'waiting_approval', active: true, selections: [],
-        plan: ['等待操作确认'], steps: [], log: [{ at, status: 'waiting_approval' }] }],
-      transfers: [
-        { ...transfer, id: 'active', workspaceId: 'ssh-east', remotePath: '/fixture/report.log', status: 'running' },
-        { ...transfer, id: 'offline', workspaceId: 'closed', remotePath: '/fixture/archive.log', status: 'failed', error: 'fixture network error' },
-      ],
-      progress: { id: 'run-1', taskId: 'sync-2', state: 'running', completed: 1, total: 4, errors: [] },
-      sync: [
-        { id: 'sync-1', name: '示例配置', left: endpoint, right: endpoint },
-        { id: 'sync-2', name: '同步报表', left: endpoint, right: endpoint, direction: 'right' },
-        { id: 'sync-3', name: '旧报表同步', left: endpoint, right: endpoint, lastRun: at, lastResult: 'success' },
-      ],
-      backups: [
-        { id: 'b1', kind: 'backup', status: 'failed', database: 'orders', path: '/fixture/orders.tfbackup', startedAt: at, error: 'fixture backup failed' },
-        { id: 'b2', kind: 'backup', status: 'succeeded', database: 'billing', path: '/fixture/billing.tfbackup', startedAt: at },
-        { id: 'r1', kind: 'restore', status: 'failed', database: 'archive', path: '/fixture/restore.tfbackup', startedAt: at },
-      ],
-      backupError: true,
-    };
-  });
-  const center = page.locator('.task-page');
-  const rows = center.locator('.task-page-row');
-  await navigateTo(page, '任务中心');
-  await center.getByRole('alert').filter({ hasText: 'fixture backup unavailable' }).waitFor();
-  await rows.filter({ hasText: '同步报表' }).waitFor();
-  const titles = () => rows.locator('strong').allTextContents();
-  assert.deepEqual(await titles(), ['审批清理计划', 'report.log', '同步报表', 'archive.log', '旧报表同步']);
-  await page.evaluate(() => { window.fixtureTasks.backupError = false; });
-  await rows.filter({ hasText: 'orders' }).waitFor();
-  assert.equal(await center.getByRole('alert').count(), 0);
-  assert.deepEqual(await titles(), ['审批清理计划', 'report.log', '同步报表', 'orders', 'archive.log', 'billing', '旧报表同步']);
-  const capture = process.env.TERMFERRY_OPS_SCREENSHOTS;
-  if (capture) await page.screenshot({ path: capture + '/global-tasks.png' });
-  await page.setViewportSize({ width: 650, height: 500 });
-  assert.equal(await center.evaluate(el => el.scrollWidth <= el.clientWidth), true);
-  if (capture) await page.screenshot({ path: capture + '/global-tasks-narrow.png' });
-  await page.setViewportSize({ width: 1280, height: 800 });
-  const details = center.getByRole('region', { name: '任务详情' });
-  const stateFilters = center.getByRole('group', { name: '任务状态' });
-  await stateFilters.getByRole('button', { name: '失败及中断 2' }).click();
-  assert.deepEqual(await titles(), ['orders', 'archive.log']);
-  await rows.filter({ hasText: 'orders' }).click();
-  await details.getByText('fixture backup failed', { exact: true }).waitFor();
-  const [listBox, detailBox] = await Promise.all([rows.first().boundingBox(), details.boundingBox()]);
-  assert.ok(listBox.x + listBox.width <= detailBox.x);
-  if (capture) await page.screenshot({ path: capture + '/global-tasks-detail.png' });
-  await page.setViewportSize({ width: 650, height: 500 });
-  assert.equal(await rows.first().isVisible(), false);
-  assert.equal(await details.isVisible(), true);
-  assert.equal(await stateFilters.isVisible(), false);
-  if (capture) await page.screenshot({ path: capture + '/global-tasks-narrow-detail.png' });
-  await button(center, '返回任务列表').click();
-  assert.equal(await rows.first().isVisible(), true);
-  assert.deepEqual(await titles(), ['orders', 'archive.log']);
-  await center.getByRole('searchbox').fill('missing file');
-  await button(center, '重置筛选').click();
-  assert.equal(await rows.count(), 7);
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await stateFilters.getByRole('button', { name: /^全部状态/ }).click();
-  await button(center, 'AI 执行').click();
-  assert.deepEqual(await titles(), ['审批清理计划']);
-  await rows.first().click();
-  await center.getByText('等待操作确认', { exact: true }).waitFor();
-  await page.evaluate(() => { window.fixtureTasks.ai[0].status = 'running'; });
-  await center.getByRole('status').filter({ hasText: '运行中' }).waitFor();
-  await button(center, '返回任务列表').click();
-  await button(center, '文件传输').click();
-  await rows.filter({ hasText: 'archive.log' }).click();
-  await center.getByText('fixture network error', { exact: true }).waitFor();
-  assert.equal(await details.getByText('report.log', { exact: true }).count(), 0);
-  await button(details, '打开工作台传输队列').click();
-  await details.getByText('原工作台已断开连接。').waitFor();
-  await button(center, '返回任务列表').click();
-  await rows.filter({ hasText: 'report.log' }).click();
-  await button(details, '打开工作台传输队列').click();
-  const queue = page.getByRole('region', { name: '文件传输队列' });
-  await queue.getByText('report.log', { exact: true }).waitFor();
-  await page.waitForFunction(() => document.activeElement?.matches('.transfer-queue-item') && document.activeElement.textContent.includes('report.log'));
-  await navigateTo(page, '任务中心');
-  await button(center, '文件同步').click();
-  assert.deepEqual(await titles(), ['同步报表', '旧报表同步']);
-  await rows.filter({ hasText: '同步报表' }).click();
-  await details.getByRole('progressbar', { name: '同步进度' }).waitFor();
-  await button(details, '打开同步任务').click();
-  await page.getByRole('heading', { name: '同步报表', exact: true }).waitFor();
-  await page.getByRole('heading', { name: '正在同步', exact: true }).waitFor();
-  await navigateTo(page, '任务中心');
-  await button(center, '数据库备份').click();
-  await rows.filter({ hasText: 'orders' }).click();
-  await button(details, '打开备份记录').click();
-  const history = page.locator('.db-backup-history:visible');
-  await history.getByText('fixture backup failed', { exact: true }).waitFor();
-  assert.equal(await history.getByText('billing', { exact: false }).count(), 0);
-  assert.equal((await callsTo(page, 'OpenDatabaseConnection')).length, 0);
-  await button(page, '显示全部备份作业').click();
-  await history.getByText('/fixture/billing.tfbackup', { exact: true }).waitFor();
-});
-
-test('B04.1 references, log window, streamed run, cancellation and host history', async t => {
-  const browser = await browserType.launch();
-  t.after(() => browser.close());
-  const page = await openApp(browser, { width: 1330, height: 820 });
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-  await connectWorkspace(page);
-  await switchWorkspace(page, 'west');
-  await switchWorkspace(page, 'east');
-  const terminal = page.locator('.ws-pane:visible .xterm-helper-textarea');
-  await terminal.waitFor();
-  await page.locator('.ws-pane:visible .xterm-screen').click({ button: 'right' });
-  await page.getByRole('menuitem', { name: '全选', exact: true }).click();
-  await terminal.press('Shift+F10');
-  assert.deepEqual(await callsTo(page, 'terminalInput'), [], 'selection shortcut stays local');
-  await page.getByRole('menuitem', { name: '用 AI 解释选区' }).click();
-  assert.equal(await field(page).inputValue(), '请解释选中的内容');
-  assert.equal((await callsTo(page, 'RunAgent')).length, 0);
-  await scope(page).getByRole('button', { name: /^终端选区 ·/ }).click();
-  assert.match(await scope(page).locator('pre').innerText(), /fixture-command[\s\S]+fixture error/);
-  await scope(page).getByRole('button', { name: /^终端选区 ·/ }).click();
-  await pick(page, '主机 · east');
-  await pick(page, '主机 · west');
-  await pick(page, '/fixture/error.log');
-  await pick(page, '/fixture/config');
-  const options = page.locator('.ai-options');
-  await page.getByRole('textbox', { name: '搜索引用资源' }).fill('终端');
-  const selection = button(options, '终端选区 · 终端 1 · fixture@east.invalid');
-  const current = button(options, '终端 · 终端 1 · fixture@east.invalid');
-  assert.equal(await selection.getAttribute('aria-pressed'), 'true');
-  assert.equal(await current.getAttribute('aria-pressed'), 'false');
-  await current.click();
-  assert.equal(await current.getAttribute('aria-pressed'), 'true');
-  assert.equal(await selection.getAttribute('aria-pressed'), 'true');
-  await button(page, '@ 引用资源').click();
-  await scope(page).getByRole('button', { name: /^移除引用 .*\/fixture\/config/ }).click();
-  assert.doesNotMatch(await scope(page).innerText(), /\/fixture\/config/);
-  await pick(page, '/fixture/config');
-  await button(page, '@ 引用资源').click();
-  await navigateTo(page, '远程工作台');
-  await button(page, '查看容器').click();
-  await button(page, 'fixture-container').click();
-  await page.getByLabel('自动刷新日志').uncheck();
-  const log = page.getByLabel('容器日志', { exact: true });
-  await log.scrollIntoViewIfNeeded();
-  const selectLog = () => log.evaluate(el => {
-    const text = el.firstChild;
-    const range = document.createRange();
-    range.setStart(text, text.data.indexOf('fixture timeout'));
-    range.setEnd(text, text.data.indexOf('retry failed') + 'retry failed'.length);
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-    const rect = range.getClientRects()[0];
-    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-  });
-  const addLog = page.getByRole('menuitem', { name: '添加到 AI 引用' });
-  const checkLogMenu = async () => {
-    assert.ok(await addLog.evaluate(el => {
-      const r = el.getBoundingClientRect();
-      return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
-        && el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
-    }), 'log action is visible and receives pointer events');
-  };
-  // Exercise the coordinate-less event separately from a native right click.
-  await selectLog();
-  await log.evaluate(el => el.dispatchEvent(new Event('contextmenu', { bubbles: true, cancelable: true })));
-  await checkLogMenu();
-  await page.keyboard.press('Escape');
-  await addLog.waitFor({ state: 'hidden' });
-  const point = await selectLog();
-  await page.mouse.click(point.x, point.y, { button: 'right' });
-  await checkLogMenu();
-  await addLog.click();
-  const logChip = scope(page).getByRole('button', { name: /^选中日志 ·/ });
-  await logChip.click();
-  await scope(page).getByText('2026-12-17T09:04:00.123456789Z → 2026-12-17T09:06:00Z').waitFor();
-  await logChip.click();
-  await pick(page, '容器 · fixture-container');
-  await button(page, '@ 引用资源').click();
-  await button(page, '模型设置').click();
-  await page.getByRole('combobox', { name: '模型' }).click();
-  await page.getByRole('option', { name: 'gpt-4.1-mini', exact: true }).click();
-  await button(page, '发送').click();
-  const [[, id, input, grants]] = await callsTo(page, 'RunAgent');
-  assert.equal(input.modelId, 'backup');
-  assert.deepEqual(grants, []);
-  assert.deepEqual(new Set(input.sourceWorkspaces), new Set(['ssh-east', 'ssh-west']));
-  const payload = JSON.parse(input.selected);
-  assert.deepEqual(new Set(payload.references.map(item => item.kind)), new Set(['host', 'terminal', 'file', 'directory', 'container', 'log']));
-  assert.equal(payload.references.filter(({ kind }) => kind === 'host').length, 2);
-  const terminals = payload.references.filter(item => item.kind === 'terminal');
-  assert.equal(terminals.length, 2);
-  assert.ok(terminals.every(item => item.source === 'fixture@east.invalid'));
-  assert.equal(terminals.filter(item => !item.text).length, 1);
-  assert.match(terminals.find(item => item.text).text, /fixture-command[\s\S]+fixture error/);
-  assert.deepEqual(payload.references.find(({ kind }) => kind === 'log').window, {
-    from: '2026-12-17T09:04:00.123456789Z', until: '2026-12-17T09:06:00Z',
-  });
-  await page.evaluate(id => {
-    window.fixtureUpdate('different-run', { phase: 'receiving', preview: 'foreign answer', turn: 1 });
-    window.fixtureUpdate(id, { phase: 'receiving', preview: 'fixture preview', turn: 1 });
-  }, id);
-  await messages(page).getByText('fixture preview').waitFor();
-  assert.doesNotMatch(await messages(page).innerText(), /foreign answer/);
-  await selectContext(page, 'west');
-  assert.equal(await field(page).inputValue(), '');
-  assert.doesNotMatch(await scope(page).innerText(), /fixture-container|error.log/);
-  await button(page, '停止另一会话').click();
-  await button(page, '发送').waitFor();
-  assert.deepEqual(await callsTo(page, 'CancelAgentRun'), [['CancelAgentRun', id]]);
-  await selectContext(page, 'east');
-  await messages(page).getByText('fixture canceled').waitFor();
-  await field(page).fill('refused');
-  await button(page, '发送').click();
-  await messages(page).getByRole('alert').filter({ hasText: 'fixture access denied' }).waitFor();
-  assert.equal((await callsTo(page, 'terminalInput')).length, 0);
-  await field(page).fill('fixture followup');
-  await button(page, '发送').click();
-  const lastID = (await callsTo(page, 'RunAgent')).at(-1)[1];
-  await page.evaluate(id => window.fixtureFinish(id), lastID);
-  await messages(page).getByText('fixture answer').waitFor();
-  await button(page, '新会话').click();
-  assert.equal(await field(page).inputValue(), '');
-  await button(page, '会话历史').click();
-  await page.locator('.ai-thread-list').getByRole('button', { name: '请解释选中的内容' }).click();
-  await messages(page).getByText('fixture answer').waitFor();
-
-  await page.locator('.sidebar-link').filter({ hasText: '数据库' }).click();
-  await page.locator('.db-directory-entry').filter({ hasText: 'fixture-db' }).dblclick();
-  await page.locator('.db-directory-catalog:visible details[data-group="TABLE"] > summary').click();
-  await page.locator('.db-object:visible').first().dblclick();
-  await page.locator('.db-grid:visible').waitFor();
-  await AI(page).click();
-  await pick(page, '表 · shop.orders');
-  await scope(page).getByText(/shop.orders/).waitFor();
-  await button(page, '@ 引用资源').click();
-  await navigateTo(page, '数据库');
-  await page.getByRole('button', { name: /新建查询/ }).first().click();
-  await page.locator('.cm-content:visible').fill('SELECT id FROM orders');
-  await AI(page).click();
-  await pick(page, 'SQL 查询语句');
-  await button(page, '@ 引用资源').click();
-  await scope(page).getByRole('button', { name: /^SQL ·/ }).click();
-  assert.match(await scope(page).locator('pre').last().innerText(), /SELECT id FROM orders/);
-  assert.deepEqual(errors, []);
-});
-
-test('B04.2 AI page dropdowns in wide, narrow and short windows', async t => {
-  const browser = await browserType.launch();
-  t.after(() => browser.close());
-  for (const [width, height] of [[1260, 820], [480, 740], [460, 420]]) {
-    await t.test(width + 'x' + height, async t => {
-      const page = await openApp(browser, { width, height });
-      t.after(() => page.close());
-      await connectWorkspace(page);
-      const terminal = page.locator('.ws-pane:visible .xterm-helper-textarea');
-      await terminal.waitFor();
-      await AI(page).click();
-      const panel = page.locator('.ai-page');
-      await panel.getByRole('heading', { name: 'AI 助手' }).waitFor();
-      assert.equal(await terminal.isVisible(), false);
-      const model = panel.getByRole('combobox', { name: '模型' });
-      const mode = panel.getByRole('combobox', { name: '模式' });
-      const mention = button(panel, '@ 引用资源');
-      const toggle = button(panel, '模型设置');
-      await toggle.waitFor();
-      if (process.env.TERMFERRY_OPS_SCREENSHOTS && width === 480) {
-        await page.screenshot({ path: process.env.TERMFERRY_OPS_SCREENSHOTS + '/ai-narrow.png' });
-      }
-      async function openPopup(control, list, following) {
-        await control.scrollIntoViewIfNeeded();
-        const before = await following.boundingBox();
-        await control.click();
-        await assertAnchoredPopup(control, list, following, before);
-      }
-      const context = panel.getByRole('combobox', { name: '会话上下文' });
-      await openPopup(context, panel.getByRole('listbox'), panel.locator('.ai-page-content'));
-      await context.press('Escape');
-      await toggle.click();
-      const slider = panel.getByRole('slider', { name: '推理强度' });
-      assert.equal(await slider.getAttribute('aria-valuetext'), '高');
-      assert.match(await toggle.innerText(), /6.3 Astra/);
-      if (process.env.TERMFERRY_OPS_SCREENSHOTS) await page.screenshot({ path: process.env.TERMFERRY_OPS_SCREENSHOTS + '/effort-' + width + '.png' });
-      await openPopup(model, panel.getByRole('listbox'), slider);
-      assert.doesNotMatch(await panel.getByRole('listbox', { name: '模型' }).innerText(), /https?:\/\//);
-      await panel.getByRole('option', { name: 'gpt-4.1-mini', exact: true }).click();
-      assert.match(await toggle.innerText(), /4.1 Mini/);
-      assert.equal(await slider.count(), 0);
-      if (await model.isVisible()) await model.press('Escape');
-      await panel.locator('.ai-model-card').waitFor({ state: 'hidden' });
-      await openPopup(mode, panel.getByRole('listbox'), button(panel, '发送'));
-      await mode.press('ArrowDown');
-      await mode.press('Enter');
-      assert.match(await mode.innerText(), /只读诊断/);
-      await openPopup(mention, panel.locator('.ai-picker'), field(panel));
-      const options = panel.locator('.ai-options');
-      assert.ok(await options.evaluate(el => el.scrollHeight > el.clientHeight));
-      const search = panel.getByRole('textbox', { name: '搜索引用资源' });
-      await search.press('ArrowDown');
-      await page.keyboard.press('Space');
-      assert.ok(await scope(panel).locator('li').count());
-      await page.keyboard.press('Escape');
-      assert.equal(await field(panel).evaluate(el => el === document.activeElement), true);
-      await pick(page, '主机 · fixture-3');
-      await pick(page, '主机 · fixture-7');
-      await page.keyboard.press('Escape');
-      const references = scope(panel).getByRole('list', { name: '已引用资源' });
-      const [chips, trigger] = await Promise.all([references.boundingBox(), mention.boundingBox()]);
-      assert.equal(await references.getByRole('listitem').count(), 3);
-      assert.ok(chips && trigger && chips.x + chips.width <= trigger.x + 1);
-      assert.ok(chips.y <= trigger.y + trigger.height && chips.y + chips.height >= trigger.y);
-      if (width < 500) {
-        const rows = await references.getByRole('listitem').evaluateAll(items =>
-          new Set(items.map(item => Math.round(item.getBoundingClientRect().top))).size);
-        assert.ok(rows > 1, 'references wrap beside the trigger in narrower windows');
-      }
-      if (process.env.TERMFERRY_OPS_SCREENSHOTS) {
-        await panel.locator('.ai-composer').screenshot({ path: process.env.TERMFERRY_OPS_SCREENSHOTS + '/references-' + width + '.png' });
-      }
-      await navigateTo(page, '远程工作台');
-      await panel.waitFor({ state: 'hidden' });
-      await terminal.waitFor();
-      await terminal.focus();
-      await page.keyboard.press('a');
-      assert.deepEqual(await callsTo(page, 'terminalInput'), [['terminalInput', 'a']]);
-    });
-  }
-});
-
-test('terminal preserves printable symbols and control keys alongside its search shortcut', async t => {
-  const browser = await browserType.launch();
-  t.after(() => browser.close());
-  for (const [platform, find] of [['MacIntel', 'Meta+f'], ['Win32', 'Control+Shift+f']]) {
-    await t.test(platform, async t => {
-      const page = await openApp(browser, { width: 1000, height: 700 }, false, platform);
-      t.after(() => page.close());
-      await connectWorkspace(page);
-      const terminal = page.locator('.ws-pane:visible .xterm-helper-textarea');
-      const search = page.getByRole('searchbox', { name: '搜索终端输出' });
-      await terminal.focus();
-
-      // Press the translated keys. Playwright's Shift+1 reports key "1", unlike a native US layout.
-      for (const key of ['!', '@', '"', '|', '+', '{', ':', '?', '>', '<']) await page.keyboard.press(key);
-      await page.keyboard.down('Shift');
-      await page.keyboard.press('Slash');
-      await page.keyboard.press('Slash');
-      await page.keyboard.up('Shift');
-      await page.keyboard.press('Control+f');
-      await page.keyboard.press('Shift+Tab');
-      await page.keyboard.press('Control+Shift+ArrowLeft');
-      const input = async () => (await callsTo(page, 'terminalInput')).map(([, value]) => value);
-      const expected = ['!', '@', '"', '|', '+', '{', ':', '?', '>', '<', '?', '?', '\x06', '\x1b[Z', '\x1b[1;6D'];
-      assert.deepEqual(await input(), expected);
-      assert.equal(await search.count(), 0);
-
-      await page.keyboard.press(find);
-      await search.waitFor();
-      assert.deepEqual(await input(), expected, 'local search should not send bytes to the PTY');
-      await search.press('Escape');
-      assert.equal(await terminal.evaluate(el => el === document.activeElement), true);
-    });
-  }
-});
-
-test('terminal forwards IME punctuation committed before the shifted keydown exactly once', async t => {
-  const browser = await browserType.launch();
-  t.after(() => browser.close());
-  const page = await openApp(browser, { width: 1000, height: 700 }, false, 'MacIntel');
-  await connectWorkspace(page);
-  const terminal = page.locator('.ws-pane:visible .xterm-helper-textarea');
-  await terminal.focus();
-
-  // WKWebView with Baidu Wubi commits the punctuation before dispatching the Slash keydown.
-  await page.keyboard.down('Shift');
-  for (const count of [1, 2]) {
-    await terminal.evaluate((textarea, data) => {
-      textarea.value += data;
-      textarea.dispatchEvent(new InputEvent('input', { data, inputType: 'insertText', bubbles: true, composed: true }));
-      textarea.dispatchEvent(new KeyboardEvent('keydown', {
-        key: '?', code: 'Slash', keyCode: 229, shiftKey: true, bubbles: true,
-      }));
-      textarea.dispatchEvent(new KeyboardEvent('keyup', {
-        key: '?', code: 'Slash', keyCode: 191, shiftKey: true, bubbles: true,
-      }));
-    }, '？');
-    const sent = (await callsTo(page, 'terminalInput')).map(([, value]) => value);
-    assert.deepEqual(sent, Array(count).fill('？'));
-  }
-  await page.keyboard.up('Shift');
-  await page.keyboard.press('a');
-  assert.deepEqual(await callsTo(page, 'terminalInput'), [
-    ['terminalInput', '？'], ['terminalInput', '？'], ['terminalInput', 'a'],
-  ]);
-});
-
-test('B05 diagnostic replays, exact navigation, comparison selection and incomplete UTC timeline', async t => {
-  const browser = await browserType.launch();
-  t.after(() => browser.close());
-  const page = await openApp(browser, { width: 1330, height: 820 }, true);
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-  await connectWorkspace(page);
-  await switchWorkspace(page, 'west');
-  await page.locator('.sidebar-link').filter({ hasText: '数据库' }).click();
-  for (const name of ['fixture-db', 'peer-db']) {
-    await page.locator('.db-directory-entry').filter({ hasText: name }).dblclick();
-    const group = page.locator('.db-directory-catalog:visible details[data-group="TABLE"]');
-    await group.locator('summary').click();
-    await page.locator('.db-object:visible').first().dblclick();
-    await page.locator('.db-grid:visible').waitFor();
-  }
-  await page.locator('.sidebar-link').filter({ hasText: '工作台' }).click();
-  await switchWorkspace(page, 'east');
-  await AI(page).click();
-  await page.getByRole('combobox', { name: '模式' }).click();
-  await page.getByRole('option', { name: '只读诊断' }).click();
-  await pick(page, '主机 · east');
-  await pick(page, '主机 · west');
-  await pick(page, '目录 · /fixture · fixture@east.invalid');
-  await pick(page, '数据库 · shop · fixture-db');
-  await pick(page, '数据库 · shop · peer-db');
-  await button(page, '@ 引用资源').click();
-  await field(page).fill('fixture incident');
-  await button(page, '发送').click();
-  const [[, runId, , grants]] = await callsTo(page, 'RunAgent');
-  assert.equal(grants.length, 5);
-  const host = grants.find(grant => grant.kind === 'workspace' && grant.serverId === 'east');
-  const west = grants.find(grant => grant.kind === 'workspace' && grant.serverId === 'west');
-  const disk = grants.find(grant => grant.kind === 'remote_directory');
-  const db = grants.find(grant => grant.connectionId === 'fixture-db');
-  const peer = grants.find(grant => grant.connectionId === 'peer-db');
-  assert.ok(host && west && disk && db && peer);
-  const resource = grant => ({ handle: 'fixture-' + (grant.connectionId || grant.workspaceId), serverId: grant.serverId,
-    account: grant.account, kind: grant.kind, resourceId: grant.kind === 'database' ?
-      [grant.connectionId, grant.database, grant.schema].join('/') : grant.resourceId });
-  function item(id, tool, grant, args, content, extra = {}) {
-    return { id, callId: id, tool, source: resource(grant), status: 'succeeded', at: '2026-12-18T00:10:00Z',
-      view: { workspaceId: grant.workspaceId, arguments: JSON.stringify(args), snapshot: JSON.stringify(content), ...extra } };
-  }
-  const window = { from: '2026-12-18T00:00:00Z', until: '2026-12-18T00:05:00Z' };
-  function section(source, data, extra = {}) {
-    return { source, time: '2026-12-18T00:10:00Z', zone: 'UTC', missing: [], truncated: false, data, ...extra };
-  }
-  const containerId = 'a'.repeat(64);
-  const hostArgs = { containerId, window };
-  function docker(id, grant, name, timestamp, message, extra = {}) {
-    return item(id, 'ssh.diagnose', grant, hostArgs, {
-      containers: section('Docker ps', { containers: [{ id: containerId, name, image: name }] }),
-      logs: section('Docker logs', timestamp + ' ' + message, { window }),
-      ...extra,
-    });
-  }
-  const evidence = [
-    docker('E1', west, 'nginx', '2026-12-18T08:00:01+08:00', 'proxy timeout', {
-      host: section('Linux /proc and df', { collectedAt: '2026-12-18T00:10:05Z' }, {
-        observedFrom: '2026-12-18T00:10:00Z', observedUntil: '2026-12-18T00:10:01Z',
-      }),
-      trend: section('TermFerry collector', [{ time: Date.parse('2026-12-18T00:01:00Z'), cpu: 23 }], {
-        window, missing: ['missing interval: 00:02–00:05'],
-      }),
-    }),
-    docker('E2', host, 'backend-app', '2026-12-17T19:00:02-05:00', 'app timeout'),
-    docker('E3', host, 'redis', '2026-12-18T00:00:03Z', 'cache slowdown'),
-    item('E4', 'database.slow_queries', db, {}, { observations: [{ at: '2026-12-18T00:00:04Z', durationMs: 900 }] }),
-    item('E5', 'disk.scan', disk, {}, section('remote filesystem', { largestFiles: [
-      { path: '/fixture/error.log', sizeBytes: 200 }, { path: '/ungranted/private.log', sizeBytes: 300 },
-    ] })),
-    item('E6', 'database.compare', db, { sourceTable: 'orders', targetTable: 'orders_copy' }, { changes: [] },
-      { peerWorkspaceId: peer.workspaceId, peerSource: resource(peer) }),
-    item('E7', 'database.query', db, { table: 'orders', columns: ['id'], limit: 10 }, { rows: [['1']] }),
-    { ...docker('E8', host, 'missing', '2026-12-18T00:00:00', 'no offset'), status: 'failed', error: 'offline' },
-  ];
-  await page.evaluate(([id, evidence]) => window.fixtureFinish([id, { status: 'completed', answer: 'fixture answer',
-    evidence, remaining: ['database wait reason'] }]), [runId, evidence]);
-  const timeline = page.locator('.diagnostic-timeline');
-  await timeline.getByText(/proxy timeout/).waitFor();
-  const timelineText = await timeline.innerText();
-  assert.ok(timelineText.indexOf('proxy timeout') < timelineText.indexOf('app timeout'));
-  assert.ok(timelineText.indexOf('app timeout') < timelineText.indexOf('cache slowdown'));
-  assert.match(timelineText, /2026-12-18T00:00:01\.000Z/);
-  assert.match(timelineText, /时钟偏移估计 5000 ms/);
-  assert.match(timelineText, /missing interval/);
-  assert.match(timelineText, /时间待核实/);
-  assert.match(timelineText, /待验证/);
-  assert.doesNotMatch(timelineText, /CPU 0%/);
-  const card = id => page.locator('.diagnostic-card').filter({ has: page.locator('summary').filter({ hasText: new RegExp('^' + id + ' ·') }) });
-  async function show(id) {
-    const element = card(id);
-    if (!(await element.evaluate(el => el.open))) await element.locator('summary').first().click();
-    return element;
-  }
-  const diskCard = await show('E5');
-  assert.equal(await diskCard.getByRole('button', { name: '定位文件' }).count(), 1);
-  await diskCard.getByRole('button', { name: '定位文件' }).click();
-  await page.locator('.ws-pane:visible .tree-row[aria-selected="true"]').filter({ hasText: 'error.log' }).waitFor();
-  assert.equal((await callsTo(page, 'SetDefaultPath')).length, 0);
-  await AI(page).click();
-  await (await show('E1')).getByRole('button', { name: '打开原始日志' }).click();
-  await page.getByLabel('诊断证据回放').getByLabel('容器日志').waitFor();
-  assert.match(await page.getByLabel('容器日志').innerText(), /proxy timeout/);
-  await button(page, '返回工作台').click();
-  await switchWorkspace(page, 'east');
-  await AI(page).click();
-  await (await show('E1')).getByRole('button', { name: '打开资源趋势' }).click();
-  await page.getByLabel('诊断证据回放').getByText('missing interval: 00:02–00:05', { exact: false }).waitFor();
-  await button(page, '返回工作台').click();
-  await switchWorkspace(page, 'east');
-  await AI(page).click();
-  await (await show('E1')).getByRole('button', { name: '打开服务器监控' }).click();
-  await page.getByText('原始指标回放').waitFor();
-  await switchWorkspace(page, 'east');
-  await AI(page).click();
-  await (await show('E7')).getByRole('button', { name: '打开原始查询或表' }).click();
-  await page.locator('.cm-content:visible').waitFor();
-  assert.match(await page.locator('.cm-content:visible').innerText(), /SELECT `id` FROM `shop`\.`orders` LIMIT 11/);
-  assert.equal((await callsTo(page, 'RunDatabaseQuery')).length, 0);
-  await page.locator('.sidebar-link').filter({ hasText: '工作台' }).click();
-  await switchWorkspace(page, 'east');
-  await AI(page).click();
-  await (await show('E6')).getByRole('button', { name: '打开数据库对比' }).click();
-  const compare = page.locator('.db-compare-panel:visible');
-  await compare.getByRole('button', { name: '开始比较' }).waitFor();
-  assert.equal(await compare.getByText('源端', { exact: true }).count(), 1);
-  const fields = compare.locator('.db-compare-endpoint input');
-  assert.deepEqual(await fields.evaluateAll(inputs => inputs.map(input => input.value)), ['shop', 'orders', 'shop', 'orders_copy']);
-  assert.equal((await callsTo(page, 'CompareDatabaseData')).length, 0);
-  await compare.getByRole('button', { name: '开始比较' }).click();
-  const checked = compare.getByRole('checkbox', { name: '选择操作 1' });
-  await checked.waitFor();
-  assert.equal(await checked.isChecked(), false);
-  await checked.check();
-  assert.equal(await checked.isChecked(), true);
-  await checked.uncheck();
-  assert.equal(await checked.isChecked(), false);
-  const [[, input]] = await callsTo(page, 'CompareDatabaseData');
-  assert.equal(input.source.connectionId, 'fixture-db');
-  assert.equal(input.target.connectionId, 'peer-db');
-  assert.equal(input.source.table, 'orders');
-  assert.equal(input.target.table, 'orders_copy');
-  const writes = await page.evaluate(() => window.fixtureCalls.filter(([name]) =>
-    /^(Write|Delete|RunDatabaseQuery|Apply|Execute|SetWorkspaceDefaultPath|SetDefaultPath|terminalInput)/.test(name)));
-  assert.deepEqual(writes, []);
-  assert.deepEqual(errors, []);
-});
-
-test('F02 desktop permissions are resource-specific, one-run and absent from model input', async t => {
-  const browser = await browserType.launch();
-  t.after(() => browser.close());
-  const page = await openApp(browser, { width: 1160, height: 760 });
-  await connectWorkspace(page);
-  await AI(page).click();
-  await page.getByRole('combobox', { name: '模式' }).click();
-  await page.getByRole('option', { name: '执行（逐次审批）' }).click();
-  await pick(page, '主机 · east');
-  await pick(page, '目录 · /fixture · fixture@east.invalid');
-  await button(page, '@ 引用资源').click();
-  const groups = page.locator('.ai-authorization fieldset');
-  const host = groups.first(), dir = groups.last();
-  assert.equal(await groups.locator('button[aria-pressed=true]').filter({ hasText: '只读' }).count(), 2);
-  await button(host, '协作').click();
-  await button(host, '1 分钟').click();
-  await host.getByLabel('Shell', { exact: true }).check();
-  assert.equal(await host.getByLabel('提权').isChecked(), false);
-  assert.equal(await host.getByLabel('写入').isChecked(), false);
-  await button(dir, '自主').click();
-  await dir.getByLabel('写入').check();
-  await dir.getByLabel('相对路径').fill('fixture.txt');
-  await dir.getByLabel(/完整文件内容/).fill('fixture-private-content');
-  for (const width of [1160, 580]) {
-    await page.setViewportSize({ width, height: 620 });
-    assert.ok(await page.locator('.ai-composer').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-    await button(dir, '3 分钟').click();
-  }
-  await field(page).fill('fixture');
-  const before = await page.evaluate(() => Date.now());
-  await button(page, '发送').click();
-  const [[, firstID, input, grants]] = await callsTo(page, 'RunAgent');
-  assert.equal(JSON.stringify(input).includes('fixture-private-content'), false);
-  assert.deepEqual(grants.map(({ authorization: a }) => [a.mode, a.shell, a.write, a.elevate, a.release]),
-    [['collaborative', true, false, false, false], ['autonomous', false, true, false, false]]);
-  assert.equal(grants[1].authorization.content, 'fixture-private-content');
-  assert.ok(Math.abs(grants[0].authorization.expiresAt - before - 60000) < 3000);
-  assert.equal(grants[1].authorization.expiresAt - grants[0].authorization.expiresAt, 120000);
-  await button(page, '停止').click();
-  await messages(page).getByText('fixture canceled').waitFor();
-  assert.deepEqual(await callsTo(page, 'CancelAgentRun'), [['CancelAgentRun', firstID]]);
-  assert.equal((await callsTo(page, 'RunAgent')).length, 1, 'stopping must not submit another run');
-  await button(host, '只读').waitFor();
-  assert.equal(await groups.locator('button[aria-pressed=true]').filter({ hasText: '只读' }).count(), 2);
-  await button(page, '发送').click();
-  const runs = await callsTo(page, 'RunAgent');
-  assert.equal(runs.length, 2);
-  assert.notEqual(runs[1][1], firstID);
-  assert.equal(runs[1][3].length, 2);
-  assert.ok(runs[1][3].every(item => !item.authorization));
 });
 
 test('AI image picker, paste, drop, preview, draft isolation, retry and next message', async t => {
@@ -925,12 +217,8 @@ test('AI image picker, paste, drop, preview, draft isolation, retry and next mes
   t.after(() => browser.close());
   const page = await openApp(browser, { width: 1280, height: 800 });
   await connectWorkspace(page);
-  await navigateTo(page, '巡检');
-  await page.locator('.inspection-check').first().waitFor();
-  await page.setViewportSize({ width: 480, height: 740 });
-  const screenshot = await page.locator('.inspection-check').first().screenshot();
-  await page.setViewportSize({ width: 1280, height: 800 });
   await AI(page).click();
+  const screenshot = await page.locator('.ai-page').screenshot();
   const form = page.locator('.ai-composer');
   const chooser = page.waitForEvent('filechooser');
   await button(form, '上传图片').click();
@@ -1000,7 +288,7 @@ test('AI composer dropdowns at the bottom of a dialog remain anchored', async t 
     dialog.showModal();
   });
   const form = page.locator('.ai-composer');
-  for (const name of ['模型', '模式']) {
+  for (const name of ['模型', '工具权限', '助手引擎']) {
     if (name === '模型') await button(form, '模型设置').click();
     const control = form.getByRole('combobox', { name });
     await control.scrollIntoViewIfNeeded();
@@ -1009,7 +297,8 @@ test('AI composer dropdowns at the bottom of a dialog remain anchored', async t 
     await control.click();
     const list = form.getByRole('listbox');
     await assertAnchoredPopup(control, list, upload, before);
-    await list.getByRole('option').last().click();
+    if (name === '助手引擎') await list.getByRole('option', {name:'Codex 运维'}).click();
+    else await list.getByRole('option').last().click();
     await list.waitFor({ state: 'hidden' });
   }
 });
@@ -1072,4 +361,273 @@ test('chat can select a remotely discovered model using the existing connection'
   assert.equal(input.modelName, 'gpt-from-catalog');
   assert.equal((await callsTo(page, 'SaveAIModel')).length, 0);
   await page.evaluate(id => window.fixtureFinish(id), id);
+});
+
+test('read-only diagnosis is blocked until the model passes the tool probe', async t => {
+  const browser = await browserType.launch();
+  t.after(() => browser.close());
+  const page = await openApp(browser, { width: 820, height: 640 }, false, undefined, false);
+  await AI(page).click();
+  await page.getByRole('combobox', { name: '工具权限' }).click();
+  await page.getByRole('option', { name: /^检查/ }).click();
+  await field(page).fill('检查数据库慢查询');
+  assert.equal(await button(page, '发送').isDisabled(), true);
+  assert.equal((await callsTo(page, 'RunAgent')).length, 0);
+  await page.getByRole('button', { name: '前往模型设置', exact: true }).waitFor();
+});
+
+test('execution is blocked until at least one authorized resource is selected', async t => {
+  const browser = await browserType.launch();
+  t.after(() => browser.close());
+  const page = await openApp(browser, { width: 820, height: 640 }, false, undefined, true);
+  await AI(page).click();
+  await page.getByRole('combobox', { name: '工具权限' }).click();
+  await page.getByRole('option', { name: /^执行/ }).click();
+  await field(page).fill('检查并修复服务');
+  assert.equal(await button(page, '发送').isDisabled(), true);
+  assert.match(await page.locator('.ai-error').innerText(), /请先引用要操作/);
+  assert.equal((await callsTo(page, 'RunAgent')).length, 0);
+});
+
+test('Docker diagnosis binds the active SSH account and previews collection before sending', async t => {
+  const browser = await browserType.launch();
+  t.after(() => browser.close());
+  const page = await openApp(browser, { width: 1100, height: 740 });
+  await connectWorkspace(page);
+  await button(page, '查看容器').click();
+  await button(page, 'fixture-container').click();
+  await page.getByLabel('自动刷新日志').uncheck();
+  const log = page.getByLabel('容器日志', { exact: true });
+  await log.getByText(/fixture timeout/).or(log.filter({ hasText: /fixture timeout/ })).first().waitFor();
+  await log.evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    el.dispatchEvent(new Event('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  await page.getByRole('menuitem', { name: '用 AI 解释选区' }).click();
+  assert.match(await page.getByRole('combobox', { name: '工具权限' }).innerText(), /检查/);
+  assert.equal(await page.getByRole('checkbox', { name: '预采集诊断证据' }).isChecked(), true);
+  assert.match(await page.locator('.ai-data-preview details:not(.ai-task-options) summary').innerText(), /primary.invalid.*远程接口/);
+  assert.equal((await callsTo(page, 'RunAgent')).length, 0);
+  await button(page, '发送').click();
+  const [[, id, input, grants]] = await callsTo(page, 'RunAgent');
+  assert.deepEqual(grants.map(g => [g.serverId, g.workspaceId, g.account]), [['east','ssh-east','fixture']]);
+  assert.equal(JSON.parse(input.selected).containers[0].containerId, 'aabbccdd1234' + 'a'.repeat(52));
+  assert.equal(JSON.parse(input.selected).collect, true);
+  await page.evaluate(id => window.fixtureUpdate(id, { phase:'reading', tool:'ssh.diagnose', turn:1 }), id);
+  await messages(page).getByText('正在调用 ssh.diagnose').waitFor();
+  await page.evaluate(id => window.fixtureFinish(id), id);
+});
+
+test('plan and access preserve the chosen model and require an explicit send', async t => {
+  const browser = await browserType.launch();
+  t.after(() => browser.close());
+  const page = await openApp(browser, { width: 1100, height: 740 });
+  await connectWorkspace(page);
+  await AI(page).click();
+  const access = page.getByRole('combobox', { name: '工具权限' });
+  const plan = button(page, '计划');
+  const toggle = button(page, '模型设置');
+  await toggle.click();
+  const model = page.getByRole('combobox', { name: '模型' });
+  await model.click();
+  await page.getByRole('option', { name: 'gpt-4.1-mini', exact: true }).click();
+  if (await model.isVisible()) await model.press('Escape');
+  await page.locator('.ai-model-card').waitFor({state:'hidden'});
+  await field(page).fill('检查服务器状态');
+  await access.click();
+  if (process.env.TERMFERRY_OPS_SCREENSHOTS) await page.screenshot({ path: process.env.TERMFERRY_OPS_SCREENSHOTS + '/ai-access.png' });
+  await page.getByRole('option', { name: /^检查/ }).click();
+  await plan.click();
+  assert.equal(await access.isDisabled(), true);
+  assert.equal(await plan.getAttribute('aria-pressed'), 'true');
+  await assertHighlighted(plan);
+  assert.match(await toggle.innerText(), /4.1 Mini/);
+  await plan.click();
+  assert.match(await access.innerText(), /检查/);
+  await access.click();
+  await page.getByRole('option', { name: /^分析/ }).click();
+  await page.getByRole('button', { name: /检查当前主机/ }).click();
+  assert.equal((await callsTo(page, 'RunAgent')).length, 0);
+  await button(page, '发送').click();
+  const [[,id,input,grants]] = await callsTo(page, 'RunAgent');
+  assert.equal(input.modelId, 'backup');
+  assert.equal(input.mode, 'diagnose');
+  assert.equal(grants.length, 1);
+  assert.equal(grants[0].authorization, undefined);
+  await page.evaluate(id => window.fixtureFinish(id), id);
+});
+
+
+test('Codex engines isolate project sessions, steer active runs and retain only a resume handle', async t => {
+  const browser = await browserType.launch();
+  t.after(() => browser.close());
+  const page = await openApp(browser, { width: 1180, height: 800 });
+  await connectWorkspace(page);
+  await AI(page).click();
+  async function switchEngine(name) {
+    await page.getByRole('combobox', { name: '助手引擎' }).click();
+    await page.getByRole('option', { name, exact: true }).click();
+  }
+  await switchEngine('Codex 运维');
+  await page.getByLabel('仅本机', {exact: true}).check();
+  await field(page).fill('测试模型');
+  assert.ok(await button(page, '发送').isDisabled());
+  await page.getByLabel('仅本机', {exact: true}).uncheck();
+  await button(page, '发送').click();
+  const [[, id, input]] = await callsTo(page, 'RunAgent');
+  assert.equal(input.engine, 'codex');
+  assert.equal(input.maxTurns, 64);
+  assert.equal(input.modelId, undefined);
+  await page.evaluate(id => window.fixtureFinish(id), id);
+  await messages(page).getByText('fixture answer').waitFor();
+  await switchEngine('Codex 远程项目');
+  assert.equal(await field(page).inputValue(), '');
+  await page.getByLabel('项目目录').fill('/srv/project');
+  await field(page).fill('read project fixture');
+  await button(page, '发送').click();
+  await messages(page).getByText('inspect in progress').waitFor();
+  const [[, projectID, args]] = await callsTo(page, 'RunCodexProject');
+  assert.equal(args.workspaceId, 'ssh-east');
+  assert.equal(args.writable, false);
+  assert.doesNotMatch(JSON.stringify(args), /fixture answer|references|authorization/);
+  await page.getByRole('textbox', {name:'追加指令'}).fill('only run tests');
+  await button(page, '追加指令').click();
+  assert.deepEqual(await callsTo(page, 'SteerCodexProject'), [['SteerCodexProject', projectID, 'only run tests']]);
+  await page.evaluate(id => window.fixtureFinish(id, {answer:'tested',diff:'+ test fixture',resume:'fixture-session'}), projectID);
+  await messages(page).getByText('tested').waitFor();
+  await messages(page).locator('summary').filter({hasText:'变更差异'}).click();
+  await messages(page).getByText('+ test fixture').waitFor();
+  await page.setViewportSize({width:480,height:740});
+  assert.ok(await page.locator('.ai-composer').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await page.waitForFunction(()=>localStorage.getItem('fixture.vault')?.includes('fixture-session'));
+  const vault = await page.evaluate(()=>localStorage.getItem('fixture.vault'));
+  assert.doesNotMatch(vault,/only run tests|test fixture|read project fixture/);
+  await field(page).fill('continue project');
+  await button(page, '发送').click();
+  await page.getByRole('textbox', {name:'追加指令'}).waitFor();
+  assert.equal((await callsTo(page, 'RunCodexProject'))[1][2].resume, 'fixture-session');
+  await button(page, '停止').click();
+  await field(page).waitFor();
+  await switchEngine('Codex 本机项目');
+  assert.equal(await page.getByLabel('项目目录').inputValue(), '');
+  if (process.env.TERMFERRY_OPS_SCREENSHOTS) await page.screenshot({path:process.env.TERMFERRY_OPS_SCREENSHOTS+'/project-narrow.png'});
+});
+
+test('extended task pins constraints across long conversations and omitting history drops prior dialogue', async t => {
+  const browser = await browserType.launch();
+  t.after(() => browser.close());
+  const page = await openApp(browser, {width:1100,height:760});
+  await AI(page).click();
+  await page.locator('.ai-task-options summary').click();
+  await page.getByLabel('固定任务约束').fill('禁止停机');
+  await page.getByLabel(/长任务/).check();
+  await page.locator('.ai-task-options summary').click();
+  for (let i=0;i<8;i++) {
+    await field(page).fill('question '+i);
+    await button(page,'发送').click();
+    const [,id,input]=(await callsTo(page,'RunAgent')).at(-1);
+    const sent=JSON.parse(input.selected);
+    assert.equal(input.maxTurns,64);
+    assert.equal(input.constraints,'禁止停机');
+    assert.equal(sent.constraints,undefined);
+    assert.equal(sent.history.length,i);
+    if(i) assert.equal(sent.history[0].goal,'question 0');
+    await page.evaluate(id => window.fixtureFinish(id), id);
+    await button(page,'发送').waitFor();
+  }
+  await scope(page).getByRole('button',{name:/8 轮对话/}).click();
+  await page.getByLabel('不发送历史摘要').check();
+  await field(page).fill('independent');
+  await button(page,'发送').click();
+  const selected=JSON.parse((await callsTo(page,'RunAgent')).at(-1)[2].selected);
+  assert.equal((await callsTo(page,'RunAgent')).at(-1)[2].constraints,'禁止停机');
+  assert.deepEqual(selected.history,[]);
+});
+
+test('quick checks scope the read, keep the draft private and omit results from later model calls', async t => {
+  const browser = await browserType.launch();
+  t.after(() => browser.close());
+  const page = await openApp(browser, {width: 1100, height: 760}, false, undefined, false);
+  await connectWorkspace(page);
+  await AI(page).click();
+  await button(page, '快速检查').click();
+  const panel = page.locator('.ai-checks');
+  await panel.getByText('主机概况').waitFor();
+  assert.equal((await callsTo(page, 'RunAgent')).length, 0);
+  for (const width of [1100,480]) {
+    await page.setViewportSize({width,height:740});
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    if (process.env.TERMFERRY_OPS_SCREENSHOTS) await page.screenshot({path:process.env.TERMFERRY_OPS_SCREENSHOTS+'/quick-'+width+'.png'});
+  }
+  await field(page).fill('unsent-private-draft');
+  await panel.getByText('磁盘与 inode').click();
+  const [[,id,input,grants]] = await callsTo(page,'RunAgent');
+  assert.equal(input.workflow,'disk');
+  assert.equal(input.mode,'diagnose');
+  assert.equal(input.sensitive,true);
+  assert.equal(input.selected,'');
+  assert.doesNotMatch(JSON.stringify(input),/unsent-private-draft|primary|access_token/);
+  assert.deepEqual(grants.map(g=>[g.serverId,g.workspaceId,!!g.authorization]),[['east','ssh-east',false]]);
+  await page.evaluate(id=>window.fixtureUpdate(id,{phase:'reading',total:1,turn:1,resource:'east'}),id);
+  await messages(page).getByText('正在读取 east · 1/1').waitFor();
+  await page.evaluate(id=>window.fixtureFinish(id,{status:'completed',answer:'fixture-private-check',turns:0,evidence:[]}),id);
+  await messages(page).getByText('fixture-private-check').waitFor();
+  assert.equal(await field(page).inputValue(),'unsent-private-draft');
+  await button(page,'发送').click();
+  const [,next,question] = (await callsTo(page,'RunAgent'))[1];
+  assert.equal(question.mode,'ask');
+  assert.doesNotMatch(JSON.stringify(question),/fixture-private-check/);
+  await page.evaluate(id=>window.fixtureFinish(id),next);
+  await page.waitForFunction(()=>localStorage.getItem('fixture.vault')?.includes('unsent-private-draft'));
+  assert.doesNotMatch(await page.evaluate(()=>localStorage.getItem('fixture.vault')),/fixture-private-check/);
+});
+
+test('agent shows real change checkpoints and distinguishes a verified recovery from a successful change', async t => {
+  const browser = await browserType.launch();
+  t.after(() => browser.close());
+  const page = await openApp(browser, {width:1100,height:740});
+  await connectWorkspace(page);
+  await AI(page).click();
+  await page.getByRole('button',{name:/检查当前主机/}).click();
+  await page.getByRole('combobox',{name:'工具权限'}).click();
+  await page.getByRole('option',{name:/^执行/}).click();
+  assert.equal(await button(page,'快速检查').count(),0);
+  await field(page).fill('fixture update');
+  await button(page,'发送').click();
+  const [[,id]]=await callsTo(page,'RunAgent');
+  for (const [phase,label] of [['approval','等待审批'],['backing_up','创建并校验备份'],['applying','正在执行变更'],['verifying','正在复核结果'],['restoring','正在恢复并复核']]) {
+    await page.evaluate(([id,phase])=>window.fixtureUpdate(id,{phase,tool:'files.write',turn:2}),[id,phase]);
+    await messages(page).getByText(label+' · files.write').waitFor();
+  }
+  await page.evaluate(id=>window.fixtureFinish(id,{status:'change_failed',reason:'fixture verification failed',evidence:[
+    {id:'E1',tool:'files.write',changeState:'restored',source:{serverId:'east'},status:'failed',at:'2026-12-24T00:00:00Z'}
+  ]}),id);
+  await messages(page).getByText('已恢复并验证').waitFor();
+  assert.match(await messages(page).innerText(),/工具成功 0\/1/);
+  assert.doesNotMatch(await messages(page).innerText(),/变更已验证/);
+  assert.match(await page.getByRole('combobox',{name:'工具权限'}).innerText(),/分析/);
+});
+
+test('a check summary enters the local planning draft only on explicit request', async t=>{
+  const browser=await browserType.launch();
+  t.after(()=>browser.close());
+  const page=await openApp(browser,{width:1100,height:740});
+  await connectWorkspace(page);
+  await AI(page).click();
+  await button(page,'检查服务器状态').click();
+  assert.equal((await callsTo(page,'RunAgent')).length,0);
+  await page.locator('.ai-checks').getByText('主机概况').click();
+  const [[,id,input]]=await callsTo(page,'RunAgent');
+  assert.equal(input.workflow,'host');
+  await page.evaluate(id=>window.fixtureFinish(id,{status:'completed',answer:'local report',turns:0,evidence:[]}),id);
+  await button(page,'引用摘要做计划 · 仅本机').click();
+  assert.equal((await callsTo(page,'RunAgent')).length,1);
+  assert.equal(await button(page,'计划').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.getByRole('checkbox',{name:'仅本机'}).isChecked(),true);
+  assert.equal(await page.getByRole('checkbox',{name:'仅本机'}).isDisabled(),true);
+  assert.match(await field(page).inputValue(),/风险、验证方法和恢复步骤/);
+  assert.doesNotMatch(await field(page).inputValue(),/local report/);
 });

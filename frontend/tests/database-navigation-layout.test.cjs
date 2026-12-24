@@ -50,6 +50,8 @@ test('tools and bottom TLS dropdown remain reachable in normal and narrow window
       await assertAnchoredPopup(trigger, list, next, before);
       if (!dialog && viewport.width === 420) {
         await page.setViewportSize({ width: 420, height: 340 });
+        // Positioning responds to the window resize event on the next rendered frame.
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         await assertAnchoredPopup(trigger, list);
         await list.locator('[role=option]:not([aria-disabled])').last().click({ trial: true });
         await page.setViewportSize(viewport);

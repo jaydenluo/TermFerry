@@ -1,3 +1,4 @@
+import AIRoutingSettings from './AIRoutingSettings';
 import PasswordToggle from './PasswordToggle';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { aimodel } from '../../wailsjs/go/models';
@@ -15,7 +16,13 @@ const defaultGPTModel = 'gpt-6.3-astra';
 const tokenFlsURL = 'https://www.tokenfls.com';
 const providers = [
   { id: 'openai', name: 'TokenFLS GPT', url: 'https://www.tokenfls.com/v1' },
+  { id: 'ollama', name: 'Ollama（本机）', url: 'http://127.0.0.1:11434' },
   { id: 'custom', name: '自定义（兼容 OpenAI）', url: '' },
+  { id: 'anthropic', name: 'Anthropic', url: 'https://api.anthropic.com/v1', model: '' },
+  { id: 'deepseek', name: 'DeepSeek', url: 'https://api.deepseek.com/v1', model: '' },
+  { id: 'qwen', name: '通义千问', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: '' },
+  { id: 'glm', name: '智谱 GLM', url: 'https://open.bigmodel.cn/api/paas/v4', model: '' },
+  { id: 'minimax', name: 'MiniMax', url: 'https://api.minimaxi.com/v1', model: '' },
 ];
 
 function preset(provider: string) {
@@ -24,7 +31,7 @@ function preset(provider: string) {
 
 function defaults(provider: string): Config {
   const { url } = preset(provider);
-  return { id: '', provider, baseUrl: url, model: defaultGPTModel, hasKey: false, tools: false };
+  return { id: '', provider, baseUrl: url, model: provider === 'ollama' ? 'qwen2.5:1.5b' : preset(provider).model ?? defaultGPTModel, hasKey: false, tools: false };
 }
 
 export default function AIModelSettings() {
@@ -80,11 +87,11 @@ export default function AIModelSettings() {
   return (
     <section className="settings-card" aria-labelledby="ai-model-title">
       <div className="settings-heading">
-        <h2 id="ai-model-title">{t('GPT API Key')}</h2>
+        <h2 id="ai-model-title">{t('AI 模型')}</h2>
         <button type="button" className="btn btn-primary" disabled={!!testing}
           onClick={() => { reset(); setEditing(defaults('openai')); }}>{t(models.length ? '添加模型' : '配置 API Key')}</button>
       </div>
-      <p>{t('填写并保存 API Key 后即可使用 AI 助手。API Key 加密保存在本机。')}</p>
+      <p>{t('API Key 加密保存在本机。使用诊断和执行前，请先测试工具调用。')}</p>
       {models.map(item => (
         <div key={item.id} className="ai-model-row">
           <div>
@@ -106,6 +113,7 @@ export default function AIModelSettings() {
           </div>
         </div>
       ))}
+      {!!models.length && <AIRoutingSettings key={JSON.stringify(models)} models={models} />}
       {error && <p className="settings-save-error" role="alert">{error}</p>}
       {status && <p role="status">{status}</p>}
       {editing && <ModelEditor initial={editing} close={() => setEditing(undefined)} saved={item => {
@@ -132,7 +140,8 @@ function ModelEditor({ initial, close, saved }: { initial: Config; close(): void
   const [error, setError] = useState('');
   const [remoteModels, setRemoteModels] = useState<string[]>();
   const [catalogStatus, setCatalogStatus] = useState('');
-  const optional = draft.provider === 'custom';
+  const optional = draft.provider === 'custom' || draft.provider === 'ollama';
+  const catalogSupported = draft.provider !== 'glm' && draft.provider !== 'minimax';
   const destinationChanged = initial.provider !== draft.provider || initial.baseUrl !== draft.baseUrl.trim().replace(/\/+$/, '');
   const keep = initial.hasKey && !destinationChanged;
 
@@ -153,6 +162,10 @@ function ModelEditor({ initial, close, saved }: { initial: Config; close(): void
   async function loadCatalog() {
     if (fetchingCatalog.current || busy || readingKey) return;
     const useSavedKey = keep && !clear && !inputKey.trim();
+    if (!catalogSupported) {
+      setCatalogStatus(t('当前接口不提供自动模型列表，可手动输入。'));
+      return;
+    }
     if (!draft.baseUrl.trim()) {
       setCatalogStatus(t('填写接口地址后即可获取模型列表。'));
       return;
@@ -168,7 +181,7 @@ function ModelEditor({ initial, close, saved }: { initial: Config; close(): void
       const models = await App.DiscoverGPTModels(draft, inputKey, useSavedKey);
       if (request !== catalogRequest.current) return;
       setRemoteModels([...(models ?? [])].sort(compareGPTModels));
-      setCatalogStatus(models?.length ? t('已获取 {0} 个 GPT 模型', models.length) : t('接口没有返回 GPT 模型，可手动输入。'));
+      setCatalogStatus(models?.length ? t('已获取 {0} 个模型', models.length) : t('接口没有返回模型，可手动输入。'));
     } catch (err) {
       if (request === catalogRequest.current) {
         setRemoteModels([]);
@@ -224,7 +237,7 @@ function ModelEditor({ initial, close, saved }: { initial: Config; close(): void
         catch (err) { setError(diagnostic(err)); setBusy(false); }
       }}>
         <div className="field">
-          <span className="field-label" id="model-provider">{t('GPT 接口')}</span>
+          <span className="field-label" id="model-provider">{t('AI 接口')}</span>
           <Dropdown disabled={busy || readingKey} aria-labelledby="model-provider" value={draft.provider} onValueChange={provider => {
             if (provider === draft.provider) return;
             setDraft({ ...defaults(provider), id: initial.id });
@@ -252,8 +265,8 @@ function ModelEditor({ initial, close, saved }: { initial: Config; close(): void
             <PasswordToggle inputId={keyId} visible={showKey} disabled={busy || clear || readingKey}
               label={t(showKey ? '隐藏 API Key' : '显示 API Key')} onToggle={() => void toggleKey()} />
           </div>
-          <button type="button" className="btn btn-ghost ai-key-link" disabled={busy || readingKey}
-            onClick={() => BrowserOpenURL(tokenFlsURL)}>{t('获取 API Key')}</button>
+          {draft.provider === 'openai' && draft.baseUrl === preset('openai').url && <button type="button" className="btn btn-ghost ai-key-link" disabled={busy || readingKey}
+            onClick={() => BrowserOpenURL(tokenFlsURL)}>{t('获取 API Key')}</button>}
         </div>
         {initial.hasKey && destinationChanged && <p>{t('更换供应商或地址后，请重新输入 API Key。')}</p>}
         {initial.hasKey && optional && <label className="settings-toggle">
@@ -263,7 +276,7 @@ function ModelEditor({ initial, close, saved }: { initial: Config; close(): void
           }} />{t('移除已保存的 API Key')}
         </label>}
         <div className="field">
-          <span className="field-label" id="model-name">{t('GPT 模型名称')}</span>
+          <span className="field-label" id="model-name">{t('模型名称')}</span>
           <Dropdown required disabled={busy || readingKey} aria-labelledby="model-name" aria-describedby={catalogStatusId} value={draft.model}
             placeholder={t('输入模型名称')} suggestions={remoteModels ?? []}
             emptyMessage={catalogStatus || t('展开下拉可从当前接口获取模型，也可手动输入。')}
@@ -273,7 +286,7 @@ function ModelEditor({ initial, close, saved }: { initial: Config; close(): void
             {catalogStatus || t('展开下拉可从当前接口获取模型，也可手动输入。')}
           </small>
         </div>
-        <p>{t('保存后仅允许问答，工具调用需通过测试。GPT 模型名称以 gpt- 开头。')}</p>
+        <p>{t('保存后仅允许问答，工具调用需通过测试。')}</p>
         {error && <p className="settings-save-error" role="alert">{error}</p>}
         <footer className="modal-footer">
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={close}>{t('取消')}</button>

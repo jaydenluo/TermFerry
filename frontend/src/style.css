@@ -3126,6 +3126,25 @@ button.dropdown-control > span {
   background: var(--panel);
 }
 
+.terminal-font-picker {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 2px 0 5px;
+  border-inline-end: 1px solid var(--border);
+}
+.terminal-font-picker select {
+  min-width: 48px;
+  height: 22px;
+  padding: 0 14px 0 3px;
+  border: 0;
+  color: var(--text-2);
+  background: transparent;
+  font: 11px var(--mono);
+  cursor: pointer;
+}
+.terminal-font-picker select:focus-visible { outline: 1px solid var(--accent); border-radius: 3px; }
+
 .terminal-tools button {
   display: grid;
   place-items: center;
@@ -3707,6 +3726,7 @@ button.dropdown-control > span {
 }
 
 .ctx-menu-files { min-width: min(250px, calc(100vw - 12px)); }
+.ctx-item[aria-haspopup="menu"],
 .ctx-item.ctx-item-with-shortcut { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ctx-item kbd { flex: none; color: var(--text-3); font: 11px var(--mono); }
 .tree-scroll:focus-visible,
@@ -6473,36 +6493,6 @@ button.sync-compare-name:focus-visible { outline: 2px solid var(--accent); outli
   font-size: 24px;
   font-weight: 680;
 }
-.ops-page-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  border-bottom: 1px solid var(--border);
-}
-.ops-page-tabs button {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 9px 5px;
-  color: var(--text-2);
-  background: transparent;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  cursor: pointer;
-}
-.ops-page-tabs button[aria-pressed="true"] {
-  border-bottom-color: var(--accent);
-  color: var(--text);
-  font-weight: 650;
-}
-.ops-page-tabs button span { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
-.ops-empty {
-  padding: 32px 16px;
-  border: 1px dashed var(--border);
-  border-radius: 8px;
-  color: var(--text-2);
-  text-align: center;
-}
 @media (max-height: 680px) {
   .ai-page-content { min-height: 320px; }
 }
@@ -6518,47 +6508,15 @@ button.sync-compare-name:focus-visible { outline: 2px solid var(--accent); outli
   justify-content: center;
   gap: 5px;
 }
-.ops-search { display: flex; align-items: center; min-width: 0; flex: 1 1 180px; position: relative; }
-.ops-search .ops-icon { position: absolute; inset-inline-start: 10px; color: var(--text-3); pointer-events: none; }
-.ops-search .input { padding-inline-start: 33px; min-width: 0; }
-.ops-page :is(.inspection-filter, .task-status-filters) {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.ops-page :is(.inspection-filter, .task-status-filters) button {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 32px;
-  padding: 4px 10px;
-  border: 0;
-  border-radius: 6px;
-  color: var(--text-2);
-  background: transparent;
-  cursor: pointer;
-}
-.ops-page :is(.inspection-filter, .task-status-filters) button:hover { background: var(--hover); }
-.ops-page :is(.inspection-filter, .task-status-filters) button[aria-pressed=true] {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
-}
-.ops-page :is(.inspection-filter, .task-status-filters) span {
-  font: 600 12px var(--mono);
-  color: var(--text-3);
-}
-.ops-page :is(.inspection-filter [data-attention=true], .task-status-filters [data-priority="2"]) span { color: var(--danger); }
-.ops-page .task-status-filters [data-priority="0"] span { color: var(--warn); }
-.ops-page .task-status-filters [data-priority="1"] span { color: var(--accent); }
-.ops-page :is(.inspection-toolbar, .ai-heading) .btn:is([aria-expanded=true], [aria-pressed=true]) {
+.ops-page .ai-heading .btn:is([aria-expanded=true], [aria-pressed=true]) {
   background: var(--accent-soft);
   border-color: transparent;
   color: var(--accent);
 }
 @container (max-width: 500px) {
   .ops-page-heading h1 { font-size: 20px; }
-  .ops-page-tabs { gap: 2px 5px; }
-  .ops-page-tabs button { font-size: 12px; padding-inline: 3px; }
-  .ops-page :is(.inspection-filter, .task-status-filters) button { font-size: 12px; padding-inline: 6px; gap: 4px; }
 }
+.cm-host .cm-scroller {
+  font-size: var(--editor-font-size, 12px);
+}
+.editor-mode-icon { font: 13px/1 var(--mono); }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CancelWorkspaceTransfer, ClearWorkspaceTransfers, ListWorkspaceTransfers, RetryWorkspaceTransfer } from '../../wailsjs/go/main/App';
 import type { workspace } from '../../wailsjs/go/models';
 import { diagnostic, t } from '../i18n';
@@ -11,23 +11,12 @@ const statusLabels: Record<string, string> = {
   completed: '传输完成', failed: '传输失败', cancelled: '已取消',
 };
 
-export default function TransferQueuePanel({ active = true, jobId, target }: {
+export default function TransferQueuePanel({ active = true }: {
   active?: boolean;
-  jobId?: string;
-  target?: { id: string };
 } = {}) {
   const [jobs, setJobs] = useState<workspace.WorkspaceTransfer[]>([]);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
-  const targetRow = useRef<HTMLLIElement>(null);
-  const shown = jobId ? jobs.filter(job => job.id === jobId) : jobs;
-  const hasTarget = jobs.some(job => job.id === target?.id);
-  useEffect(() => {
-    if (active && hasTarget && target) {
-      targetRow.current?.focus({ preventScroll: true });
-      targetRow.current?.scrollIntoView({ block: 'nearest' });
-    }
-  }, [active, target, hasTarget]);
 
   useEffect(() => {
     if (!active) return;
@@ -83,21 +72,20 @@ export default function TransferQueuePanel({ active = true, jobId, target }: {
     <section className="transfer-queue" aria-label={t("文件传输队列")}>
       <div className="transfer-queue-toolbar">
         <strong>{t("文件传输队列")}</strong>
-        {!jobId && <button type="button" className="btn btn-ghost btn-sm" onClick={() => void action(ClearWorkspaceTransfers)}
-          disabled={!jobs.some(({ status }) => ['completed', 'cancelled', 'failed'].includes(status))}>{t("清除已结束")}</button>}
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => void action(ClearWorkspaceTransfers)}
+          disabled={!jobs.some(({ status }) => ['completed', 'cancelled', 'failed'].includes(status))}>{t("清除已结束")}</button>
       </div>
       {error && <p className="transfer-queue-error" role="alert">{error}</p>}
-      {shown.length === 0 && !error && <p className="transfer-queue-empty">{t(loaded ? "暂无文件传输任务" : "加载中…")}</p>}
-      {shown.length > 0 && (
+      {jobs.length === 0 && !error && <p className="transfer-queue-empty">{t(loaded ? "暂无文件传输任务" : "加载中…")}</p>}
+      {jobs.length > 0 && (
         <ul className="transfer-queue-list">
-          {shown.map((job) => {
+          {jobs.map((job) => {
             const upload = job.direction === 'upload';
             const file = upload ? job.localPath.split(/[\\/]/).at(-1) : job.remotePath.split('/').at(-1);
             const running = job.status === 'running' || job.status === 'cancelling';
             const retryable = job.status === 'failed' || job.status === 'cancelled';
             return (
-              <li className="transfer-queue-item" key={job.id} ref={job.id === target?.id ? targetRow : undefined}
-                tabIndex={job.id === target?.id ? -1 : undefined}>
+              <li className="transfer-queue-item" key={job.id}>
                 <div className="transfer-queue-item-top">
                   <strong title={file}>{file}</strong>
                   {job.status === 'running' || job.status === 'queued'

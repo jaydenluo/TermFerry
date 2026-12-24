@@ -1,5 +1,6 @@
 import { diagnostic, t } from '../i18n';
 import React from 'react';
+import PasteSettings from './PasteSettings';
 import Dropdown from './Dropdown';
 import AIModelSettings from './AIModelSettings';
 import MCPSettings from './MCPSettings';
@@ -97,6 +98,8 @@ export default function SettingsPanel(p: Props) {
           </div>
         </section>
 
+        {p.info && /^(darwin|windows)\//.test(p.info.platform) &&
+          <PasteSettings finder={p.info.platform.startsWith('darwin/')} />}
         <AIModelSettings />
         <MCPSettings />
         <TeamSettings />

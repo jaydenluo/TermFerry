@@ -26,7 +26,7 @@
 .db-structure-tabs { margin: 6px 0; }
 .db-catalog-views button { flex: 1; font-size: 12px; }
 .db-object-row:not(:hover,:focus-within) .db-favorite[aria-pressed=false] { opacity: 0; }
-.db-object-list mark { background: var(--accent-soft); color: var(--accent); font-weight: bold; }
+.db-list-object mark { background: var(--accent-soft); color: var(--accent); font-weight: bold; }
 .db-grid td[data-match] { outline: 1px solid #eda921; outline-offset: -2px; }
 .db-grid td[data-match=active] { outline: 2px solid var(--accent); outline-offset: -2px; }
 .db-record-controls[data-operation=update] { box-shadow: inset 3px 0 #eda921; }

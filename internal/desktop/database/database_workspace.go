@@ -49,19 +49,19 @@ func (a *Database) GetSavedDatabasePassword(workspaceID, profileID string) (stri
 }
 
 func (a *Database) TestDatabaseConnection(workspaceID string, input service.DatabaseConnectionInput) (service.DatabaseConnectionInfo, error) {
-	ctx, cancel := context.WithTimeout(a.ctx(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(a.ctx(), 5*time.Minute)
 	defer cancel()
 	return a.svc.TestDatabaseConnection(ctx, workspaceID, input)
 }
 
 func (a *Database) OpenDatabaseConnection(workspaceID, profileID, password string) (service.DatabaseConnectionInfo, error) {
-	ctx, cancel := context.WithTimeout(a.ctx(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(a.ctx(), 5*time.Minute)
 	defer cancel()
 	return a.svc.OpenDatabaseConnection(ctx, workspaceID, profileID, password)
 }
 
 func (a *Database) OpenDatabaseConnectionAndRemember(workspaceID, profileID, password string) (service.DatabaseConnectionInfo, error) {
-	ctx, cancel := context.WithTimeout(a.ctx(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(a.ctx(), 5*time.Minute)
 	defer cancel()
 	return a.svc.OpenDatabaseConnectionAndRemember(ctx, workspaceID, profileID, password)
 }

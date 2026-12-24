@@ -16,12 +16,26 @@ import (
 var diskNode = regexp.MustCompile(`^/dev/(disk[0-9]+)(s[0-9]+)*$`)
 var physicalStore = regexp.MustCompile(`<key>APFSPhysicalStore</key>\s*<string>(disk[0-9]+)s[0-9]+</string>`)
 
-func inspectDisk(ctx context.Context, dir string) diskInfo {
-	var stat unix.Statfs_t
-	if unix.Statfs(dir, &stat) != nil {
-		return diskInfo{}
+func inspectDisks(ctx context.Context, left, right string, count int) (diskInfo, diskInfo) {
+	var a, b unix.Statfs_t
+	if unix.Statfs(left, &a) != nil || unix.Statfs(right, &b) != nil {
+		return diskInfo{}, diskInfo{}
 	}
-	node := unix.ByteSliceToString(stat.Mntfromname[:])
+	src, dst := unix.ByteSliceToString(a.Mntfromname[:]), unix.ByteSliceToString(b.Mntfromname[:])
+	if src == dst {
+		// On APFS, cloning a file can be much faster than launching diskutil.
+		// For short queues avoid that overhead and keep conservative concurrency.
+		if count <= 64 && unix.ByteSliceToString(a.Fstypename[:]) == "apfs" {
+			d := diskInfo{volume: src}
+			return d, d
+		}
+		d := inspectDisk(ctx, src)
+		return d, d
+	}
+	return inspectDisk(ctx, src), inspectDisk(ctx, dst)
+}
+
+func inspectDisk(ctx context.Context, node string) diskInfo {
 	match := diskNode.FindStringSubmatch(node)
 	if match == nil {
 		return diskInfo{}
@@ -41,10 +55,11 @@ func inspectDisk(ctx context.Context, dir string) diskInfo {
 		d.device = match[1]
 	}
 	if _, value, ok := strings.Cut(string(data), "<key>SolidState</key>"); ok {
-		switch strings.Fields(value)[0] {
-		case "<true/>":
+		value = strings.TrimSpace(value)
+		switch {
+		case strings.HasPrefix(value, "<true/>"):
 			d.kind = solidState
-		case "<false/>":
+		case strings.HasPrefix(value, "<false/>"):
 			d.kind = rotatingDisk
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -24,14 +25,36 @@ type AgentExchange struct {
 	Failed bool
 }
 
+// WithPlanOutput requests a structured, non-executing plan from Ollama.
+func (c Config) WithPlanOutput() Config {
+	c.planOutput = true
+	return c
+}
+
+// WithDiagnosisSummary requests structured output for evidence already collected locally.
+func (c Config) WithDiagnosisSummary(count int) Config {
+	c.summaryEvidence = min(max(count, 1), 16)
+	c.maxOutput = outputLimit
+	return c
+}
+
 type AgentTurn struct {
 	Text string
 	Call *AgentCall
 }
 
+type AgentCatalog map[string]struct {
+	Handles    []string
+	Parameters map[string]any
+}
+
 // RunAgentTurn reads a complete protocol turn before returning any call.
 // The service authorizes and executes the call outside the transport.
 func RunAgentTurn(ctx context.Context, cfg Config, key, instructions, prompt string, tools bool, previous *AgentExchange, images []AgentImage, meter Meter, observe ...func(string)) (AgentTurn, error) {
+	return RunAgentTurnWithCatalog(ctx, cfg, key, instructions, prompt, tools, nil, previous, images, meter, observe...)
+}
+
+func RunAgentTurnWithCatalog(ctx context.Context, cfg Config, key, instructions, prompt string, tools bool, catalog AgentCatalog, previous *AgentExchange, images []AgentImage, meter Meter, observe ...func(string)) (AgentTurn, error) {
 	if err := cfg.Validate(); err != nil {
 		return AgentTurn{}, err
 	}
@@ -40,6 +63,9 @@ func RunAgentTurn(ctx context.Context, cfg Config, key, instructions, prompt str
 	}
 	if tools && !cfg.Tools {
 		return AgentTurn{}, ErrTools
+	}
+	if tools {
+		cfg.maxOutput = agentOutputLimit
 	}
 	messages := []object{agentUserMessage(cfg.Provider, prompt, images)}
 	if previous != nil {
@@ -59,6 +85,34 @@ func RunAgentTurn(ctx context.Context, cfg Config, key, instructions, prompt str
 			},
 			"required": []string{"name", "resource", "arguments"}, "additionalProperties": false,
 		}}
+		if len(catalog) > 0 {
+			var names, handles []string
+			for name, entry := range catalog {
+				names = append(names, name)
+				handles = append(handles, entry.Handles...)
+			}
+			slices.Sort(names)
+			slices.Sort(handles)
+			props := definition.schema["properties"].(object)
+			props["name"].(object)["enum"] = names
+			props["resource"].(object)["enum"] = slices.Compact(handles)
+			var variants []object
+			for _, name := range names {
+				entry := catalog[name]
+				slices.Sort(entry.Handles)
+				params := entry.Parameters
+				if params == nil {
+					params = object{"type": "object"}
+				}
+				variants = append(variants, object{"properties": object{
+					"name": object{"enum": []string{name}}, "resource": object{"enum": entry.Handles}, "arguments": params,
+				}})
+			}
+			// Ollama's tool protocol accepts a flat parameter object.
+			if cfg.Provider != "ollama" {
+				definition.schema["anyOf"] = variants
+			}
+		}
 	}
 	out, err := requestMessages(ctx, cfg, key, messages, instructions, definition, meter, observe...)
 	if err != nil {

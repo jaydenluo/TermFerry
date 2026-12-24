@@ -195,9 +195,22 @@ func runAgentPostgresDiagnosis(t *testing.T, config aimodel.Config, version, key
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err = s.RunAgent(ctx, AgentInput{Mode: AgentDiagnose, ModelID: cfg.ID, MaxTurns: 6,
+	quick, err := s.RunAgent(ctx, AgentInput{Mode: AgentDiagnose, Workflow: "slow", Goal: "慢查询快照"}, session, []string{handle})
+	if err != nil || quick.Status != "completed" || quick.Turns != 0 || len(quick.Evidence) != 1 || !strings.Contains(quick.Answer, "最长") {
+		t.Fatalf("slow workflow: %+v %v", quick, err)
+	}
+	t.Log(quick.Answer)
+	selected := ""
+	if os.Getenv("TERMFERRY_F01_COLLECT") == "1" && config.Model != "scripted" {
+		selected = `{"references":[],"collect":true,"history":[]}`
+		t.Log("desktop pre-collection enabled")
+	}
+	result, err = s.RunAgent(ctx, AgentInput{Mode: AgentDiagnose, Selected: selected, ModelID: cfg.ID, MaxTurns: 6,
 		Goal: "Inspect active slow queries on the selected database account. Then obtain the plan for orders columns id and status with limit 10. Report the exact wait type, plan node names and table in English. Cite both observations. Do not infer causality."}, session, []string{handle})
 	t.Logf("turns=%d status=%s reason=%q citations=%v", result.Turns, result.Status, SanitizeText(result.Reason, key), result.Citations)
+	if config.Local() && config.Provider == "ollama" {
+		t.Logf("isolated conclusion=%q remaining=%q", agentExcerpt(SanitizeText(result.Answer, key), 700), cleanAgentStrings(result.Remaining))
+	}
 	var waited, explained bool
 	for _, e := range result.Evidence {
 		t.Logf("id=%s tool=%s source=%s/%s status=%s error=%q", e.ID, e.Tool, e.Source.Account, e.Source.ResourceID, e.Status, SanitizeText(e.Error, key))

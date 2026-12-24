@@ -155,13 +155,13 @@ export function ConfirmationProvider({ children }: { children: ReactNode }) {
             <p id={messageId}>{options.message}</p>
             {controlError && <p role="alert">{controlError}</p>}
             <footer className="modal-footer">
-              {options.agentTaskId && ['pause', 'cancel'].map(command => <button key={command} type="button" className="btn btn-ghost"
+              {options.agentTaskId && <button type="button" className="btn btn-ghost"
                 onClick={event => {
                   if (!event.nativeEvent.isTrusted) return;
-                  void WorkspaceAI.controlTask(options.agentTaskId!, command, '').catch(error => {
+                  void WorkspaceAI.controlTask(options.agentTaskId!, 'cancel', '').catch(error => {
                     if (currentOptions.current === options) setControlError(String(error));
                   });
-                }}>{t(command === 'pause' ? '暂停' : '取消任务')}</button>)}
+                }}>{t('取消任务')}</button>}
               {options.actionLabel && <button type="button" autoFocus className="btn btn-ghost"
                 onClick={() => finish(false, options)}>{options.cancelLabel ?? t("取消")}</button>}
               <button type="button" autoFocus={!options.actionLabel}

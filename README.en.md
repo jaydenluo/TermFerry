@@ -2,6 +2,11 @@
 
 [中文](README.md) · English
 
+> [!IMPORTANT]
+> **👋 Join the TermFerry QQ group: 1106556007**
+>
+> The group is open for TermFerry support, feature ideas, business and project cooperation, collaborative development, SSH, Linux, Docker, server operations, and casual conversation.
+
 > [!TIP]
 > **🤝 Sponsor · [TokenFLS GPT API Gateway](https://www.tokenfls.com/register?aff=6C336V8Y23QX)**
 >
@@ -52,6 +57,17 @@ Browse, filter, and bookmark remote folders. Upload or download files and folder
 Click an image in the SFTP file tree to preview it in a workspace tab. Use the side arrows to browse images in the same folder, the bottom toolbar to zoom or fit the image to the window, and drag the image to inspect details. Supported formats include PNG, JPEG, GIF, WebP, SVG, BMP, ICO, and AVIF, with a 20 MiB limit per image.
 
 ![Remote image preview with folder navigation arrows and zoom controls](docs/readme-images/en/remote-image-preview.png)
+
+### Paste with TermFerry in your file manager
+
+Copy local files or folders as usual, then right-click the destination. No sync task or open TermFerry window is required.
+
+- **Windows** The installer registers **Paste with TermFerry** on folders and folder backgrounds. On Windows 11, look under **Show more options**. For portable builds, enable it in **Settings → System integration**. Re-enable it if you move the executable.
+- **macOS** Move the app to Applications and launch it once. In Finder, right-click the **destination folder itself** and choose **使用 TermFerry 粘贴** under Quick Actions or Services. Disable the action in **Settings → System integration** before removing the app.
+
+TermFerry selects concurrency and block sizes automatically. Paste operations run in order. Pause, resume, or cancel a copy. Completed files stay in place. Failures remain visible for retry. By default, fast copies finish silently. System integration settings also let you keep the window open or verify file contents.
+
+Folders merge without deleting unrelated files. For existing files, replace, replace only if newer, or skip. You can apply a decision to all remaining conflicts. This copies regular files and folders, preserves sources, and leaves system paste shortcuts unchanged. Symbolic links and special files are skipped and reported.
 
 ### Folder comparison, mirroring, and two-way sync
 

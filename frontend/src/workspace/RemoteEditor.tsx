@@ -30,6 +30,7 @@ import { go } from '@codemirror/legacy-modes/mode/go';
 import { rust } from '@codemirror/legacy-modes/mode/rust';
 import { copyMenuText, pasteMenuText, useContextMenu } from '../components/ContextMenu';
 import type { Theme } from '../theme';
+import { editorFontSizes, useEditorFontSize } from './editorAppearance';
 
 const shellLanguage = new LanguageSupport(StreamLanguage.define(shell));
 const tomlLanguage = new LanguageSupport(StreamLanguage.define(toml));
@@ -53,6 +54,8 @@ interface Props {
   /** Ctrl/Cmd+S 保存 */
   onSave(): void;
   canSave: boolean;
+  markdownPreview?: boolean;
+  onMarkdownPreviewChange?(preview: boolean): void;
 }
 
 /** 文件扩展名和 Markdown 代码块语言共用同一套解析器。 */
@@ -198,14 +201,20 @@ function selectDocument(view: EditorView) {
   selectAll(view);
 }
 
-export default function RemoteEditor({ toolbar, path, foldStorageKey, content, theme, onChange, onSave, canSave }: Props) {
+export default function RemoteEditor({ toolbar, path, foldStorageKey, content, theme, onChange, onSave, canSave, markdownPreview, onMarkdownPreviewChange }: Props) {
   const toast = useToast();
   const openContextMenu = useContextMenu();
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [themeExtension] = React.useState(() => new Compartment());
   const saveRef = useRef(onSave);
+  const [fontSize, setFontSize] = useEditorFontSize();
+  const markdownFile = /\.(?:md|markdown)$/i.test(path);
   saveRef.current = onSave;
+
+  useLayoutEffect(() => {
+    host.current?.style.setProperty('--editor-font-size', `${fontSize}px`);
+  }, [fontSize]);
 
   // 打开新文件时重建编辑器
   useLayoutEffect(() => {
@@ -375,8 +384,12 @@ export default function RemoteEditor({ toolbar, path, foldStorageKey, content, t
       view.focus();
       view.dispatch(view.state.replaceSelection(value), { scrollIntoView: true, userEvent: 'input' });
     };
+    const openFontMenu = () => openContextMenu(event, t("编辑器字号"), [
+      editorFontSizes.map(size => ({ label: `${size}px`, run: () => setFontSize(size) })),
+    ]);
     openContextMenu(event, t("编辑器操作"), [
       [{ label: t("保存"), disabled: !canSave, run: () => saveRef.current() }],
+      ...(markdownFile ? [[{ label: t(markdownPreview ? '编辑 Markdown' : '预览 Markdown'), run: () => onMarkdownPreviewChange?.(!markdownPreview) }]] : []),
       [
         { label: t("剪切"), disabled: !text, run: async () => {
           await copyMenuText(text);
@@ -389,6 +402,7 @@ export default function RemoteEditor({ toolbar, path, foldStorageKey, content, t
         } },
         { label: t("全选"), run: () => selectDocument(view) },
       ],
+      [{ label: `${fontSize}px`, hasSubmenu: true, run: openFontMenu }],
     ]);
     }} />
   </>;

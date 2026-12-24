@@ -109,12 +109,16 @@ func validAgentTaskText(text string, limit int) bool {
 }
 
 func (s *Service) CreateAgentTask(id string, in AgentInput, selections []AgentResourceSelection) (*AgentTask, error) {
-	if in.OpsMemory != nil || !validAgentTaskText(in.Goal, 4096) || len(in.Selected) > 32<<10 || !utf8.ValidString(in.Selected) {
+	if len(in.Constraints) > 8192 || !utf8.ValidString(in.Constraints) || in.OpsMemory != nil || !validAgentTaskText(in.Goal, agentGoalLimit) || len(in.Selected) > agentSelectedLimit || !utf8.ValidString(in.Selected) {
 		return nil, errAgentInput
 	}
 	goal, selected := cleanAgentText(in.Goal), cleanAgentText(in.Selected)
-	in.Sensitive = in.Sensitive || goal != in.Goal || selected != in.Selected
-	in.Goal, in.Selected = goal, selected
+	if in.Workflow != "" {
+		return nil, errAgentInput
+	}
+	constraints := cleanAgentText(in.Constraints)
+	in.Sensitive = in.Sensitive || constraints != in.Constraints || goal != in.Goal || selected != in.Selected
+	in.Goal, in.Selected, in.Constraints = goal, selected, constraints
 	task := &AgentTask{db: s.db, state: agentTaskState{
 		ID: id, Input: in, Selections: selections, Plan: []string{in.Goal},
 		Steps: []AgentTaskStep{}, Result: AgentRunResult{TaskID: id, Mode: in.Mode},

@@ -12,6 +12,7 @@ export interface ContextMenuItem {
   disabled?: boolean;
   danger?: boolean;
   shortcut?: MenuShortcut;
+  hasSubmenu?: boolean;
 }
 
 export interface MenuShortcut {
@@ -246,6 +247,7 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
                     key={label}
                     type="button"
                     role="menuitem"
+                    aria-haspopup={item.hasSubmenu ? 'menu' : undefined}
                     className={'ctx-item' + (danger ? ' ctx-danger' : '') + (shortcut ? ' ctx-item-with-shortcut' : '')}
                     disabled={disabled}
                     aria-keyshortcuts={shortcut && [shortcut.modifier, shortcut.shift && 'Shift', shortcut.key].filter(Boolean).join('+')}
@@ -254,6 +256,11 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
                     {icon && <span className="ctx-item-icon" aria-hidden="true">{icon}</span>}
                     <span className="ctx-item-label">{label}</span>
                     {shortcut && <kbd aria-hidden="true">{shortcutLabel(shortcut)}</kbd>}
+                    {item.hasSubmenu && (
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="m6 3.5 4.5 4.5L6 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    )}
                   </button>
                 );
               })}

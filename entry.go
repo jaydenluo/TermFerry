@@ -4,10 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime"
-	"syscall"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -15,9 +13,9 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
 
 	"termferry/internal/desktop/native"
+	"termferry/internal/desktop/paste"
 	"termferry/internal/desktop/team"
 	"termferry/internal/inspectionhost"
-	"termferry/internal/inspectionnotify"
 	"termferry/internal/localmcp"
 	"termferry/internal/service"
 )
@@ -25,21 +23,11 @@ import (
 // main 应用入口。
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == inspectionhost.Flag {
-		if len(os.Args) != 3 || !filepath.IsAbs(os.Args[2]) {
-			os.Exit(2)
-		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		alerts := inspectionnotify.New()
-		err := service.RunInspectionBackground(ctx, os.Args[2], func(notices []service.InspectionNotice) {
-			for _, notice := range notices {
-				alerts.Post(notice.ID, notice.Kind)
+		// Remove login items created by older versions without opening the app.
+		if len(os.Args) == 3 && filepath.IsAbs(os.Args[2]) {
+			if host, hostErr := inspectionhost.New(os.Args[2]); hostErr == nil {
+				_ = host.Remove()
 			}
-		})
-		alerts.Close()
-		stop()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
 		}
 		return
 	}
@@ -63,12 +51,37 @@ func main() {
 		fmt.Fprintf(os.Stderr, "确定数据目录失败: %v\n", err)
 		os.Exit(1)
 	}
+	// Remove the legacy per-user inspection login item after the feature was removed.
+	if host, hostErr := inspectionhost.New(dataDir); hostErr == nil {
+		_ = host.Remove()
+	}
+	if runtime.GOOS == "windows" && len(os.Args) == 2 && (os.Args[1] == "--install-paste-menu" || os.Args[1] == "--uninstall-paste-menu") {
+		if err := paste.InstallerMenu(dataDir, os.Args[1] == "--install-paste-menu"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--paste" {
+		if len(os.Args) != 3 || !filepath.IsAbs(os.Args[2]) {
+			os.Exit(2)
+		}
+		if err := paste.Run(dataDir, filepath.Clean(os.Args[2]), native.OpenPath); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if err := paste.InstallDefault(dataDir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 	svc, err := service.NewDesktop(dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "初始化服务失败: %v\n", err)
 		os.Exit(1)
 	}
 
+	svc.SetDatabaseComponentVersion(appVersion())
 	app := NewApp(svc)
 	window := native.LoadWindowPreferences(filepath.Join(dataDir, "window.json"))
 	startState := options.Normal
@@ -92,9 +105,6 @@ func main() {
 		OnStartup: func(ctx context.Context) {
 			go window.Track(ctx)
 			app.startup(ctx)
-			if err := app.ConfigureInspectionBackground("resume"); err != nil {
-				fmt.Fprintf(os.Stderr, "恢复后台巡检失败: %v\n", err)
-			}
 		},
 		OnBeforeClose: window.BeforeClose,
 		OnShutdown:    app.shutdown,

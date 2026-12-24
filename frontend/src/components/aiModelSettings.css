@@ -23,3 +23,8 @@
 .ai-model-editor .modal-body { min-height: 0; }
 .ai-model-editor .field { margin-bottom: 12px; }
 .ai-model-editor .ai-key-link { align-self: flex-start; margin-top: 6px; }
+
+.ai-policy fieldset { border: 0; margin: 0; padding: 8px 0; min-width: 0; }
+.ai-policy-row { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(160px,100%),1fr)); gap: 8px; align-items: end; margin: 10px 0; }
+.ai-policy-row > * { min-width: 0; overflow-wrap: anywhere; }
+.ai-policy-row .input { width: 100%; }

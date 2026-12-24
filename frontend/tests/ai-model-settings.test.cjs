@@ -18,6 +18,11 @@ const bundle = buildSync({
     window.catalogCalls = [];
     window.go = {main: {App: {
       ListAIModels: async () => items,
+      AIUsage: async () => [],
+      GetAIPolicy: async () => window.savedPolicy || ({automatic:true, daily:'', perTask:'',
+        routes: [{purpose:'qa', primary:'fixture',backup:''}],
+        rates: [{id:'fixture', input:'', output:'',fingerprint:'fixture', local:false}]}),
+      SaveAIPolicy: async p => { window.savedPolicy=p; },
       DiscoverGPTModels: async (draft, key, useSavedKey) => {
         window.catalogCalls.push({id: draft.id, url: draft.baseUrl, key, useSavedKey});
         return ['gpt-from-endpoint', 'gpt-4.1-mini', 'gpt-5.9', 'gpt-6.2-astra', 'gpt-5.10', 'gpt-6.3-astra', 'gpt-5.4', ...Array.from({ length: 8 }, (_, i) => 'gpt-test-' + i)];
@@ -55,7 +60,7 @@ test('model settings floating pickers and isolated Wails workflow', {skip: !layo
       const click = name => page.getByRole('button', {name, exact:true}).click();
       await click('配置 API Key');
       const dialog = page.getByRole('dialog');
-      const provider = dialog.getByRole('combobox', { name: 'GPT 接口' });
+      const provider = dialog.getByRole('combobox', { name: 'AI 接口' });
       const model = dialog.getByRole('combobox', { name: '模型名称' });
       async function layout(control, next, before) {
         await assertAnchoredPopup(control, dialog.getByRole('listbox'), next, before);
@@ -72,7 +77,7 @@ test('model settings floating pickers and isolated Wails workflow', {skip: !layo
       const urlBefore = await url.boundingBox();
       await provider.click();
       await layout(provider, url, urlBefore);
-      assert.equal(await dialog.getByRole('option').count(), 2);
+      assert.equal(await dialog.getByRole('option').count(), 8);
       await dialog.getByRole('option', {name: '自定义（兼容 OpenAI）'}).click();
       await dialog.locator('input[type=url]').fill('https://gateway.invalid/v1');
       await model.fill('gpt-4.1-mini');
@@ -83,7 +88,7 @@ test('model settings floating pickers and isolated Wails workflow', {skip: !layo
       await toggle.scrollIntoViewIfNeeded();
       const footerBefore = await footer.boundingBox();
       await toggle.click();
-      await dialog.getByText('已获取 15 个 GPT 模型').waitFor();
+      await dialog.getByText('已获取 15 个模型').waitFor();
       await layout(model, footer, footerBefore);
       assert.deepEqual((await dialog.locator('[role=option] > span:first-child').allTextContents()).slice(0, 6),
         ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-5.10', 'gpt-5.9', 'gpt-5.4', 'gpt-4.1-mini']);
@@ -101,6 +106,16 @@ test('model settings floating pickers and isolated Wails workflow', {skip: !layo
       for (const label of ['路由与预算', '模型用量', '保存路由与预算']) {
         assert.equal(await page.getByText(label, {exact: true}).count(), 0);
       }
+      await click('费用与备用模型');
+      await page.getByRole('checkbox', { name:'启用预算和自定义路由' }).check();
+      const main = page.getByRole('combobox', { name:'问答 · 主模型' });
+      const second = page.getByRole('combobox', { name:'问答 · 备用模型' });
+      await main.scrollIntoViewIfNeeded();
+      const secondBefore = await second.boundingBox();
+      await main.click();
+      await assertAnchoredPopup(main, page.getByRole('listbox'), second, secondBefore);
+      await page.getByRole('option', {name:/gpt-4.1-mini/}).click();
+      await click('费用与备用模型');
       await click('测试工具调用');
       await page.getByText('已验证工具调用').waitFor();
       await click('测试连接');
@@ -162,9 +177,9 @@ test('model controls in DOM order, secret clearing, testing, cancellation and de
   await click('配置 API Key');
   await act(() => find('button[role=combobox]').click());
   const list = find('dialog .dropdown-options');
-  assert.equal(list.children.length, 2);
+  assert.equal(list.children.length, 8);
   assert.equal(list.closest('.field').nextElementSibling.querySelector('input').type, 'url');
-  await act(() => list.children[1].click());
+  await act(() => list.children[2].click());
   await edit('input[type=url]', 'https://gateway.invalid/v1');
   await edit('input[role=combobox]', 'gpt-4.1-mini');
   await edit('input[type=password]', 'fixture-key');
@@ -222,4 +237,33 @@ test('model catalog ignores a response for a previous endpoint and permits manua
   await edit('input[role=combobox]', 'gpt-manual');
   await click('保存');
   assert.match(find('.ai-model-row').textContent, /gpt-manual/);
+});
+
+test('Ollama uses the local catalog without a key and allows an explicit budget', async t => {
+  const { w, act, find, click, edit } = setup(t);
+  const app = w.go.main.App;
+  app.DiscoverGPTModels = async (draft, key, saved) => {
+    assert.equal(draft.provider, 'ollama');
+    assert.equal(draft.baseUrl, 'http://127.0.0.1:11434');
+    assert.equal(key, '');
+    assert.equal(saved, false);
+    return ['qwen2.5:7b'];
+  };
+  await act(w.mount);
+  await click('配置 API Key');
+  await act(() => find('button[role=combobox]').click());
+  await act(() => find('dialog .dropdown-options').children[1].click());
+  assert.equal(find('input[type=password]').required, false);
+  await act(() => find('dialog .dropdown-toggle').click());
+  await act(() => find('dialog .dropdown-options').children[0].click());
+  await click('保存');
+  assert.match(find('.ai-model-row').textContent, /Ollama.*qwen2.5:7b/);
+  await click('费用与备用模型');
+  await act(() => find('.ai-policy input[type=checkbox]').click());
+  await edit('.ai-policy-row:first-of-type label:first-child input','5');
+  await edit('.ai-policy-row:first-of-type label:last-child input','1');
+  await click('保存费用设置');
+  assert.equal(w.savedPolicy.automatic, false);
+  assert.equal(w.savedPolicy.daily, '5');
+  assert.equal(w.savedPolicy.perTask, '1');
 });

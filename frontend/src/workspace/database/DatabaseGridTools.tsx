@@ -30,8 +30,12 @@ export function GridTool({ icon, label, text, ...props }: ButtonHTMLAttributes<H
   icon: keyof typeof paths; label: string; text?: boolean;
 }) {
   return <button type="button" className="db-grid-tool" aria-label={label} title={label} {...props}>
-    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35"
-      strokeLinecap="round" strokeLinejoin="round"><path d={paths[icon]} /></svg>
+    <GridToolIcon icon={icon} />
     <span hidden={!text}>{label}</span>
   </button>;
+}
+
+export function GridToolIcon({ icon }: { icon: keyof typeof paths }) {
+  return <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35"
+    strokeLinecap="round" strokeLinejoin="round"><path d={paths[icon]} /></svg>;
 }

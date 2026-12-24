@@ -165,6 +165,10 @@ func TestManagedToolChange(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, 30*time.Millisecond)
 				defer cancel()
 			}
+			var phases []string
+			if scenario != "concurrent" {
+				ctx = context.WithValue(ctx, changeEventKey{}, func(phase string) { phases = append(phases, phase) })
+			}
 			request := ToolRequest{Name: "fixture.change", Resource: handle, Arguments: json.RawMessage("{}")}
 			call, err := session.Start(ctx, request)
 			if err != nil {
@@ -178,6 +182,10 @@ func TestManagedToolChange(t *testing.T) {
 				<-second.Done
 			}
 			result := <-call.Done
+			want := map[string]string{"approved": "inspecting approval rechecking backing_up applying verifying verified", "rejected": "inspecting approval", "verify_failure": "inspecting approval rechecking backing_up applying verifying restoring restored", "restore_failure": "inspecting approval rechecking backing_up applying verifying restoring recovery_required"}
+			if sequence := want[scenario]; sequence != "" && (strings.Join(phases, " ") != sequence || result.changeState != phases[len(phases)-1]) {
+				t.Fatalf("wrong action trail %v, outcome %s", phases, result.changeState)
+			}
 			switch scenario {
 			case "approved", "autonomous", "concurrent":
 				if read() != "after" || writes.Load() != 1 || backups.Load() != 1 {

@@ -43,7 +43,7 @@ function localBackupName(database: string) {
   return `${label}-${stamp}.tfbackup`;
 }
 
-export default function DatabaseBackupPanel({ transfer, workspaceId, active, visible, profile, connection, onBrowse, historyRequest }: {
+export default function DatabaseBackupPanel({ transfer, workspaceId, active, visible, profile, connection, onBrowse }: {
   workspaceId: string;
   transfer?: { mode: 'backup' | 'restore'; database: string };
   active: boolean;
@@ -51,11 +51,9 @@ export default function DatabaseBackupPanel({ transfer, workspaceId, active, vis
   profile?: service.DatabaseProfile;
   connection?: service.DatabaseConnectionInfo;
   onBrowse(): void;
-  historyRequest?: { jobId: string };
 }) {
   const confirm = useConfirmation();
   const [mode, setMode] = useState<Mode>('backup');
-  const [historyJobId, setHistoryJobId] = useState<string>();
   const [compressionLevel, setCompressionLevel] = useState(0);
   const [encrypt, setEncrypt] = useState(false);
   const [passphrase, setPassphrase] = useState('');
@@ -257,13 +255,6 @@ export default function DatabaseBackupPanel({ transfer, workspaceId, active, vis
     setMode(next);
     if (!operation) { setError(''); setStatus(''); }
   }
-
-  useEffect(() => {
-    if (!historyRequest) return;
-    setHistoryJobId(historyRequest.jobId);
-    selectMode('history');
-    setHistoryRevision(version => version + 1);
-  }, [historyRequest]);
 
   useEffect(() => {
     if (!transfer || operation) return;
@@ -613,10 +604,8 @@ export default function DatabaseBackupPanel({ transfer, workspaceId, active, vis
   return <div className="db-backup-panel" hidden={!visible}>
     <div className="db-backup-toolbar" role="group" aria-label={t('备份与恢复')}>
       {(['backup', 'restore', 'history'] as const).map((item) => <button key={item} type="button" aria-pressed={mode === item}
-        className="btn btn-sm btn-ghost" onClick={() => {
-          setHistoryJobId(undefined);
-          selectMode(item);
-        }}>{t({ backup: '备份到本机', restore: '校验与恢复', history: '作业历史' }[item])}</button>)}
+        className="btn btn-sm btn-ghost" onClick={() => selectMode(item)}>
+        {t({ backup: '备份到本机', restore: '校验与恢复', history: '作业历史' }[item])}</button>)}
     </div>
     <div className="db-backup-content">
       {operation && <div className="db-backup-progress" role="status">
@@ -858,15 +847,11 @@ export default function DatabaseBackupPanel({ transfer, workspaceId, active, vis
       {mode !== 'history' && manifest && <BackupManifest manifest={manifest} />}
       {mode === 'history' && <>
         <div className="db-compare-actions">
-          {historyJobId && <button type="button" className="btn btn-sm" onClick={() => {
-            setHistoryJobId(undefined);
-            setHistoryAll(true);
-          }}>{t('显示全部备份作业')}</button>}
-          {profile && !historyJobId && <label className="db-form-check"><input type="checkbox" checked={historyAll}
+          {profile && <label className="db-form-check"><input type="checkbox" checked={historyAll}
             onChange={(event) => setHistoryAll(event.target.checked)} />{t('显示所有连接的作业')}</label>}
           <button type="button" className="btn btn-sm" onClick={() => setHistoryRevision((version) => version + 1)}>{t('刷新')}</button>
         </div>
-        <BackupHistory jobs={jobs.filter(job => historyJobId ? job.id === historyJobId : !profile || historyAll || job.profileId === profile.id)} onOpen={showBackup} onReveal={(path) => {
+        <BackupHistory jobs={jobs.filter(job => !profile || historyAll || job.profileId === profile.id)} onOpen={showBackup} onReveal={(path) => {
         void RevealInFolder(path).catch((failure) => setError(diagnostic(failure)));
       }} /></>}
     </div>

@@ -484,7 +484,8 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
       <footer className="modal-footer db-form-actions">
         <button className="btn btn-ghost db-test-connection" type="button" disabled={!!busy || !liveWorkspaceId}
           title={!liveWorkspaceId ? t('连接 SSH 后可测试数据库') : undefined} onClick={() => void perform('test')}>
-          {busy === 'test' ? t('正在测试…') : t('测试连接')}
+          {busy === 'test' ? t(profile.engine === 'duckdb' || profile.engine === 'clickhouse'
+            ? '正在测试，首次使用时会下载组件…' : '正在测试…') : t('测试连接')}
         </button>
         <button className="btn btn-ghost" type="button" disabled={!!busy} onClick={onCancel}>{t('取消')}</button>
         <button className="btn" type="submit" disabled={!!busy || needsServer && servers?.length === 0}>{t('保存')}</button>

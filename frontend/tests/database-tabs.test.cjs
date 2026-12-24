@@ -136,8 +136,9 @@ test('shared database workspace keeps each tab isolated using live SQLite data',
   const alphaTable = () => tab('Alpha / main / main.items');
 
   async function checkNavigation() {
-    if (!find('.db-catalog-search input')) await click(button('打开表'));
-    const search = await waitFor(() => find('.db-catalog-search input'));
+    await click(button('筛选对象'));
+    const search = await waitFor(() => find('.db-object-search'));
+    assert.ok(find('.db-toolbar-slot .db-object-search'));
     const databaseNode = button('数据库 main');
     if (databaseNode) {
       assert.equal(databaseNode.getAttribute('aria-expanded'), 'true');
@@ -151,11 +152,12 @@ test('shared database workspace keeps each tab isolated using live SQLite data',
     await click(views.querySelector('summary'));
     assert.equal(views.open, false);
     await fill(search, 'ITEM_N');
-    assert.equal(views.open, true);
-    assert.equal(find('.db-object').textContent.trim(), 'item_names');
+    assert.equal(views.open, false);
+    assert.equal(table('items'), undefined);
+    assert.ok(table('item_names'));
     await fill(search, '');
-    await click(button('打开表'));
-    assert.equal(doc.activeElement, search);
+    await click(button('筛选对象'));
+    assert.equal(find('.db-object-search'), undefined);
   }
   await act(() => window.renderWorkspace(true, true, alpha.id));
   await waitFor(() => table('items'));
@@ -196,7 +198,8 @@ test('shared database workspace keeps each tab isolated using live SQLite data',
   assert.ok(button('清除筛选'));
 
   await checkNavigation();
-  assert.ok(tableGrid()); // Finding a table keeps the active data view until a selection is made.
+  await click(alphaTable());
+  assert.ok(gridText('Alpha75'));
   await click(button("对象"));
   assert.ok(!button('导入') && !button('导出'));
   await click(alphaTable());

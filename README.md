@@ -2,6 +2,11 @@
 
 中文 · [English](README.en.md)
 
+> [!IMPORTANT]
+> **👋 欢迎加入 QQ 群：1106556007**
+>
+> 群内可以交流 TermFerry 的使用问题、功能建议和技术开发，也欢迎讨论商务合作、项目合作、协同开发、SSH、Linux、Docker、服务器运维以及日常生活。
+
 > [!TIP]
 > **🤝 赞助商 · [TokenFLS GPT 中转站](https://www.tokenfls.com/register?aff=6C336V8Y23QX)**
 >
@@ -98,6 +103,17 @@
 
 ![工作台内预览远程图片，显示同目录切换按钮与缩放工具栏](docs/readme-images/zh-CN/remote-image-preview.png)
 
+### 在文件管理器中使用 TermFerry 粘贴
+
+先用系统的「复制」选取本机文件或文件夹，再右键选择目标。无需打开主窗口或创建同步任务。
+
+- **Windows** 安装版默认注册右键菜单。右键点击目标文件夹或打开后的空白处，选择「使用 TermFerry 粘贴」。Windows 11 可在「显示更多选项」中找到。便携版需先在「设置 → 系统集成」开启，移动程序后请重新开启。
+- **macOS** 将应用拖入「应用程序」并启动一次。在 Finder 中右键点击**目标文件夹本身**，在「快速操作」或「服务」中选择「使用 TermFerry 粘贴」。删除应用前请在「设置 → 系统集成」关闭该操作。
+
+复制引擎自动选择并发和分块方式。连续粘贴会排队，可暂停、继续或取消。取消会保留已经完成的文件。复制失败时窗口会保留错误信息，可重试。默认小文件完成后不弹窗，可以在「系统集成」关闭自动关窗，或开启复制后内容校验。
+
+同名目录会合并，目标独有的文件会保留。同名文件可选择覆盖、仅源文件较新时覆盖、跳过，也可将选择应用到后续冲突。只复制普通文件和目录，不删除源文件，不接管系统粘贴快捷键。符号链接和特殊文件会跳过并提示。
+
 ### 目录比较、单向镜像与双向同步
 
 选择本机或已保存的服务器作为两侧端点，支持本机与远程互传，也可在两台远程主机之间同步。远程目录可以浏览选择。可为文件发布和增量备份保存单向任务，或选择双向同步合并两侧的修改。任务名称可留空，由目录自动生成。
@@ -189,6 +205,8 @@ wails dev
 发布时更新 `wails.json` 的 `info.productVersion`，将升级日志中 `Unreleased` 的条目移入新版本小节，标题格式为 `## [vX.Y.Z] - YYYY-MM-DD`，并保留空的 `Unreleased` 小节。把发布改动提交到 `main` 后运行 `./scripts/release.sh`（需安装 `jq`）。脚本校验版本和升级日志，然后将提交和版本标签一起推送到 `origin`。加上 `--dry-run` 可预演推送。GitHub Actions 会构建 macOS、Windows 和 Linux 安装包，并将该版本的升级日志附在 Release 中。 [升级日志](CHANGELOG.md) · [发布工作流](.github/workflows/release.yml)
 
 更新器默认从 GitHub Pages 读取 `latest.json`，从 GitHub Releases 下载安装包并校验 SHA-256。首次上线时，在仓库的「Settings → Pages → Build and deployment」中选择「GitHub Actions」。更新清单工作流合入默认分支后，可手动运行一次「Publish update manifest」，为现有正式版生成清单。后续发布成功时会自动刷新。 [更新清单工作流](.github/workflows/update-manifest.yml)
+
+DuckDB 和 ClickHouse 的组件在首次测试或打开连接时从对应版本的 GitHub Release 下载，校验 SHA-256 后保存在应用数据目录。已准备的组件可离线复用。
 
 ### 官网与下载
 

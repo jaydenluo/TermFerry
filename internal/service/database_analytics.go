@@ -5,27 +5,10 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"fmt"
-	"net"
-	"net/http"
 	"strings"
 
-	"github.com/ClickHouse/clickhouse-go/v2"
 	go_ora "github.com/sijms/go-ora/v2"
 )
-
-func openClickHouseDatabase(profile DatabaseProfile, password string, tlsConfig *tls.Config, dial sqlServerSSHDialer) *sql.DB {
-	return clickhouse.OpenDB(&clickhouse.Options{
-		Protocol: clickhouse.HTTP, TLS: tlsConfig, Addr: []string{"termferry.invalid:8123"},
-		Auth:        clickhouse.Auth{Database: profile.Database, Username: profile.Username, Password: password},
-		DialContext: func(ctx context.Context, address string) (net.Conn, error) { return dial(ctx, "tcp", address) },
-		Settings:    clickhouse.Settings{"readonly": 1},
-		DialTimeout: databaseConnectTimeout,
-		TransportFunc: func(tr *http.Transport) (http.RoundTripper, error) {
-			tr.Proxy = nil
-			return tr, nil
-		},
-	})
-}
 
 func openOracleDatabase(profile DatabaseProfile, password string, tlsConfig *tls.Config, dial sqlServerSSHDialer) *sql.DB {
 	options := map[string]string{"CONNECTION TIMEOUT": "10"}

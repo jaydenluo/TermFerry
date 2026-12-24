@@ -36,11 +36,6 @@ func Open(path string) (*DB, error) {
 	return db, nil
 }
 
-// OpenExisting is for the inspection worker. Only the desktop creates or migrates a store.
-func OpenExisting(path string) (*DB, error) {
-	return openDatabase(path, "rw")
-}
-
 func openDatabase(path, mode string) (*DB, error) {
 	// _time_format 保证时间以 RFC3339 字符串存储，便于跨时区排查
 	dsn := fmt.Sprintf("file:%s?mode=%s&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=secure_delete(ON)&_time_format=sqlite", path, mode)

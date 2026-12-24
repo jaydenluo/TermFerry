@@ -51,9 +51,12 @@ func TestAppAgentRunCancellationAndModeSwitch(t *testing.T) {
 
 	app := New(svc, t.Context, nil)
 	first, second := uuid.NewString(), uuid.NewString()
+	if _, err := app.RunAgent(first, service.AgentInput{Mode: service.AgentExecute, Goal: "ungranted"}, nil); err == nil || posts.Load() != 0 {
+		t.Fatal("execution without resources reached the model")
+	}
 	done := make(chan service.AgentRunResult, 1)
 	go func() {
-		result, err := app.RunAgent(first, service.AgentInput{Mode: service.AgentExecute, Goal: "first"}, nil)
+		result, err := app.RunAgent(first, service.AgentInput{Mode: service.AgentPlan, Goal: "first"}, nil)
 		if err != nil {
 			t.Error(err)
 		}

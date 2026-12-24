@@ -55,16 +55,16 @@ func modelFixture(t *testing.T) (*Service, *fixtureModelVault) {
 	return s, v
 }
 
-func TestDesktopGPTOnlyPolicyAllowsCompatibleEndpoint(t *testing.T) {
+func TestDesktopGPTPolicyAllowsCompatibleEndpoint(t *testing.T) {
 	svc, _ := modelFixture(t)
-	svc.models.gptOnly = true
+	svc.models.desktop = true
 	if _, err := svc.SaveAIModel(aimodel.Config{Provider: "openai", BaseURL: "https://api.openai.com/v1", Model: "gpt-4.1"}, "key", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.SaveAIModel(aimodel.Config{Provider: "custom", BaseURL: "https://gateway.invalid/v1", Model: "gpt-4.1-mini"}, "key", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SaveAIModel(aimodel.Config{Provider: "custom", BaseURL: "https://gateway.invalid/v1", Model: "claude-3"}, "key", false); !errors.Is(err, errGPTOnly) {
+	if _, err := svc.SaveAIModel(aimodel.Config{Provider: "custom", BaseURL: "https://gateway.invalid/v1", Model: "claude-3"}, "key", false); !errors.Is(err, errDesktopModel) {
 		t.Fatalf("expected GPT-only rejection, got %v", err)
 	}
 }
