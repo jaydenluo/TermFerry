@@ -6,7 +6,6 @@ import { currentLanguage, t } from '../i18n';
 
 const sponsorURL = 'https://www.tokenfls.com/register?aff=6C336V8Y23QX';
 const lastShownKey = 'termferry.sponsor-last-shown';
-const cooldown = 330_000;
 const showDelay = 3_000;
 const displayTime = 30_000;
 let lastShown = 0;
@@ -32,7 +31,7 @@ export default function SponsorCard({ page }: { page?: SponsorPage }) {
     let showTimer: number | undefined;
     let hideTimer: number | undefined;
     const canShow = () => document.visibilityState === 'visible' && document.hasFocus()
-      && Date.now() - Math.max(lastShown, readLastShown()) >= cooldown;
+      && Math.max(lastShown, readLastShown()) < new Date().setHours(0, 0, 0, 0);
     const syncVisibility = () => {
       window.clearTimeout(showTimer);
       window.clearTimeout(hideTimer);
@@ -44,7 +43,7 @@ export default function SponsorCard({ page }: { page?: SponsorPage }) {
         try {
           localStorage.setItem(lastShownKey, String(lastShown));
         } catch {
-          // Keep the cooldown in memory if storage is unavailable.
+          // Keep the daily limit in memory if storage is unavailable.
         }
         setSecondsLeft(displayTime / 1000);
         setShownOn(page);

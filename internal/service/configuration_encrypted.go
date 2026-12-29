@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
+	"termferry/internal/sshx"
 	"termferry/internal/vault"
 )
 
@@ -24,6 +25,7 @@ type encryptedConfiguration struct {
 type backupPasswords struct {
 	Servers   map[string]string
 	Databases map[string]string
+	Proxies   map[string]string
 }
 
 type portableConfiguration struct {
@@ -57,13 +59,13 @@ func (s *Service) EncryptConfiguration(local, passphrase string) (string, error)
 	if json.Unmarshal([]byte(local), &config) != nil || config.Shortcuts == nil || config.ShortcutGroups == nil || config.Favorites == nil {
 		return "", errors.New("无效的配置备份文件")
 	}
-	passwords := backupPasswords{Servers: map[string]string{}, Databases: map[string]string{}}
+	passwords := backupPasswords{Servers: map[string]string{}, Databases: map[string]string{}, Proxies: map[string]string{}}
 	backup, err := s.configurationBackup(&passwords)
 	if err != nil {
 		return "", err
 	}
 	config.ConfigurationBackup = *backup
-	config.PasswordCount = len(passwords.Servers) + len(passwords.Databases)
+	config.PasswordCount = len(passwords.Servers) + len(passwords.Databases) + len(passwords.Proxies)
 	plain, err := json.Marshal(protectedConfiguration{config, passwords})
 	if err != nil {
 		return "", err
@@ -121,8 +123,24 @@ func (s *Service) ImportEncryptedConfiguration(contents, passphrase string, sect
 	return s.importConfigurationSections(snapshot.Config.ConfigurationBackup, sections, replace, snapshot.Passwords)
 }
 
+func matchesProxySecret(proxyURL, secret string) bool {
+	endpoint, err := sshx.ParseProxy(secret)
+	if err != nil || endpoint == nil || endpoint.User == nil {
+		return false
+	}
+	endpoint.User = nil
+	return endpoint.String() == proxyURL
+}
+
 func (s *Service) collectPasswords(backup *ConfigurationBackup, passwords *backupPasswords) error {
 	for _, server := range backup.Servers {
+		if server.ProxyAuth {
+			proxy, err := s.vault.Retrieve(proxyCredentialKey(server.ID))
+			if err != nil || !matchesProxySecret(server.ProxyURL, proxy) {
+				return errors.New("无法读取代理凭据，请重新填写代理用户名和密码")
+			}
+			passwords.Proxies[server.ID] = proxy
+		}
 		secret, err := s.vault.Retrieve(server.ID)
 		var missing *vault.ErrNotFound
 		if errors.As(err, &missing) {

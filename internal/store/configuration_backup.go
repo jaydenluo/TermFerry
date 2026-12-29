@@ -23,6 +23,7 @@ type ConfigurationImportOptions struct {
 	DatabaseProfiles []DatabaseProfileRecord
 	CredentialPath   string
 	ServerPasswords  map[string][]byte
+	EnableProxyAuth  map[string]string
 }
 
 // DatabaseProfileRecord carries connection metadata and any locally retained encrypted password.
@@ -96,6 +97,12 @@ func (d *DB) ImportConfigurationSections(groups []string, servers []model.Server
 	}
 	for id, secret := range options.ServerPasswords {
 		if _, err := tx.Exec(`INSERT INTO imported_vault.credentials(namespace,account,secret) VALUES(?,?,?) ON CONFLICT(namespace,account) DO UPDATE SET secret=excluded.secret WHERE ? OR credentials.secret IS NULL`, vault.Server, id, secret, options.ReplaceServers); err != nil {
+			return nil, err
+		}
+	}
+	for id, endpoint := range options.EnableProxyAuth {
+		if _, err := tx.Exec(`UPDATE servers SET connection=json_set(connection,'$.proxyAuth',json('true'))
+			WHERE id=? AND json_extract(connection,'$.proxyUrl')=?`, id, endpoint); err != nil {
 			return nil, err
 		}
 	}

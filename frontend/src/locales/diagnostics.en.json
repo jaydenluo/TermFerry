@@ -316,6 +316,8 @@
   "不支持此配置备份版本": "Unsupported configuration backup version",
   "无效的配置备份文件": "Invalid configuration backup file",
   "备份包含无效的服务器配置": "The backup contains an invalid server profile",
+  "备份包含无效的代理设置": "The backup contains invalid proxy settings.",
+  "备份包含无法匹配的登录凭证": "A saved login reference in the backup could not be matched.",
   "备份包含无法匹配的跳板机": "A jump host in the backup could not be matched.",
   "传输需要有效的绝对路径": "Transfer requires valid absolute paths",
   "无效的文件传输任务": "Invalid file transfer",

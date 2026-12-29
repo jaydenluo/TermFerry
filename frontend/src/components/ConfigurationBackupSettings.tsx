@@ -30,6 +30,11 @@ interface LocalConfiguration {
 
 interface Preview {
   passwordCount?: number;
+  proxies: number;
+  needsProxyLogin: boolean;
+  jumpChains: number;
+  routes: { alias: string; proxy: string; disabled: boolean; hops: string[]; credential: string }[];
+  scripts: { alias: string; script: string }[];
   contents: string;
   servers: number;
   groups: number;
@@ -68,16 +73,31 @@ function parseBackup(contents: string): Preview {
       !value.favorites || typeof value.favorites !== 'object' || Array.isArray(value.favorites)) {
     throw new Error(t("无效的配置备份文件"));
   }
+  const servers: Record<string, unknown>[] = value.servers;
+  if (servers.some(server => !server || typeof server !== 'object')) throw new Error(t("无效的配置备份文件"));
   const shortcutGroups = value.shortcutGroups.filter((group: unknown): group is string => typeof group === 'string');
   const shortcuts = value.shortcuts.filter((shortcut: Partial<PortableShortcut> | null): shortcut is PortableShortcut =>
     typeof shortcut?.name === 'string' && typeof shortcut.command === 'string' &&
     Boolean(shortcut.command.trim()) && typeof shortcut.group === 'string');
   const favorites = Object.fromEntries(Object.entries(value.favorites).map(([id, paths]) => [id, pathsFrom(paths)]));
-  const serverIds = new Set(value.servers.map((server: { id?: string } | null) => server?.id));
+  const aliases = new Map(servers.map(server => [server.id, String(server.alias)]));
+  const routes = servers.flatMap(server => {
+    const proxy = typeof server.proxyUrl === 'string' ? server.proxyUrl : '';
+    if (proxy.includes('@')) throw new Error(t("备份包含无效的代理设置"));
+    const hops = Array.isArray(server.jumpIds) ? server.jumpIds.map(id => aliases.get(id) ?? '?') : [];
+    const credential = server.authMode === 'credential' ? aliases.get(server.credentialServerId) ?? '?' : '';
+    return proxy || hops.length || credential
+      ? [{ alias: String(server.alias), proxy, disabled: server.proxyDisabled === true, hops, credential }] : [];
+  });
   const validShortcuts = shortcutGroups.length === value.shortcutGroups.length && shortcuts.length === value.shortcuts.length;
   const validFavorites = Object.entries(value.favorites).every(([id, paths]) =>
-      serverIds.has(id) && Array.isArray(paths) && paths.length === favorites[id].length);
+      aliases.has(id) && Array.isArray(paths) && paths.length === favorites[id].length);
   return {
+    routes, proxies: routes.filter(route => route.proxy).length,
+    needsProxyLogin: servers.some(server => server.proxyAuth === true),
+    jumpChains: routes.filter(route => route.hops.length).length,
+    scripts: servers.flatMap(server => typeof server.startupScript === 'string' && server.startupScript.trim()
+      ? [{ alias: String(server.alias), script: server.startupScript }] : []),
     validShortcuts, validFavorites, contents, servers: value.servers.length, groups: value.groups.length, tasks: value.tasks.length,
     local: { shortcutGroups, shortcuts, favorites },
   };
@@ -233,7 +253,7 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
       <div className="settings-heading configuration-backup-heading">
         <div>
           <h2 id="configuration-backup-title">{t("配置备份与迁移")}</h2>
-          <p>{t("迁移服务器、分组、收藏目录、快捷命令和同步任务。可加密迁移登录密码和数据库密码。私钥及 API 密钥需另行配置。")}</p>
+          <p>{t("服务器备份包含连接设置、初始化脚本、跳板机和代理。也可迁移分组、收藏目录、快捷命令和同步任务。私钥及 API 密钥需另行配置。")}</p>
         </div>
         <div className="configuration-backup-actions">
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => { resetDialog(); setStatus(''); setMode('export'); }}>{t("导出配置备份")}</button>
@@ -255,7 +275,7 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
                 setIncludePasswords(event.target.checked);
                 setError('');
               }} />
-              {t("包含已保存的服务器和数据库密码")}
+              {t("加密备份，包含主机备注、登录密码、代理凭据和数据库密码")}
             </label>}
             {includePasswords ? <>
               <p>{mode === 'export' ? t("整个备份将加密。口令至少 8 个字符，遗忘后无法恢复。") : t("输入导出时设置的备份口令以预览内容。")}</p>
@@ -268,7 +288,7 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
                 </label>
                 {repeat && repeat !== passphrase && <p className="settings-save-error">{t("两次输入的口令不一致")}</p>}
               </>}
-            </> : <p>{t("将导出不含已保存密码的明文 JSON 文件。")}</p>}
+            </> : <p>{t("明文 JSON 不含主机备注和已保存的凭据，但会包含初始化脚本。若脚本含敏感信息，请使用加密备份。")}</p>}
             {error && <p className="settings-save-error" role="alert">{error}</p>}
             <footer className="modal-footer">
               <button type="button" className="btn btn-ghost" disabled={busy} onClick={resetDialog}>{t("取消")}</button>
@@ -296,6 +316,26 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
               ? t("将用备份替换勾选类别的本机配置。") + (sections.servers ? ' ' +
                 t("旧服务器的密码和密钥绑定将移除，已管理的私钥仍可重新绑定。") : '')
               : t("导入将合并配置，保留已有条目。")}</p>
+            {sections.servers && preview.servers > 0 && <>
+              <p>{t("代理 {0} 台 · 跳板机链路 {1} 条 · 初始化脚本 {2} 个", preview.proxies, preview.jumpChains, preview.scripts.length)}</p>
+              {preview.routes.length > 0 && <details className="backup-details">
+                <summary>{t("核对代理、跳板机顺序和登录凭证来源")}</summary>
+                {preview.routes.map(({alias, proxy, disabled, hops, credential}, index) => <div key={index}>
+                  <strong>{alias}</strong>
+                  {proxy && <div>{t("代理设置")} · {proxy} {disabled && t("（已禁用）")}</div>}
+                  {hops.length > 0 && <div>{t("跳板机")} · {hops.join(' → ')}</div>}
+                  {credential && <div>{t("登录凭证")} · {credential}</div>}
+                </div>)}
+              </details>}
+              {preview.needsProxyLogin && (!encrypted || !includePasswords) &&
+                <p>{t("未恢复代理凭据时，请在代理设置中重新填写账号和密码。")}</p>}
+              {preview.scripts.length > 0 && <details className="backup-details">
+                <summary>{t("初始化脚本会在新建终端时自动执行。请核对脚本，仅导入可信备份。")}</summary>
+                {preview.scripts.map(({alias, script}, index) => <div key={index}>
+                  <strong>{alias}</strong><pre>{script}</pre>
+                </div>)}
+              </details>}
+            </>}
             <div className="configuration-backup-summary">
               {([
                 ['servers', t("服务器"), preview.servers], ['groups', t("服务器分组"), preview.groups],
@@ -314,7 +354,7 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
               {encrypted && <label className="checkbox-inline">
                 <input type="checkbox" disabled={busy || !sections.servers} checked={sections.servers && includePasswords}
                   onChange={event => setIncludePasswords(event.target.checked)} />
-                {t("随服务器恢复登录密码和数据库密码")}
+                {t("随服务器恢复登录密码、代理凭据和数据库密码")}
                 <span className="configuration-backup-count">{preview.passwordCount}</span>
               </label>}
             </div>

@@ -13,23 +13,31 @@ import (
 
 	"termferry/internal/filesync"
 	"termferry/internal/model"
+	"termferry/internal/sshx"
 	"termferry/internal/store"
 	"termferry/internal/vault"
 )
 
 // BackupServer limits exports to host identity and portable connection settings.
 type BackupServer struct {
-	ID          string   `json:"id"`
-	Alias       string   `json:"alias"`
-	Host        string   `json:"host"`
-	Port        int      `json:"port"`
-	User        string   `json:"user"`
-	Group       string   `json:"group"`
-	ExpiryDate  string   `json:"expiryDate"`
-	DefaultPath string   `json:"defaultPath"`
-	TimeoutMS   int      `json:"timeoutMs"`
-	HeartbeatMS *int     `json:"heartbeatMs"`
-	JumpIDs     []string `json:"jumpIds"`
+	ID                 string   `json:"id"`
+	Alias              string   `json:"alias"`
+	Host               string   `json:"host"`
+	Port               int      `json:"port"`
+	User               string   `json:"user"`
+	Group              string   `json:"group"`
+	ExpiryDate         string   `json:"expiryDate"`
+	DefaultPath        string   `json:"defaultPath"`
+	TimeoutMS          int      `json:"timeoutMs"`
+	HeartbeatMS        *int     `json:"heartbeatMs"`
+	JumpIDs            []string `json:"jumpIds"`
+	Note               string   `json:"note,omitempty"`
+	StartupScript      string   `json:"startupScript,omitempty"`
+	AuthMode           string   `json:"authMode,omitempty"`
+	CredentialServerID string   `json:"credentialServerId,omitempty"`
+	ProxyURL           string   `json:"proxyUrl,omitempty"`
+	ProxyDisabled      bool     `json:"proxyDisabled,omitempty"`
+	ProxyAuth          bool     `json:"proxyAuth,omitempty"`
 }
 
 // ConfigurationBackup stores the portable database portion of a versioned backup.
@@ -60,10 +68,24 @@ type ConfigurationImport struct {
 	TasksNeedingLocalPath     int               `json:"tasksNeedingLocalPath"`
 }
 
+// Only the proxy endpoint is portable in plaintext. User info belongs in the vault.
+func backupProxyURL(raw string, auth bool) (string, error) {
+	endpoint, err := sshx.ParseProxy(strings.TrimSpace(raw))
+	if err != nil || (endpoint == nil && auth) || (endpoint != nil && endpoint.User != nil) {
+		return "", errors.New("备份包含无效的代理设置")
+	}
+	if endpoint == nil {
+		return "", nil
+	}
+	return endpoint.String(), nil
+}
+
 func (s *Service) ConfigurationBackup() (*ConfigurationBackup, error) {
 	return s.configurationBackup(nil)
 }
 func (s *Service) configurationBackup(passwords *backupPasswords) (*ConfigurationBackup, error) {
+	s.userMu.Lock()
+	defer s.userMu.Unlock()
 	s.databaseProfileMu.Lock()
 	defer s.databaseProfileMu.Unlock()
 	servers, err := s.servers.List()
@@ -81,11 +103,21 @@ func (s *Service) configurationBackup(passwords *backupPasswords) (*Configuratio
 	backup := &ConfigurationBackup{Version: 1, SourceOS: runtime.GOOS, Servers: make([]BackupServer, 0, len(servers)), Groups: groups, Tasks: tasks, DatabaseProfiles: []DatabaseProfile{}}
 	for _, server := range servers {
 		cfg := server.Connection
-		backup.Servers = append(backup.Servers, BackupServer{
+		proxyURL, err := backupProxyURL(cfg.ProxyURL, cfg.ProxyAuth)
+		if err != nil {
+			return nil, err
+		}
+		entry := BackupServer{
 			ID: server.ID, Alias: server.Alias, Host: server.Host, Port: server.Port, User: server.User,
 			Group: server.Group, ExpiryDate: server.ExpiryDate, DefaultPath: cfg.DefaultPath,
 			TimeoutMS: cfg.TimeoutMS, HeartbeatMS: cfg.HeartbeatMS, JumpIDs: cfg.JumpIDs,
-		})
+			StartupScript: cfg.StartupScript, AuthMode: cfg.AuthMode, CredentialServerID: cfg.CredentialServerID,
+			ProxyURL: proxyURL, ProxyDisabled: cfg.ProxyDisabled, ProxyAuth: cfg.ProxyAuth,
+		}
+		if passwords != nil {
+			entry.Note = server.Note
+		}
+		backup.Servers = append(backup.Servers, entry)
 	}
 	profiles, err := s.ListSavedDatabaseProfiles()
 	if err != nil {
@@ -128,6 +160,8 @@ func (s *Service) importConfigurationSections(backup ConfigurationBackup, sectio
 	}
 	s.fileSync.mu.Lock()
 	defer s.fileSync.mu.Unlock()
+	s.userMu.Lock()
+	defer s.userMu.Unlock()
 	s.databaseProfileMu.Lock()
 	defer s.databaseProfileMu.Unlock()
 
@@ -172,6 +206,8 @@ func (s *Service) importConfigurationSections(backup ConfigurationBackup, sectio
 	seen := make(map[string]bool, len(backup.Servers))
 	var servers []model.Server
 	var pending []BackupServer
+	sealed := map[string][]byte{}
+	enableProxyAuth := map[string]string{}
 	importedAliases := make(map[string]bool)
 	for _, input := range backup.Servers {
 		input.Alias, input.Host, input.User = strings.TrimSpace(input.Alias), strings.TrimSpace(input.Host), strings.TrimSpace(input.User)
@@ -189,9 +225,30 @@ func (s *Service) importConfigurationSections(backup ConfigurationBackup, sectio
 			return nil, fmt.Errorf("备份包含无效的服务器配置")
 		}
 		seen[input.ID] = true
+		proxyURL, err := backupProxyURL(input.ProxyURL, input.ProxyAuth)
+		if err != nil {
+			return nil, err
+		}
+		proxySecret := passwords.Proxies[input.ID]
+		if proxySecret != "" && (!input.ProxyAuth || !matchesProxySecret(proxyURL, proxySecret)) {
+			return nil, errors.New("备份包含无效的代理设置")
+		}
 		if matchedAlias && !replaceServers {
 			if matches {
 				result.ServerIDs[input.ID] = current.ID
+				// An encrypted merge may fill credentials after a password-free restore.
+				// Never change an existing proxy endpoint or replace its credentials.
+				if proxySecret != "" && !current.Connection.ProxyAuth && current.Connection.ProxyURL == proxyURL {
+					key := proxyCredentialKey(current.ID)
+					if _, err := s.vault.Retrieve(key); err != nil {
+						var missing *vault.ErrNotFound
+						if !errors.As(err, &missing) {
+							return nil, err
+						}
+						sealed[key] = s.credentials.SealServerPassword(key, proxySecret)
+						enableProxyAuth[current.ID] = proxyURL
+					}
+				}
 			}
 			result.Skipped++
 			continue
@@ -212,11 +269,27 @@ func (s *Service) importConfigurationSections(backup ConfigurationBackup, sectio
 		if replaceServers && matches {
 			id = current.ID
 		}
+		if proxySecret != "" {
+			key := proxyCredentialKey(id)
+			sealed[key] = s.credentials.SealServerPassword(key, proxySecret)
+		}
+		switch input.AuthMode {
+		case "", "password", "interactive", "ask", "credential":
+		case "key":
+			// Managed IDs and local private key paths are device-specific.
+			input.AuthMode = "ask"
+		default:
+			return nil, fmt.Errorf("备份包含无效的服务器配置")
+		}
 		server := model.Server{
 			ID: id, Alias: input.Alias, Host: input.Host, Port: input.Port, User: input.User,
-			Group: group, ExpiryDate: input.ExpiryDate,
+			Group: group, ExpiryDate: input.ExpiryDate, Note: input.Note,
 			PasswordAuthState: "unknown", LastCheckStatus: "unknown",
-			Connection: model.ConnectionSettings{TimeoutMS: input.TimeoutMS, HeartbeatMS: input.HeartbeatMS, DefaultPath: input.DefaultPath},
+			Connection: model.ConnectionSettings{
+				TimeoutMS: input.TimeoutMS, HeartbeatMS: input.HeartbeatMS, DefaultPath: input.DefaultPath,
+				StartupScript: input.StartupScript, AuthMode: input.AuthMode,
+				ProxyURL: proxyURL, ProxyDisabled: input.ProxyDisabled, ProxyAuth: proxySecret != "",
+			},
 		}
 		aliases[server.Alias] = server
 		result.ServerIDs[input.ID] = server.ID
@@ -237,6 +310,13 @@ func (s *Service) importConfigurationSections(backup ConfigurationBackup, sectio
 		}
 	}
 	for i, input := range pending {
+		if input.AuthMode == "credential" {
+			id := result.ServerIDs[input.CredentialServerID]
+			if id == "" || id == servers[i].ID {
+				return nil, fmt.Errorf("备份包含无法匹配的登录凭证")
+			}
+			servers[i].Connection.CredentialServerID = id
+		}
 		route := map[string]bool{servers[i].ID: true}
 		for _, oldID := range input.JumpIDs {
 			newID := result.ServerIDs[oldID]
@@ -305,7 +385,6 @@ func (s *Service) importConfigurationSections(backup ConfigurationBackup, sectio
 			return nil, err
 		}
 	}
-	sealed := map[string][]byte{}
 	if sections.Servers {
 		for oldID, password := range passwords.Servers {
 			id := result.ServerIDs[oldID]
@@ -335,7 +414,7 @@ func (s *Service) importConfigurationSections(backup ConfigurationBackup, sectio
 	}
 	deletedIDs, err := s.db.ImportConfigurationSections(groups, servers, syncTasksKey, string(payload), syncComparisonPrefix, store.ConfigurationImportOptions{
 		WriteTasks: sections.Tasks, ReplaceServers: replaceServers, ReplaceGroups: replace && sections.Groups, ReplaceTasks: replaceTasks,
-		DatabaseProfiles: databaseProfiles, ServerPasswords: sealed, CredentialPath: filepath.Join(s.dataDir, "credentials.db"),
+		DatabaseProfiles: databaseProfiles, ServerPasswords: sealed, EnableProxyAuth: enableProxyAuth, CredentialPath: filepath.Join(s.dataDir, "credentials.db"),
 	})
 	if err != nil {
 		return nil, err
@@ -351,7 +430,7 @@ func (s *Service) importConfigurationSections(backup ConfigurationBackup, sectio
 					result.CredentialCleanupFailures++
 				}
 			}
-			if proxyCredentials[id] {
+			if proxyCredentials[id] && sealed[proxyCredentialKey(id)] == nil {
 				if err := s.vault.Delete(proxyCredentialKey(id)); err != nil {
 					result.CredentialCleanupFailures++
 				}

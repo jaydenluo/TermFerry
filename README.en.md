@@ -148,7 +148,7 @@ Server records, sync tasks, and activity logs are stored in a local SQLite datab
 
 TermFerry retains the original data directory name. Quit the app before copying the directory for a backup. Set `SKM_DATA_DIR` to use a different location.
 
-To move to another computer, open **Settings → Configuration backup and migration** and export the servers, groups, bookmarks, command shortcuts, and sync tasks as JSON. Preview the backup and choose which categories to merge or replace. Set up passwords, private keys, and API keys on the new computer. After moving between platforms, choose new local folders when prompted.
+To move to another computer, open **Settings → Configuration backup and migration**. Server backups include authentication settings, timeouts, heartbeats, default paths, startup scripts, ordered jump hosts, and proxy settings. Encrypted backups also include server notes, login passwords, proxy credentials, and database passwords. Configure private keys and API keys separately. Plain JSON includes startup scripts, so keep secrets out of them. Review scripts before importing as they run when a terminal opens. Choose which servers, groups, bookmarks, command shortcuts, and sync tasks to merge or replace by category. After moving between platforms, choose new local folders when prompted.
 
 ## Develop, test, and release
 

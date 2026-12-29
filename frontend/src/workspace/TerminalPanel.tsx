@@ -17,7 +17,7 @@ import type { Theme } from '../theme';
 import { commandRunsOnSend } from './commandLibrary';
 import type { CommandLibrary } from './commandLibrary';
 import { suggestCommands } from './commandSuggestions';
-import { forwardMacShiftIMEInput } from './terminalInput';
+import { forwardMacShiftIMEInput, windowsTerminalClipboardAction } from './terminalInput';
 import './terminalSearch.css';
 import { stepTerminalFontSize, terminalFontSizes, useTerminalFontSize } from './terminalAppearance';
 
@@ -310,7 +310,9 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
     hostRef.current.addEventListener('paste', handlePlainTextPaste, true);
     const disposeIME = isMac ? forwardMacShiftIMEInput(term) : undefined;
     setHasSelection(false);
+    let selectionVersion = 0;
     const disposeSelection = term.onSelectionChange(() => {
+      selectionVersion++;
       setHasSelection(term.hasSelection());
       const item = selectionContext.current;
       const selected = term.getSelection();
@@ -438,7 +440,22 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
       const buffer = term.buffer.active;
       if (buffer.viewportY !== buffer.baseY) closeCompletion();
     });
+    const copySelection = async () => {
+      const version = selectionVersion;
+      await copyMenuText(term.getSelection());
+      if (!disposed && selectionVersion === version) term.clearSelection();
+    };
     term.attachCustomKeyEventHandler((event) => {
+      const action = windowsTerminalClipboardAction(event, term.hasSelection(), navigator.platform);
+      if (action) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (action !== 'ignore') {
+          const operation = action === 'copy' ? copySelection() : pasteFromClipboard();
+          void operation.catch(error => toast.error(diagnostic(error)));
+        }
+        return false;
+      }
       const current = completionRef.current;
       if (event.type !== 'keydown' || !current || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return true;
       if (event.key === 'ArrowRight') {

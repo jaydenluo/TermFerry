@@ -1,5 +1,19 @@
 import type { Terminal } from '@xterm/xterm';
 
+export function windowsTerminalClipboardAction(event: KeyboardEvent, hasSelection: boolean, platform: string) {
+  if (event.type !== 'keydown' || !event.ctrlKey || event.altKey || event.metaKey
+    || event.isComposing || !platform.startsWith('Win')) return;
+
+  const key = event.key.toLowerCase();
+  if (key === 'v') return event.repeat ? 'ignore' : 'paste';
+  if (key !== 'c') return;
+  // 复制完成后选区会消失，长按同一次 Ctrl+C 不能变成中断。
+  if (event.repeat) return 'ignore';
+  if (hasSelection) return 'copy';
+  if (event.shiftKey) return 'ignore';
+  // 无选区的 Ctrl+C 交给 xterm 发送中断。
+}
+
 export function forwardMacShiftIMEInput(terminal: Terminal) {
   const { element, textarea } = terminal;
   const listeners = new AbortController();
