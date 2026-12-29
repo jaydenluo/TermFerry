@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import PageDialog from './PageDialog';
+import { useEffect, useState } from 'react';
 import * as WailsApp from '../../wailsjs/go/main/App';
 import { team } from '../../wailsjs/go/models';
 import type { service } from '../../wailsjs/go/models';
@@ -312,7 +313,6 @@ function TeamKnowledgeEditor({ projectName, knowledge, draft, busy, error, close
   projectName: string; knowledge: team.Knowledge[]; draft: Draft | 'local'; busy: boolean; error: string;
   close(): void; publish(value: Draft): void; separates: boolean;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [servers, setServers] = useState<ServerWithKeys[]>([]);
   const [server, setServer] = useState('');
   const [localProject, setLocalProject] = useState(projectName);
@@ -324,7 +324,6 @@ function TeamKnowledgeEditor({ projectName, knowledge, draft, busy, error, close
   const [searched, setSearched] = useState(false);
   const editable = !busy && !loading;
 
-  useEffect(() => { if (!dialog.current?.open) dialog.current?.showModal(); }, []);
   useEffect(() => {
     if (draft !== 'local') return;
     let current = true;
@@ -357,7 +356,7 @@ function TeamKnowledgeEditor({ projectName, knowledge, draft, busy, error, close
     } catch (err) { setLocalError(diagnostic(err)); } finally { setLoading(false); }
   }
 
-  return <dialog className="file-action-dialog team-editor" ref={dialog} aria-labelledby="team-editor-title"
+  return <PageDialog className="file-action-dialog team-editor" aria-labelledby="team-editor-title"
     onCancel={event => { event.preventDefault(); if (editable) close(); }}>
     <form className="team-form" onSubmit={event => {
       event.preventDefault();
@@ -413,5 +412,5 @@ function TeamKnowledgeEditor({ projectName, knowledge, draft, busy, error, close
         </button>
       </div>
     </form>
-  </dialog>;
+  </PageDialog>;
 }

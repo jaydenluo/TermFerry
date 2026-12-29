@@ -631,3 +631,126 @@ test('a check summary enters the local planning draft only on explicit request',
   assert.match(await field(page).inputValue(),/风险、验证方法和恢复步骤/);
   assert.doesNotMatch(await field(page).inputValue(),/local report/);
 });
+
+async function openFileTabs(t) {
+  const browser = await browserType.launch();
+  t.after(() => browser.close());
+  const page = await openApp(browser, { width: 1280, height: 800 });
+  await page.evaluate(() => {
+    const files = ['a','b','c','d','e'].map(name => ({
+      kind:'file', id:'f-/fixture/' + name + '.txt', name:name + '.txt', path:'/fixture/' + name + '.txt',
+    }));
+    const terminal = { kind:'terminal', id:'t-initial', number:1 };
+    localStorage.setItem('termferry.workspace-tabs.' + JSON.stringify(['east','east.invalid',null,'fixture']),
+      JSON.stringify({tabs:[files[0], terminal, ...files.slice(1)], activeId:terminal.id}));
+    window.go.main.App.ReadRemoteFile = () => 'original';
+    window.go.main.App.WriteRemoteFileIfUnchanged = () => ({changed:false});
+  });
+  await connectWorkspace(page);
+  // StrictMode can dispose the first terminal during initial mount.
+  const stopped = await callsTo(page, 'StopTerminal');
+  const tab = name => page.locator('.ws-tab').filter({hasText:name + '.txt'});
+  const menu = name => tab(name).click({button:'right'});
+  const item = name => page.getByRole('menuitem', { name, exact:true });
+  const edit = async name => {
+    await tab(name).click();
+    await page.locator('.cm-host .cm-content:visible').click();
+    await page.keyboard.type('draft');
+    await tab(name).locator('.ws-dirty').waitFor();
+  };
+  return { page, stopped, tab, menu, item, edit };
+}
+
+test('remote file tab menu closes relative to the clicked file and protects unsaved edits', async t => {
+  const { page, stopped, tab, menu, item, edit } = await openFileTabs(t);
+  await menu('a');
+  assert.ok(await item('关闭左边').isDisabled());
+  await page.keyboard.press('Escape');
+  await menu('b');
+  await item('关闭左边').click();
+  assert.equal(await tab('a').count(), 0);
+  await menu('d');
+  await item('关闭右边').click();
+  assert.equal(await tab('e').count(), 0);
+  for (const name of ['b','d']) await edit(name);
+  const prompt = page.getByRole('dialog', {name:'未保存的修改'});
+  await menu('c');
+  await item('关闭其他').click();
+  await page.evaluate(() => {
+    window.go.main.App.WriteRemoteFileIfUnchanged = () => { throw new Error('fixture save failed'); };
+  });
+  await button(prompt, '保存并关闭').click();
+  await prompt.getByText(/fixture save failed/).waitFor();
+  await button(prompt, '取消').click();
+  assert.equal(await page.locator('.ws-tab .ws-dirty').count(), 2);
+  await page.evaluate(() => { window.go.main.App.WriteRemoteFileIfUnchanged = () => ({changed:false}); });
+  await menu('c');
+  await item('关闭其他').click();
+  await button(prompt, '保存并关闭').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-tab .ws-dirty').length === 1);
+  await button(prompt, '不保存并关闭').click();
+  await prompt.waitFor({state:'hidden'});
+  assert.deepEqual((await callsTo(page, 'WriteRemoteFileIfUnchanged')).map(call => call[2]), ['/fixture/b.txt', '/fixture/b.txt']);
+  await menu('c');
+  for (const label of ['关闭左边','关闭右边','关闭其他']) assert.ok(await item(label).isDisabled());
+  await item('关闭').click();
+  await waitForSingleTerminal(page, 'east');
+  assert.equal(await page.locator('.ws-tab').count(), 1);
+  assert.deepEqual(await callsTo(page, 'StopTerminal'), stopped);
+});
+
+test('remote file tab menu saves one background draft or all modified files without switching tabs', async t => {
+  const { page, tab, menu, item, edit } = await openFileTabs(t);
+  await menu('a');
+  assert.ok(await item('保存').isDisabled());
+  assert.ok(await item('全部保存').isDisabled());
+  await page.keyboard.press('Escape');
+  for (const name of ['a','b','d']) await edit(name);
+  await menu('b');
+  await item('保存').click();
+  await tab('b').locator('.ws-dirty').waitFor({state:'hidden'});
+  assert.match(await tab('d').getAttribute('class'), /active/);
+  const writes = () => callsTo(page, 'WriteRemoteFileIfUnchanged');
+  assert.deepEqual((await writes()).map(call => call[2]), ['/fixture/b.txt']);
+  await menu('c');
+  assert.ok(await item('保存').isDisabled());
+  await item('全部保存').click();
+  await page.waitForFunction(() => !document.querySelector('.ws-tab .ws-dirty'));
+  const saved = await writes();
+  assert.deepEqual(saved.map(call => call[2]), ['/fixture/b.txt', '/fixture/a.txt', '/fixture/d.txt']);
+  for (const [,workspace,,content,baseline] of saved) {
+    assert.equal(workspace, 'ssh-east');
+    assert.match(content, /draft/);
+    assert.equal(baseline, 'original');
+  }
+  assert.match(await tab('d').getAttribute('class'), /active/);
+  assert.equal(await page.locator('.ws-tab').count(), 6);
+});
+
+test('remote file tab menu keeps failed and conflicting drafts while saving later tabs', async t => {
+  const { page, tab, menu, item, edit } = await openFileTabs(t);
+  for (const name of ['a','b','c']) await edit(name);
+  await page.evaluate(() => {
+    window.go.main.App.WriteRemoteFileIfUnchanged = (_, path) => {
+      if (path.endsWith('/a.txt')) throw new Error('fixture write failed');
+      if (path.endsWith('/b.txt')) {
+        // Activating the conflicted tab reads the server again.
+        window.go.main.App.ReadRemoteFile = (_, file) => file === path ? 'remote edit' : 'original';
+        return {changed:true, content:'remote edit'};
+      }
+      return {changed:false};
+    };
+  });
+  await menu('c');
+  await item('全部保存').click();
+  await tab('c').locator('.ws-dirty').waitFor({state:'hidden'});
+  await page.locator('.toast-error').filter({hasText:'fixture write failed'}).waitFor();
+  assert.equal(await page.locator('.ws-tab .ws-dirty').count(), 2);
+  assert.equal((await callsTo(page, 'WriteRemoteFileIfUnchanged')).length, 3);
+  await menu('b');
+  assert.ok(await item('保存').isDisabled());
+  await page.keyboard.press('Escape');
+  await tab('b').click();
+  await button(page,'用草稿覆盖').waitFor();
+  assert.match(await page.locator('.cm-host .cm-content:visible').innerText(), /draft/);
+});

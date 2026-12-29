@@ -437,10 +437,10 @@ export default function DatabaseDirectory({ startSlot, revealSelection, servers,
         </Dropdown>
       </label>}
     </div>
-    {active && editGroup !== undefined && <ServerGroupDialog initialName={editGroup} onClose={() => setEditGroup(undefined)} onSave={saveGroup} />}
-    {active && draft && <DatabaseProfileForm initial={draft}
+    {editGroup !== undefined && <ServerGroupDialog initialName={editGroup} onClose={() => setEditGroup(undefined)} onSave={saveGroup} />}
+    {draft && <DatabaseProfileForm initial={draft}
       servers={connectionServers}
-      onShowServers={() => { setDraft(undefined); onShowServers(); }}
+      onShowServers={onShowServers}
       onCancel={() => setDraft(undefined)} onSaved={(profile, password, open) => {
         setDraft(undefined);
         onSave(profile, password, open, draft.id ? draft.serverId : undefined);

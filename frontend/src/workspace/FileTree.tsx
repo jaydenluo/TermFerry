@@ -1,9 +1,10 @@
+import PageDialog from '../components/PageDialog';
 import { useAIReferences, useAIWorkspace } from './AIWorkspace';
 import type { AIReference } from './AIWorkspace';
 import { diagnostic, t } from '../i18n';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { pickSavePath, Workspace } from '../api';
-import { EnqueueWorkspaceTransfer, InspectLocalUploadItems } from '../../wailsjs/go/main/App';
+import { EnqueueWorkspaceTransfer, InspectLocalUploadItems, PickLocalUploadItems } from '../../wailsjs/go/main/App';
 import UploadDialog from './UploadDialog';
 import type { workspace, native } from '../../wailsjs/go/models';
 import { ClipboardSetText, EventsOn } from '../../wailsjs/runtime/runtime';
@@ -174,7 +175,7 @@ export default function FileTree({
 
   useEffect(() => {
     if (promptRef.current && !promptRef.current.open) promptRef.current.showModal();
-  }, [Boolean(prompt || deletion)]);
+  }, [Boolean(deletion)]);
 
   const loadDir = useCallback(
     async (path: string, reportError: (message: string) => void = (message) => notifyRef.current('error', message)): Promise<TreeNode[] | null> => {
@@ -552,7 +553,12 @@ export default function FileTree({
         });
         break;
       case 'upload':
-        setUploadTarget(directory);
+        void run(async () => {
+          const items = await PickLocalUploadItems(t('上传文件和文件夹到 {0}', directory));
+          // Platforms without a native mixed picker return null. Cancel returns [].
+          if (items === null) setUploadTarget(directory);
+          else if (items.length) await enqueueUploads(directory, items);
+        });
         break;
       case 'download':
         if (entry) void run(async () => {
@@ -863,7 +869,7 @@ export default function FileTree({
         {visibleRows.map(renderNode)}
       </div>
 
-      {uploadTarget !== undefined && <UploadDialog
+      {uploadTarget !== undefined && <UploadDialog directory={uploadTarget}
         onClose={() => setUploadTarget(undefined)}
         onUpload={items => {
           const target = uploadTarget;
@@ -940,7 +946,7 @@ export default function FileTree({
         </dialog>
       )}
       {prompt && (
-        <dialog ref={promptRef} className="file-action-dialog" aria-label={prompt.title} onCancel={(event) => {
+        <PageDialog className="file-action-dialog" aria-label={prompt.title} onCancel={(event) => {
           event.preventDefault();
           if (!busy) setPrompt(undefined);
         }}>
@@ -972,7 +978,7 @@ export default function FileTree({
               </div>
             </div>
           </form>
-        </dialog>
+        </PageDialog>
       )}
     </div>
   );

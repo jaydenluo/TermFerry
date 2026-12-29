@@ -1,3 +1,4 @@
+import { DialogPage } from '../components/PageDialog';
 import React, { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { service } from '../../wailsjs/go/models';
 import { CodexAI, pickLocalFolder, WorkspaceAI, OpsMemory } from '../api';
@@ -546,7 +547,7 @@ export function AIWorkspace({ source, contexts, hosts, children, active: pageAct
     disabled={!!active || !!thread.project?.run} change={changeEngine} />;
   return <channel.Provider value={context}>
     {children}
-    {pageActive && <div className="ai-page ops-page">
+    <DialogPage active={pageActive}><div className="ai-page ops-page">
       <header className="ops-page-heading ai-page-heading">
         <h1>{t('AI 助手')}</h1>
         <div className="ai-context">
@@ -618,7 +619,7 @@ export function AIWorkspace({ source, contexts, hosts, children, active: pageAct
             onCheck={checkNow} onSend={send} onStop={stop} focusRequest={focusRequest} onNavigate={navigate}
             onMemory={memoryScope ? () => setShowMemory(true) : undefined} />}
       </div>
-    </div>}
+    </div></DialogPage>
   </channel.Provider>;
 }
 

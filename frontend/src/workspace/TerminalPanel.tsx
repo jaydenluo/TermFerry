@@ -19,7 +19,7 @@ import type { CommandLibrary } from './commandLibrary';
 import { suggestCommands } from './commandSuggestions';
 import { forwardMacShiftIMEInput } from './terminalInput';
 import './terminalSearch.css';
-import { terminalFontSizes, useTerminalFontSize } from './terminalAppearance';
+import { stepTerminalFontSize, terminalFontSizes, useTerminalFontSize } from './terminalAppearance';
 
 const terminalThemes: Record<Theme, ITheme> = {
   light: {
@@ -139,6 +139,9 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
   const [matches, setMatches] = useState({ resultIndex: -1, resultCount: 0 });
   const isMac = /Mac/.test(navigator.platform);
   const findShortcut = isMac ? '⌘F' : 'Ctrl+Shift+F';
+  const changeFontSize = (delta: -1 | 1) => {
+    setFontSize(stepTerminalFontSize(fontSize, delta));
+  };
 
   const findOutput = (text: string, previous = false, incremental = false) => {
     const addon = searchAddon.current;
@@ -556,6 +559,18 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
       }, {
         label: t(toolbarVisible ? "隐藏终端工具条" : "显示终端工具条"),
         run: toolbarVisible ? hideToolbar : () => setToolbarVisible(true),
+      }, {
+        label: t("减小终端字体（当前 {0}px）", fontSize),
+        disabled: terminalFontSizes.indexOf(fontSize) === 0,
+        run: () => changeFontSize(-1),
+      }, {
+        label: t("增大终端字体（当前 {0}px）", fontSize),
+        disabled: terminalFontSizes.indexOf(fontSize) === terminalFontSizes.length - 1,
+        run: () => changeFontSize(1),
+      }, {
+        label: t("恢复终端默认字体（12px）"),
+        disabled: fontSize === 12,
+        run: () => setFontSize(12),
       }], [
         { label: t("左右分屏"), disabled: !onSplit, run: () => onSplit?.('side-by-side') },
         { label: t("上下分屏"), disabled: !onSplit, run: () => onSplit?.('stacked') },
@@ -563,12 +578,6 @@ export default function TerminalPanel({ workspaceId, theme, injection, onInjecte
     }}>
       {toolbarVisible && (
         <div className="terminal-tools" role="group" aria-label={t("终端工具条")}>
-          <label className="terminal-font-picker" title={t("终端字体大小")}>
-            <select aria-label={t("终端字体大小")} value={fontSize}
-              onChange={event => setFontSize(Number(event.target.value) as typeof fontSize)}>
-              {terminalFontSizes.map(size => <option key={size} value={size}>{size}px</option>)}
-            </select>
-          </label>
           {toolbarActions.map(({ icon, label, run, disabled }) => (
             <button key={icon} type="button" title={label} aria-label={label} data-tool={icon}
               disabled={disabled}

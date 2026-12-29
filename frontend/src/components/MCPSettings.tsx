@@ -13,7 +13,7 @@ type Status = { databases?: Database[]; enabled: boolean; sessions: Session[]; w
 type Preview = { client: string; path: string; before: string; after: string; revision: string; remove: boolean };
 const clients = [{ id: 'codex', label: 'Codex' }, { id: 'claude', label: 'Claude Code' }, { id: 'cursor', label: 'Cursor' }];
 
-export default function MCPSettings() {
+export default function MCPSettings({ active = true }: { active?: boolean }) {
   const [status, setStatus] = useState<Status>();
   const [preview, setPreview] = useState<Preview>();
   const [sessionId, setSessionId] = useState('');
@@ -34,6 +34,7 @@ export default function MCPSettings() {
   const [message, setMessage] = useState('');
 
   useEffect(() => {
+    if (!active) return;
     let mounted = true;
     const refresh = async () => {
       try { const result = await Wails.GetMCPStatus(); if (mounted) setStatus(result); }
@@ -42,7 +43,7 @@ export default function MCPSettings() {
     void refresh();
     const timer = window.setInterval(refresh, 2000);
     return () => { mounted = false; window.clearInterval(timer); };
-  }, []);
+  }, [active]);
 
   async function run(action: () => Promise<unknown>, feedback = '') {
     setBusy(true); setError(''); setMessage('');

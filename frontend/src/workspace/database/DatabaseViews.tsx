@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { GetDatabaseView, ListDatabaseViews } from '../../../wailsjs/go/main/App';
 import type { service } from '../../../wailsjs/go/models';
 import { copyMenuText } from '../../components/ContextMenu';
@@ -63,7 +63,6 @@ export default function DatabaseViews({ workspaceId, connectionId, profileName, 
   const managed = info?.extension ? t('由扩展 {0} 管理，不能单独修改或删除。', info.extension) : '';
   const editable = ready && !managed;
   const icon = <ViewIcon materialized={materialized} />;
-  useLayoutEffect(() => { if (!visible) setAction(undefined); }, [visible]);
   function openData(row: service.DatabaseView) {
     if (materialized && !row.populated) {
       setInspector(true);
@@ -125,7 +124,7 @@ export default function DatabaseViews({ workspaceId, connectionId, profileName, 
         </div>
       </aside>}
     </div>
-    {visible && !readOnly && action && <DatabaseViewDesigner workspaceId={workspaceId} connectionId={connectionId} engine={engine}
+    {!readOnly && action && <DatabaseViewDesigner workspaceId={workspaceId} connectionId={connectionId} engine={engine}
       kind={kind} action={action} catalog={catalog} item={action === 'create' ? undefined : item}
       detail={action === 'create' ? undefined : info} onClose={() => setAction(undefined)}
       onChanged={name => { setAction(undefined); refresh(name, action === 'drop'); }} />}

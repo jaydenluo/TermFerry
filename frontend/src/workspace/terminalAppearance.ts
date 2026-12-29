@@ -18,6 +18,11 @@ export function readTerminalFontSize(): TerminalFontSize {
   }
 }
 
+export function stepTerminalFontSize(current: TerminalFontSize, direction: -1 | 1): TerminalFontSize {
+  const index = sizes.indexOf(current);
+  return sizes[Math.max(0, Math.min(sizes.length - 1, index + direction))];
+}
+
 export function writeTerminalFontSize(value: TerminalFontSize) {
   try { localStorage.setItem(terminalFontSizeKey, String(value)); } catch { /* unavailable storage */ }
   window.dispatchEvent(new CustomEvent('termferry:terminal-font-size', { detail: value }));

@@ -1,3 +1,4 @@
+import PageDialog from '../components/PageDialog';
 import { useAnchoredPopup } from '../components/useAnchoredPopup';
 import PasswordToggle from '../components/PasswordToggle';
 import { diagnostic, t } from '../i18n';
@@ -25,7 +26,6 @@ export default function CodexInstallDialog({ info, open, onClose, onInstallingCh
   onClose(): void;
   onInstallingChange(installing: boolean): void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [installation, setInstallation] = useState<Awaited<ReturnType<typeof GetCodexInstallation>>>();
   const version = installation?.version;
   const source = installation?.source;
@@ -100,12 +100,6 @@ export default function CodexInstallDialog({ info, open, onClose, onInstallingCh
       setDeletingAddress(undefined);
     }
   }
-
-  useEffect(() => {
-    const element = dialog.current;
-    if (open && element && !element.open) element.showModal();
-    else if (!open && element?.open) element.close();
-  }, [open]);
 
   useEffect(() => {
     loadKey(readAddressHistory()[0] ?? defaultAddress);
@@ -248,7 +242,7 @@ export default function CodexInstallDialog({ info, open, onClose, onInstallingCh
   }
 
   return (
-    <dialog ref={dialog} className="file-action-dialog codex-install-dialog" aria-label={t("安装 Codex")}
+    <PageDialog open={open} className="file-action-dialog codex-install-dialog" aria-label={t("安装 Codex")}
       onCancel={(event) => {
         event.preventDefault();
         if (!canClose) return;
@@ -396,6 +390,6 @@ export default function CodexInstallDialog({ info, open, onClose, onInstallingCh
         {notice && <p role="status">{notice}</p>}
         {error && <p className="alert alert-error" role="alert">{error}</p>}
       </div>
-    </dialog>
+    </PageDialog>
   );
 }

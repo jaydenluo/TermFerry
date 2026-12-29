@@ -1,7 +1,8 @@
+import PageDialog from '../components/PageDialog';
 import { currentLanguage, t } from '../i18n';
 import Dropdown from '../components/Dropdown';
 import { copyMenuText, useContextMenu } from '../components/ContextMenu';
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useId, useState } from 'react';
 import { commandRunsOnSend, commandText, commandUsage, defaultGroup } from './commandLibrary';
 import type { CommandLibrary, Shortcut } from './commandLibrary';
 
@@ -56,17 +57,10 @@ function CommandDialog({ title, groupDialog = false, onClose, children }: {
   onClose(): void;
   children: React.ReactNode;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
-
   return (
-    <dialog ref={dialog} className={`modal command-dialog${groupDialog ? ' command-group-dialog' : ''}`} aria-labelledby={titleId}
+    <PageDialog className={`modal command-dialog${groupDialog ? ' command-group-dialog' : ''}`} aria-labelledby={titleId}
       onCancel={(event) => { event.preventDefault(); onClose(); }}>
       <header className="modal-head">
         <div className="command-dialog-heading">
@@ -80,7 +74,7 @@ function CommandDialog({ title, groupDialog = false, onClose, children }: {
         )}
       </header>
       <div className="modal-body">{children}</div>
-    </dialog>
+    </PageDialog>
   );
 }
 

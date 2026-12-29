@@ -14,6 +14,7 @@ import type { AppInfo, ScheduleConfig } from '../types';
 import type { Theme } from '../theme';
 
 interface Props {
+  active?: boolean;
   language: LanguagePreference;
   onLanguageChange(language: LanguagePreference): void;
   theme: Theme;
@@ -101,7 +102,7 @@ export default function SettingsPanel(p: Props) {
         {p.info && /^(darwin|windows)\//.test(p.info.platform) &&
           <PasteSettings finder={p.info.platform.startsWith('darwin/')} />}
         <AIModelSettings />
-        <MCPSettings />
+        <MCPSettings active={p.active} />
         <TeamSettings />
 
         <form className="settings-card" aria-labelledby="schedule-title" onSubmit={save}>

@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import PageDialog from '../components/PageDialog';
+import { useState } from 'react';
 import { t } from '../i18n';
 
 export type AIImage = { name: string; url: string; bytes: number };
@@ -48,20 +49,19 @@ export async function addImages(current: AIImage[], files: File[]) {
 export function AIImages({ images, remove, disabled }: {
   images: AIImage[]; remove?(index: number): void; disabled?: boolean;
 }) {
-  const preview = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState<number>();
   return <div className="ai-images">
     {images.map((image, index) => <div className="ai-thumbnail" key={index}>
       <button type="button" title={image.name} aria-label={t('预览图片 {0}', index + 1)}
-        onClick={() => { setSelected(index); preview.current?.showModal(); }}>
+        onClick={() => setSelected(index)}>
         <img src={image.url} alt={image.name} />
       </button>
       {remove && <button className="ai-image-remove" type="button" aria-label={t('移除图片 {0}', index + 1)}
         disabled={disabled} onClick={() => remove(index)}>×</button>}
     </div>)}
-    <dialog className="ai-image-preview" aria-label={t('图片预览')} ref={preview} onClose={() => setSelected(undefined)}>
-      <button type="button" className="btn btn-ghost" onClick={() => preview.current?.close()}>{t('关闭')}</button>
-      {selected != null && images[selected] && <img src={images[selected].url} alt={images[selected].name} />}
-    </dialog>
+    {selected != null && images[selected] && <PageDialog className="ai-image-preview" aria-label={t('图片预览')} onCancel={() => setSelected(undefined)}>
+      <button type="button" className="btn btn-ghost" onClick={() => setSelected(undefined)}>{t('关闭')}</button>
+      <img src={images[selected].url} alt={images[selected].name} />
+    </PageDialog>}
   </div>;
 }

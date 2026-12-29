@@ -1,3 +1,4 @@
+import PageDialog from '../../components/PageDialog';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { CancelDatabaseRequest, ChangeDatabaseView, RunDatabaseQuery } from '../../../wailsjs/go/main/App';
 import { service } from '../../../wailsjs/go/models';
@@ -30,7 +31,6 @@ export default function DatabaseViewDesigner({ workspaceId, connectionId, catalo
     creating ? mat ? '新建物化视图' : '新建视图' : mat ? '物化视图设置' : '设计视图');
   const id = useId();
   const toast = useToast();
-  const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef<string>();
   const [busy, setBusy] = useState<Request>();
   const [discard, setDiscard] = useState(false);
@@ -65,10 +65,7 @@ export default function DatabaseViewDesigner({ workspaceId, connectionId, catalo
     else onClose();
   }
   useLayoutEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
     return () => {
-      element.close();
       const current = pending.current;
       pending.current = undefined;
       if (current) void CancelDatabaseRequest(workspaceId, current).catch(() => {});
@@ -131,7 +128,7 @@ export default function DatabaseViewDesigner({ workspaceId, connectionId, catalo
     <GridTool icon="copy" label={t('复制 SQL')} onClick={() => void copyMenuText(plan.sql).then(() => toast.success(t('已复制')), e => setError(diagnostic(e)))} />
     <pre>{plan.sql}</pre>
   </div>;
-  return <dialog className="file-action-dialog db-view-designer" ref={dialog} data-design={designing} aria-labelledby={id}
+  return <PageDialog className="file-action-dialog db-view-designer" data-design={designing} aria-labelledby={id}
     onCancel={e => { e.preventDefault(); close(); }}>
     <header className="modal-head"><strong className="modal-title" id={id}>{title}</strong>
       <span>{[database, schema !== database && schema, !creating && name].filter(Boolean).join(' / ')}</span></header>
@@ -200,5 +197,5 @@ export default function DatabaseViewDesigner({ workspaceId, connectionId, catalo
           : <button type="button" className="btn btn-primary" disabled={!valid} onClick={() => void request('plan')}>{t('预览 SQL')}</button>}
       </>}
     </footer>
-  </dialog>;
+  </PageDialog>;
 }

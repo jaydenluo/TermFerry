@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import PageDialog from '../../components/PageDialog';
+import { useEffect, useId, useState } from 'react';
 import {
   ClearDatabaseSQLHistory, DeleteDatabaseSQLRecord, ListDatabaseSQLRecords, SaveDatabaseSQLFavorite,
 } from '../../../wailsjs/go/main/App';
@@ -28,7 +29,6 @@ export default function DatabaseSQLLibrary({ profileId, profileName, current, on
   onClose(): void;
   onOpen(record: Record): void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const [mode, setMode] = useState<'history' | 'favorite'>('history');
   const [records, setRecords] = useState<Record[]>([]);
@@ -42,12 +42,6 @@ export default function DatabaseSQLLibrary({ profileId, profileName, current, on
   const [to, setTo] = useState('');
   const [draft, setDraft] = useState<FavoriteDraft>();
   const [clear, setClear] = useState(false);
-
-  useLayoutEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
 
   useEffect(() => {
     const refresh = (event: Event) => {
@@ -93,7 +87,7 @@ export default function DatabaseSQLLibrary({ profileId, profileName, current, on
     setDraft({ record: { ...record, id: '' }, name: '' });
   }
 
-  return <dialog ref={dialog} className="file-action-dialog db-sql-library" aria-labelledby={titleId}
+  return <PageDialog className="file-action-dialog db-sql-library" aria-labelledby={titleId}
     onCancel={(event) => { event.preventDefault(); onClose(); }}>
     <header className="modal-head">
       <h2 className="modal-title" id={titleId}>{t('SQL 历史与收藏')} · {profileName}</h2>
@@ -160,5 +154,5 @@ export default function DatabaseSQLLibrary({ profileId, profileName, current, on
         </article>)}
       </div>
     </div>
-  </dialog>;
+  </PageDialog>;
 }

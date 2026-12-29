@@ -1,3 +1,4 @@
+import { frontDialog } from '../../components/PageDialog';
 import { useAIReferences } from '../AIWorkspace';
 import type { AIReference } from '../AIWorkspace';
 import DatabaseViews, { supportsViewBrowser } from './DatabaseViews';
@@ -125,7 +126,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
     };
   }, [favoriteKey]);
   const [showSQLLibrary, setShowSQLLibrary] = useState(false);
-  useEffect(() => { if (!shown || !visible) setShowSQLLibrary(false); }, [shown, visible]);
+  useEffect(() => { if (!shown) setShowSQLLibrary(false); }, [shown]);
   const [transferSlot, setTransferSlot] = useState<HTMLSpanElement | null>(null);
   const selected = tabs.find(({ id }) => id === activeTab);
   const [lastTable, setLastTable] = useState('');
@@ -481,7 +482,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
     if (!visible) return;
     function shortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
-          !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'p' || document.querySelector('dialog[open]')) return;
+          !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'p' || frontDialog()) return;
       event.preventDefault();
       openObjectSearch();
     }
@@ -536,7 +537,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
     {directory ? createPortal(<div className="db-directory-catalog">{catalogPanel}</div>, directory) : catalogPanel}
     <section className="db-explorer-main" aria-label={t('数据库对象')}>
       {toolbar ? visible && createPortal(actions, toolbar) : actions}
-      {shown && visible && !readOnly && creating && <DatabaseCreateTable workspaceId={workspaceId}
+      {shown && !readOnly && creating && <DatabaseCreateTable workspaceId={workspaceId}
         key={JSON.stringify([workspaceId, profileId, currentDatabase, currentSchema])}
         target={{ connectionId: profileId, database: currentDatabase, schema: currentSchema }}
         onClose={() => setCreating(false)} onCreated={target => {
@@ -546,7 +547,7 @@ export default function DatabaseExplorer({ toolbar, workspaceId, connection, pro
           catalog.refresh();
           onOpenTable(target);
         }} />}
-      {shown && visible && showSQLLibrary && <DatabaseSQLLibrary profileId={profileId} profileName={profileName}
+      {shown && showSQLLibrary && <DatabaseSQLLibrary profileId={profileId} profileName={profileName}
         current={selected?.kind === 'query' ? selected : undefined}
         onClose={() => setShowSQLLibrary(false)} onOpen={(record) => {
           setShowSQLLibrary(false);

@@ -383,8 +383,12 @@ textarea {
   min-height: 0;
 }
 
+.app-shell { --sidebar-width: 162px; }
+.app-shell:has(.app-sidebar.is-collapsed) { --sidebar-width: 52px; }
+.app-shell:has(.app-layout[data-database-maximized=true]) { --sidebar-width: 0px; }
+
 .app-sidebar {
-  flex: 0 0 162px;
+  flex: 0 0 var(--sidebar-width, 162px);
   padding: 17px 10px;
   background: var(--shell);
   color: var(--shell-label);
@@ -501,7 +505,6 @@ textarea {
 }
 
 .app-sidebar.is-collapsed {
-  flex-basis: 52px;
   padding-inline: 7px;
 }
 
@@ -3126,25 +3129,6 @@ button.dropdown-control > span {
   background: var(--panel);
 }
 
-.terminal-font-picker {
-  display: flex;
-  align-items: center;
-  height: 24px;
-  padding: 0 2px 0 5px;
-  border-inline-end: 1px solid var(--border);
-}
-.terminal-font-picker select {
-  min-width: 48px;
-  height: 22px;
-  padding: 0 14px 0 3px;
-  border: 0;
-  color: var(--text-2);
-  background: transparent;
-  font: 11px var(--mono);
-  cursor: pointer;
-}
-.terminal-font-picker select:focus-visible { outline: 1px solid var(--accent); border-radius: 3px; }
-
 .terminal-tools button {
   display: grid;
   place-items: center;
@@ -4306,13 +4290,8 @@ button.dropdown-control > span {
 }
 
 @media (max-width: 1000px) {
-  .app-sidebar {
-    flex-basis: 135px;
-  }
-
-  .app-sidebar:not(.is-collapsed):has(.sidebar-brand-version) {
-    flex-basis: 156px;
-  }
+  .app-shell { --sidebar-width: 135px; }
+  .app-shell:has(.sidebar-brand-version) { --sidebar-width: 156px; }
 
   .info-grid {
     grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
@@ -4320,18 +4299,15 @@ button.dropdown-control > span {
 }
 
 @media (max-width: 800px) {
+  .app-shell,
+  .app-shell:has(.sidebar-brand-version) { --sidebar-width: 104px; }
   .app-sidebar {
-    flex-basis: 104px;
     padding-inline: 5px;
   }
 
   .app-sidebar:not(.is-collapsed) .sidebar-nav .sidebar-icon,
   .sidebar-brand-name {
     display: none;
-  }
-
-  .app-sidebar:not(.is-collapsed):has(.sidebar-brand-version) {
-    flex-basis: 104px;
   }
 
   .sidebar-brand {
@@ -5680,6 +5656,15 @@ button.dropdown-control > span {
 .sync-controls { flex-wrap: wrap; justify-content: flex-end; margin: 0 0 0 auto; }
 .sync-quiet { color: var(--text-3); overflow-wrap: anywhere; }
 .sync-preview { display: grid; gap: 10px; }
+.sync-background-operation {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
 .sync-preview h2 { margin: 0; font-size: 15px; }
 .sync-upload-directories {
   max-height: 220px;
@@ -6520,3 +6505,22 @@ button.sync-compare-name:focus-visible { outline: 2px solid var(--accent); outli
   font-size: var(--editor-font-size, 12px);
 }
 .editor-mode-icon { font: 13px/1 var(--mono); }
+
+.page-dialog-layer,
+.app-shell .modal-overlay {
+  position: fixed;
+  inset: 0 0 0 var(--sidebar-width, 0px);
+  z-index: 300;
+}
+.page-dialog-layer:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, .45);
+}
+.page-dialog-layer > dialog[open] {
+  position: relative;
+  margin: auto;
+  max-width: calc(100% - 24px);
+  max-height: calc(100vh - 24px);
+}

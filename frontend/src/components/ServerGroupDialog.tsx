@@ -1,21 +1,15 @@
+import PageDialog from './PageDialog';
 import { diagnostic, t } from '../i18n';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 
 export default function ServerGroupDialog({ initialName = '', onClose, onSave }: {
   initialName?: string;
   onClose(): void;
   onSave(name: string): Promise<void>;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState(initialName);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -32,7 +26,7 @@ export default function ServerGroupDialog({ initialName = '', onClose, onSave }:
   }
 
   return (
-    <dialog ref={dialog} className="modal server-group-dialog" aria-labelledby="server-group-title"
+    <PageDialog className="modal server-group-dialog" aria-labelledby="server-group-title"
       onCancel={(event) => { event.preventDefault(); if (!pending) onClose(); }}>
       <form onSubmit={submit}>
         <header className="modal-head">
@@ -53,6 +47,6 @@ export default function ServerGroupDialog({ initialName = '', onClose, onSave }:
           </footer>
         </div>
       </form>
-    </dialog>
+    </PageDialog>
   );
 }

@@ -1,7 +1,7 @@
+import PageDialog from '../../components/PageDialog';
 import { csvText, jsonText, insertText, referenceDDL, type GridTarget } from './databaseGridFormats';
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent, ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import { service } from '../../../wailsjs/go/models';
 import { copyMenuText, pasteMenuText, useContextMenu } from '../../components/ContextMenu';
 import { useConfirmation } from '../../components/ConfirmationDialog';
@@ -158,18 +158,10 @@ function RecordDetails({ columns, rows, offset, initialRow, canEdit, onSave, onC
   const [edit, setEdit] = useState<{ column: number; value: string; isNull: boolean }>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const dialog = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const title = useId();
   const editLabel = useId();
   const editor = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    if (!visible) return;
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, [visible]);
 
   useEffect(() => {
     if (edit && !edit.isNull) editor.current?.focus({ preventScroll: true });
@@ -182,7 +174,6 @@ function RecordDetails({ columns, rows, offset, initialRow, canEdit, onSave, onC
   }
 
   function close() {
-    dialog.current?.close();
     onClose();
   }
 
@@ -201,7 +192,7 @@ function RecordDetails({ columns, rows, offset, initialRow, canEdit, onSave, onC
     }
   }
 
-  return <dialog ref={dialog} className="modal db-record-dialog" aria-labelledby={title}
+  return <PageDialog open={visible} className="modal db-record-dialog" aria-labelledby={title}
     onCancel={(event) => { event.preventDefault(); if (!saving) close(); }}>
     <header className="modal-head">
       <h2 className="modal-title" id={title}>{t('第 {0} 行详情', offset + row + 1)}</h2>
@@ -245,7 +236,7 @@ function RecordDetails({ columns, rows, offset, initialRow, canEdit, onSave, onC
       <button className="btn btn-sm btn-ghost" type="button" onClick={close} autoFocus>{t('关闭')}</button>
       </>}
     </footer>
-  </dialog>;
+  </PageDialog>;
 }
 
 export function ResultGrid({ table, findOpen, onFind, result, onSort, orders = [], offset = 0, onSave, drafts, onSelectionChange, visible, preferences }: {
@@ -676,12 +667,12 @@ export function ResultGrid({ table, findOpen, onFind, result, onSort, orders = [
         ...row.map((value, column) => renderCell(value, index, column)),
       ])} />
     </div>
-    {detail?.result === result && createPortal(<RecordDetails columns={fields} rows={rows} offset={offset} visible={visible}
+    {detail?.result === result && <RecordDetails columns={fields} rows={rows} offset={offset} visible={visible}
       initialRow={detail.index} canEdit={canEdit} onSave={onSave && (async (row, column, value) => {
         await onSave(result, [service.DatabaseRowChange.createFrom({
           key: keyFor(row), changes: [{ column: fields[column].name, before: row[column], value }],
         })]);
       })}
-      onClose={() => setDetail(undefined)} />, document.body)}
+      onClose={() => setDetail(undefined)} />}
   </>;
 }

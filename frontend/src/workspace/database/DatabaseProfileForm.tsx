@@ -1,3 +1,4 @@
+import PageDialog from '../../components/PageDialog';
 import { DatabaseTunnel } from './DatabaseTunnel';
 import { profileHasActivity } from './DatabaseActivity';
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
@@ -66,7 +67,10 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
   const [error, setError] = useState('');
   const [result, setResult] = useState<service.DatabaseConnectionInfo>();
   const form = useRef<HTMLFormElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
+  const feedback = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    feedback.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [error, result]);
   const nameInput = useRef<HTMLInputElement>(null);
   const transportHelpButton = useRef<HTMLButtonElement>(null);
   const transportHelpPanel = useRef<HTMLDivElement>(null);
@@ -103,10 +107,7 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
   const hasSelectedContainer = !!profile.containerId || locator === 'compose' && !!profile.composeService;
 
   useEffect(() => {
-    const modal = dialog.current;
-    modal?.showModal();
     nameInput.current?.focus({ preventScroll: true });
-    return () => modal?.close();
   }, []);
 
   useEffect(() => {
@@ -284,7 +285,7 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
     void perform('save');
   }
 
-  return <dialog ref={dialog} className="modal db-profile-dialog" aria-labelledby={titleID} onCancel={(event) => {
+  return <PageDialog className="modal db-profile-dialog" aria-labelledby={titleID} onCancel={(event) => {
     event.preventDefault();
     if (showTransportHelp) {
       setShowTransportHelp(false);
@@ -421,6 +422,7 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
                 setPasswordEdited(true);
                 setPassword(event.target.value);
                 setSavedPassword('');
+                setError('');
                 setResult(undefined);
               }} />
             <PasswordToggle inputId={passwordInputID} visible={showPassword} onToggle={() => void togglePassword()} />
@@ -476,8 +478,8 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
           </div>
         </div>
       </fieldset>
-      {error && <p className="alert alert-error" role="alert">{error}</p>}
-      {result && <p className="db-status db-status-ok" role="status">
+      {error && <p ref={feedback} className="alert alert-error" role="alert">{error}</p>}
+      {result && <p ref={feedback} className="db-status db-status-ok" role="status">
         {t('连接测试通过')}{result.version ? ` · ${result.version}` : ''}{result.database ? ` · ${result.database}` : ''}
       </p>}
       </div>
@@ -494,5 +496,5 @@ export default function DatabaseProfileForm({ workspaceId, initial, servers, onS
         </button>
       </footer>
     </form>
-  </dialog>;
+  </PageDialog>;
 }

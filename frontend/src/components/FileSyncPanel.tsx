@@ -70,8 +70,9 @@ function changeDirection(change: filesync.Change, taskDirection: string) {
   return change.direction || (taskDirection === 'left' ? 'right' : 'left');
 }
 
-function isPreselectedChange(change: filesync.Change) {
-  return change.action !== 'delete' && !change.review;
+function isPreselectedChange(change: filesync.Change, task?: { policy?: string; deleteTargetOnly?: boolean }) {
+  return !change.review && (change.action !== 'delete' ||
+    task?.policy === 'mirror' && task.deleteTargetOnly === true);
 }
 
 type RowAction = 'left' | 'skip' | 'right';
@@ -289,6 +290,9 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
   const auth = useConnectionChallenge();
   const authRun = useRef<{ id: string; flow: string }>();
   const action = useRef(false);
+  const selectedTaskId = useRef('');
+  const comparisonTaskId = useRef('');
+  const previewTaskId = useRef('');
   const lastRun = useRef('');
   const runTask = useRef<string>();
   const listRevision = useRef(0);
@@ -298,6 +302,7 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
   const running = progress?.state === 'running';
   const directUpload = !!(progress?.uploadDirectory || progress?.uploadFiles);
   const disabled = !!pending || running || confirmDeletion;
+  const taskBusy = running && progress?.taskId === taskId;
   const twoWay = task?.policy === 'two-way';
   const canUploadDirectory = task && !twoWay && !task.left.needsLocalPath && !task.right.needsLocalPath &&
     (task.direction === 'right' ? !task.left.serverId && !!task.right.serverId : !task.right.serverId && !!task.left.serverId);
@@ -322,7 +327,7 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
   const changes = preview?.changes ?? [];
   const unresolved = changes.filter((change) => change.review && !Object.hasOwn(decisions, change.path)).length;
   const chosen = changes.filter((change) => selected.has(change.path));
-  const unselectedTransfers = changes.filter((change) => isPreselectedChange(change) && !selected.has(change.path));
+  const unselectedTransfers = changes.filter((change) => isPreselectedChange(change, task) && !selected.has(change.path));
   const visibleChanges = useMemo(() => (preview?.changes ?? []).filter((change) => {
     if (previewFilter === 'selected') return selected.has(change.path);
     if (previewFilter === 'review') return change.review && !Object.hasOwn(decisions, change.path);
@@ -393,7 +398,10 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
     const loadTasks = async () => {
       const revision = listRevision.current;
       const result = await api.ListFileSyncTasks();
-      if (mounted && revision === listRevision.current) setTasks(result ?? []);
+      if (mounted && revision === listRevision.current) {
+        setTasks(result ?? []);
+        if (!selectedTaskId.current) selectedTaskId.current = result?.[0]?.id ?? '';
+      }
     };
     const reportError = (failure: unknown) => { if (mounted) setError(diagnostic(failure)); };
     const poll = async () => {
@@ -440,6 +448,8 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
   }, [active, taskId, preview]);
 
   function selectTask(id: string) {
+    selectedTaskId.current = id;
+    previewTaskId.current = '';
     setConfirmDeletion(false);
     setSelectedId(id);
     setScan(undefined);
@@ -468,11 +478,12 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
     }
   }
 
-  function showPreview(next: filesync.Preview) {
+  function showPreview(next: filesync.Preview, forTask: { id: string; policy?: string; deleteTargetOnly?: boolean } | undefined = task) {
+    previewTaskId.current = forTask?.id ?? '';
     setPreview(next);
     setDecisions({});
-    setSelected(new Set((next.changes ?? []).filter(isPreselectedChange).map((change) => change.path)));
-    setShowDeletions(false);
+    setSelected(new Set((next.changes ?? []).filter((change) => isPreselectedChange(change, forTask)).map((change) => change.path)));
+    setShowDeletions(forTask?.policy === 'mirror' && forTask.deleteTargetOnly === true);
     setPreviewFilter('changes');
   }
 
@@ -502,6 +513,7 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
   }
 
   async function compareDirectories(syncTask: filesync.Task) {
+    comparisonTaskId.current = syncTask.id;
     setPending("正在比较目录…");
     setPreview(undefined);
     setSelected(new Set());
@@ -514,20 +526,28 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
     setScanStopping(false);
     setScan({});
     const stopScan = EventsOn('filesync:scan:' + flow, (update: ScanUpdate) => {
+      if (comparisonTaskId.current !== syncTask.id || selectedTaskId.current !== syncTask.id) return;
       setScan((current) => update.phase === 'comparing'
         ? { ...current, matching: true }
         : { ...current, [update.side]: update });
     });
     try {
-      showPreview(await api.PreviewFileSync(syncTask, flow));
+      const next = await api.PreviewFileSync(syncTask, flow);
+      if (selectedTaskId.current === syncTask.id) showPreview(next, syncTask);
     } catch (failure) {
+      if (selectedTaskId.current !== syncTask.id) return;
       if (!scanStopRequested.current || !String(failure).includes('context canceled')) throw failure;
-      setScan(undefined);
-      setNotice(t("已停止比较"));
+      if (selectedTaskId.current === syncTask.id) {
+        setScan(undefined);
+        setNotice(t("已停止比较"));
+      }
     } finally {
-      scanStopRequested.current = false;
-      setScanPaused(false);
-      setScanStopping(false);
+      if (comparisonTaskId.current === syncTask.id) comparisonTaskId.current = '';
+      if (selectedTaskId.current === syncTask.id) {
+        scanStopRequested.current = false;
+        setScanPaused(false);
+        setScanStopping(false);
+      }
       stopScan();
       auth.stop(flow);
     }
@@ -645,7 +665,7 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
   }
 
   function startSelectedSync() {
-    if (!preview || action.current || running) return;
+    if (!preview || action.current || running || previewTaskId.current !== task?.id) return;
     setConfirmDeletion(false);
     void perform(t("正在启动同步…"), async () => {
       const flow = auth.begin();
@@ -687,7 +707,7 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
       <div className="sync-layout">
         <aside className="panel sync-tasks">
           <div className="sync-task-actions">
-            <button className="btn btn-ghost" disabled={disabled} onClick={() => setEditor(newTask())}>{t("新建任务")}</button>
+            <button className="btn btn-ghost" disabled={confirmDeletion} onClick={() => setEditor(newTask())}>{t("新建任务")}</button>
           </div>
           {tasks.length === 0 && <p className="sync-quiet">{t("保存任务后可在这里再次打开。")}</p>}
           <div className="sync-task-list">
@@ -699,7 +719,7 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
                 : '';
               return (
                 <button type="button" className="sync-task" key={item.id} aria-pressed={task?.id === item.id}
-                  disabled={disabled} onClick={() => selectTask(item.id)}>
+                  disabled={confirmDeletion} onClick={() => selectTask(item.id)}>
                   <span className="sync-task-heading">
                     <strong title={item.name}>{item.name}</strong>
                     {lastRunLabel && resultLabels[item.lastResult] && (
@@ -731,7 +751,7 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
                 <div className="sync-overview-heading">
                   <h2 id="sync-selected-title">{task.name}</h2>
                   <div className="btn-row sync-controls">
-                    <button className="btn btn-danger-ghost" disabled={disabled} onClick={async () => {
+                    <button className="btn btn-danger-ghost" disabled={taskBusy || confirmDeletion} onClick={async () => {
                       if (await requestConfirmation({
                         title: t("删除任务"), message: t("删除这个同步任务？"), actionLabel: t("删除"), danger: true,
                       })) void perform(t("删除任务"), async () => {
@@ -741,7 +761,7 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
                         selectTask('');
                       });
                     }}>{t("删除任务")}</button>
-                    <button className="btn btn-ghost" disabled={disabled} onClick={() => setEditor(task)}>{t("编辑任务")}</button>
+                    <button className="btn btn-ghost" disabled={taskBusy || confirmDeletion} onClick={() => setEditor(task)}>{t("编辑任务")}</button>
                     <button className="btn btn-primary" disabled={disabled || task.left.needsLocalPath || task.right.needsLocalPath}
                       onClick={() => void perform("正在比较目录…", () => compareDirectories(task))}>{t("比较并预览")}</button>
                     {syncSelectedButton}
@@ -766,7 +786,7 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
                           setPending(t("正在更新同步预览…"));
                           const flow = auth.begin();
                           try {
-                            showPreview(await api.ReplanFileSync(saved, preview.id, flow));
+                            showPreview(await api.ReplanFileSync(saved, preview.id, flow), saved);
                           } catch (failure) {
                             selectTask(saved.id);
                             throw failure;
@@ -798,6 +818,18 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
             {active && task && canUploadDirectory && (
               <FileSyncUploadTree key={JSON.stringify([task.id, task.direction, task.left, task.right, task.include, task.exclude])}
                 task={task} disabled={disabled} onUpload={startUpload} onUploadFiles={startUpload} />
+            )}
+            {pending === '正在比较目录…' && comparisonTaskId.current && comparisonTaskId.current !== task?.id && (
+              <section className="sync-preview sync-background-operation" role="status">
+                <span>{t('正在后台比较任务「{0}」。你可以切换任务或新建任务。',
+                  tasks.find((item) => item.id === comparisonTaskId.current)?.name ?? '')}</span>
+                <div className="btn-row">
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={changingPause || scanStopping}
+                    onClick={() => void togglePause(true, !scanPaused)}>{scanPaused ? t('继续比较') : t('暂停比较')}</button>
+                  <button type="button" className="btn btn-danger btn-sm" disabled={scanStopping}
+                    onClick={() => void stopComparison()}>{scanStopping ? t('正在停止…') : t('停止比较')}</button>
+                </div>
+              </section>
             )}
             {scan && task && (pending === "正在比较目录…" || !!error) && (
               <section className="sync-preview sync-scan-panel" aria-labelledby="sync-scan-title">
@@ -1018,14 +1050,14 @@ export default function FileSyncPanel({ servers, active, draftTarget, onDraftOpe
       }} />}
       {rsyncHelp && <RsyncInstallHelp dependency={rsyncHelp} onClose={() => setRsyncHelp(undefined)} />}
       {editor && (
-        <FileSyncTaskDialog task={editor} servers={servers} onClose={() => setEditor(undefined)} onSaved={(saved) => {
+        <FileSyncTaskDialog task={editor} servers={servers} onClose={() => setEditor(undefined)} onSaved={(saved, close) => {
           listRevision.current++;
           setTasks((current) => current.some(({ id }) => id === saved.id)
             ? current.map((item) => item.id === saved.id ? saved : item)
             : [...current, saved]);
           selectTask(saved.id);
           setNotice(t("任务已保存"));
-          setEditor(undefined);
+          setEditor(close ? undefined : saved);
         }} />
       )}
       {auth.challenge && createPortal(

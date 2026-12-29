@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { buildSync } = require('esbuild');
 const { chromium, webkit } = require('playwright');
 
-test('database navigation owns SSH independently and preserves tabs across servers', async t => {
+async function launchApp(t) {
   const files = buildSync({ entryPoints:[require.resolve('../src/main.tsx')], bundle:true, outdir:'out',
     write:false, jsx:'automatic', loader:{'.webp':'dataurl','.svg':'dataurl','.png':'dataurl','.woff2':'dataurl'} }).outputFiles;
   const browser = await (process.env.TERMFERRY_LAYOUT === 'webkit' ? webkit : chromium).launch();
@@ -22,8 +22,12 @@ test('database navigation owns SSH independently and preserves tabs across serve
     window.calls = [];
     window.runtime = new Proxy({EventsOnMultiple:()=>()=>{}, ClipboardSetText: async text => { window.copiedDatabaseName = text; return true; }}, {get:(obj,key)=>obj[key]||(()=>{})});
     const app = {
-      ListServers:()=>servers, GetAppInfo:()=>({version:'test'}), GetSchedule:()=>({}),
+      ListServers:()=>servers, GetAppInfo:()=>({version:'test'}), GetSchedule:()=>({}), GetTeamConnection:()=>({endpoint:""}),
       ListSavedDatabaseProfiles:()=>profiles, ListDatabaseProfiles:()=>profiles,
+      TestDatabaseConnection:() => {
+        if (window.testFailure) throw window.testFailure;
+        return {version:'8.0',database:'shop'};
+      },
       OpenDatabaseTunnel:server=>({workspaceId:'ssh-'+server}),
       OpenDatabaseConnection:async(workspace)=>{
         if (workspace==='ssh-East' && window.deferDatabaseConnection) {
@@ -56,6 +60,110 @@ test('database navigation owns SSH independently and preserves tabs across serve
   }
   await loadApp();
   const nav = name => page.locator('.sidebar-link').filter({hasText:name}).click();
+  return { page, nav, errors, loadApp };
+}
+
+test('connection test shows the server diagnostic and clears stale feedback when editing the password', async t => {
+  const { page, nav, errors } = await launchApp(t);
+  await nav('数据库');
+  await page.locator('.db-start').getByRole('button', {name:'新建连接'}).click();
+  const dialog = page.locator('.db-profile-dialog');
+  await dialog.getByRole('textbox', {name:'连接名称'}).fill('fixture');
+  await dialog.getByRole('textbox', {name:'数据库用户名'}).fill('fixture');
+  const password = dialog.getByLabel('数据库密码', {exact:true});
+  await password.fill('fixture-password');
+  const failure = '已收到 MySQL 响应（错误 1044），账号无权访问指定数据库。';
+  await page.evaluate(message => { window.testFailure = message; }, failure);
+  await page.setViewportSize({width:520,height:510});
+  const submit = dialog.getByRole('button', {name:'测试连接'});
+  await submit.click();
+  const alert = dialog.getByRole('alert');
+  await alert.waitFor();
+  assert.equal(await alert.textContent(), failure);
+  await page.waitForFunction(() => {
+    const body = document.querySelector('.db-profile-form .modal-body');
+    return body.querySelector('[role=alert]').getBoundingClientRect().bottom <= body.getBoundingClientRect().bottom + 1;
+  });
+  await password.fill('replacement');
+  await alert.waitFor({state:'hidden'});
+  await page.evaluate(() => { window.testFailure = ''; });
+  await submit.click();
+  await dialog.getByText(/连接测试通过/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.calls.filter(([name]) => name === 'TestDatabaseConnection')
+    .map(([, , input]) => input.password)), ['fixture-password', 'replacement']);
+  assert.deepEqual(errors, []);
+});
+
+test('sidebar switches between independent dialog drafts and Escape closes only the visible one', async t => {
+  const { page, nav, errors } = await launchApp(t);
+  await nav('数据库');
+  await page.locator('.db-start').getByRole('button', {name:'新建连接'}).click();
+  const db = page.locator('.db-profile-dialog');
+  const name = db.getByRole('textbox', {name:'连接名称'});
+  const password = db.getByLabel('数据库密码', {exact:true});
+  await db.locator('.db-transport-option').filter({hasText:'Docker'}).click();
+  const container = db.getByRole('textbox', {name:'容器名称'});
+  await container.fill('draft-mysql');
+  await name.fill('draft-db');
+  await password.fill('fixture-only');
+
+  await nav('服务器');
+  await db.waitFor({state:'hidden'});
+  await page.locator('.server-page-actions').getByRole('button', {name:'添加服务器'}).click();
+  const server = page.locator('.server-dialog');
+  const alias = server.getByPlaceholder('web-01');
+  await alias.fill('draft-server');
+
+  await nav('密钥');
+  await server.waitFor({state:'hidden'});
+  await page.getByRole('button', {name:'新建密钥'}).click();
+  const keyName = page.getByPlaceholder('ops-2026');
+  await keyName.fill('draft-key');
+
+  await nav('文件同步');
+  await page.getByRole('button', {name:'新建任务'}).click();
+  const syncName = page.locator('.sync-task-dialog').getByLabel('任务名称');
+  await syncName.fill('draft-sync');
+  await nav('设置');
+  await syncName.waitFor({state:'hidden'});
+  await page.getByRole('button', {name:'配置 API Key'}).click();
+  const modelUrl = page.locator('.ai-model-editor input[type=url]');
+  await modelUrl.fill('https://draft.invalid/v1');
+  await nav('远程工作台');
+  await modelUrl.waitFor({state:'hidden'});
+  await nav('数据库');
+  assert.equal(await container.inputValue(), 'draft-mysql');
+  assert.equal(await name.inputValue(), 'draft-db');
+  assert.equal(await password.inputValue(), 'fixture-only');
+  await page.setViewportSize({width:420,height:480});
+  await nav('服务器');
+  await alias.waitFor();
+  await page.locator('.sidebar-brand-toggle').click();
+  await nav('数据库');
+  await password.fill('updated');
+  await page.locator('.sidebar-brand-toggle').click();
+  await page.setViewportSize({width:1240,height:760});
+  await password.focus();
+  await page.keyboard.press('Escape');
+  await db.waitFor({state:'hidden'});
+
+  for (const [menu, field, value] of [
+    ['服务器', alias, 'draft-server'], ['密钥', keyName, 'draft-key'], ['文件同步', syncName, 'draft-sync'],
+    ['设置', modelUrl, 'https://draft.invalid/v1'],
+  ]) {
+    await nav(menu);
+    await field.waitFor();
+    assert.equal(await field.inputValue(), value);
+    await field.press('Escape');
+    await field.waitFor({state:'hidden'});
+  }
+  await nav('数据库');
+  assert.equal(await db.isVisible(), false);
+  assert.deepEqual(errors, []);
+});
+
+test('database navigation owns SSH independently and preserves tabs across servers', async t => {
+  const { page, nav, errors, loadApp } = await launchApp(t);
   try {
     await nav('数据库');
     const start = page.locator('.db-start');

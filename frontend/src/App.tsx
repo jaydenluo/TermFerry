@@ -20,6 +20,7 @@ import ServerList from './components/ServerList';
 import type { ServerView } from './components/ServerList';
 import FileSyncPanel from './components/FileSyncPanel';
 import LogStream from './components/LogStream';
+import { DialogPage } from './components/PageDialog';
 import Sidebar from './components/Sidebar';
 import type { ViewMode } from './components/Sidebar';
 import ActionMenu from './components/ActionMenu';
@@ -251,6 +252,8 @@ function Inner() {
   const checkedCount = servers.filter((server) => checkedServers.includes(server.id)).length;
 
   const addServer = (group = '') => {
+    setView('servers');
+    if (serverDialog) return;
     setNewServerGroup(group);
     setServerDialog('add');
   };
@@ -730,7 +733,6 @@ function Inner() {
             activateWorkspace(tab);
           }}
           >
-          {(view === 'workspace' || databasePage || databaseHosts.length > 0 || databaseWorkspaces[0] || databasePageTarget?.tabId === 0 || mountedTabs.length > 0) && (
             <div ref={databaseLayoutRef} data-directory-collapsed={hasDatabasePane && (directoryCollapsed || maximized)} className={`workspace-area${databasePage ? ' database-page-layout' : ''}`}
               style={databasePage ? { '--db-directory-width': `${directoryWidth}px` } as React.CSSProperties : undefined}
               hidden={view !== 'workspace' && !databasePage}>
@@ -801,7 +803,7 @@ function Inner() {
               {databasePage && !hasDatabasePane && <div className="db-empty">
                 <div ref={setDatabaseStartSlot} className="db-start" />
               </div>}
-              {(showDirectDatabase || databaseWorkspaces[0]) && <div className="ws-pane" hidden={!showDirectDatabase}>
+              {(databasePageTarget?.tabId === 0 || databaseWorkspaces[0]) && <div className="ws-pane" hidden={!showDirectDatabase}>
                 <React.Suspense fallback={null}>
                   <DatabaseClient workspaceId={directDatabaseWorkspaceId} serverName={t('直连与本机数据库')}
                     onConnectionState={connectionState} connected active={showDirectDatabase} visible={showDirectDatabase} databasePage
@@ -949,7 +951,6 @@ function Inner() {
                 </section>
               )}
             </div>
-          )}
 
           <section className="server-page" hidden={view !== 'servers'} aria-label={t("服务器")}>
             <ServerList
@@ -1021,16 +1022,16 @@ function Inner() {
                 collector.configure(currentWorkspace.server.id, workspaceId, interval, days, diskIO)} />
           )}
 
-          {view === 'keys' && (
+          <DialogPage active={view === 'keys'}>
             <KeyManager keys={keys} onRefresh={refreshData} onShowServers={() => setView('servers')} />
-          )}
+          </DialogPage>
 
           <FileSyncPanel servers={servers} active={view === 'sync'}
             draftTarget={syncDraftTarget} onDraftOpened={() => setSyncDraftTarget(undefined)} />
 
 
-          {view === 'settings' && (
-            <SettingsPanel
+          <DialogPage active={view === 'settings'}>
+            <SettingsPanel active={view === 'settings'}
               commandLibrary={commandLibrary}
               onCommandLibraryChange={updateCommandLibrary}
               onConfigurationImported={() => Promise.all([refreshServers(), refreshGroups()])}
@@ -1048,7 +1049,7 @@ function Inner() {
               onOpenDataDir={() => AppAPI.OpenDataDir()}
               onOpenKeyDir={() => AppAPI.OpenKeyDir()}
             />
-          )}
+          </DialogPage>
 
           {view === 'logs' && (
             <section className="server-page logs-page" aria-labelledby="logs-title">
@@ -1107,6 +1108,7 @@ function Inner() {
         </main>
       </div>
 
+      <div hidden={view !== 'servers'}>
       {showBatch && (
         <BatchDialog servers={servers} keys={keys} initialSelection={checkedServers} onClose={() => setShowBatch(false)} onRun={handleBatch} />
       )}
@@ -1161,6 +1163,7 @@ function Inner() {
           onImported={async () => { await refreshAll(); }}
         />
       )}
+      </div>
     </div>
   );
 }

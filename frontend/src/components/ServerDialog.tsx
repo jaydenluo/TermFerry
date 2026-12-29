@@ -1,3 +1,4 @@
+import PageDialog from './PageDialog';
 import PasswordToggle from './PasswordToggle';
 import { diagnostic, t } from '../i18n';
 import Dropdown from './Dropdown';
@@ -68,7 +69,6 @@ function parseServerClipboard(text: string) {
 }
 
 export default function ServerDialog({ mode, server, servers, groups, initialGroup, keys, vaultOk, details, openDetails, onClose, onSaved }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [savedId, setSavedId] = useState(server?.id ?? '');
   const [page, setPage] = useState<Page>(openDetails && details ? 'details' : 'basic');
   const [alias, setAlias] = useState(server?.alias ?? '');
@@ -120,12 +120,6 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
     setTesting(false);
   }, [cancelTest, stop]);
   useEffect(() => () => { cancelTest(); }, [cancelTest]);
-
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
 
   useEffect(() => {
     if (!server || !vaultOk) return;
@@ -341,7 +335,7 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
   };
 
   return (
-    <dialog ref={dialog} className="modal server-dialog" aria-labelledby="server-dialog-title"
+    <PageDialog className="modal server-dialog" aria-labelledby="server-dialog-title"
       onPaste={pasteServer}
       onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
       <ToastProvider>
@@ -576,7 +570,7 @@ export default function ServerDialog({ mode, server, servers, groups, initialGro
       </footer>
       )}
       </ToastProvider>
-    </dialog>
+    </PageDialog>
   );
 }
 

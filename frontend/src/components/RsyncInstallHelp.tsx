@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import PageDialog from './PageDialog';
 import { diagnostic, t } from '../i18n';
 import type { service } from '../../wailsjs/go/models';
 import CopyButton from './CopyButton';
@@ -7,14 +7,8 @@ export default function RsyncInstallHelp({ dependency, onClose }: {
   dependency: service.RsyncDependency;
   onClose(): void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
   return (
-    <dialog ref={dialog} className="modal rsync-help-dialog" aria-labelledby="rsync-help-title"
+    <PageDialog className="modal rsync-help-dialog" aria-labelledby="rsync-help-title"
       onCancel={(event) => { event.preventDefault(); onClose(); }}>
       <header className="modal-head">
         <h2 className="modal-title" id="rsync-help-title">{t('手动安装 rsync')}</h2>
@@ -33,6 +27,6 @@ export default function RsyncInstallHelp({ dependency, onClose }: {
         <p className="hint">{t('如果使用 sudo，请在终端中按提示输入该机器的管理员密码。')}</p>
         <footer className="modal-footer"><button type="button" autoFocus className="btn btn-primary" onClick={onClose}>{t('确定')}</button></footer>
       </div>
-    </dialog>
+    </PageDialog>
   );
 }

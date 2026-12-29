@@ -35,13 +35,20 @@ fi
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
-echo "==> 构建 arm64"
-CGO_ENABLED=1 GOARCH=arm64 GOOS=darwin "$WAILS" build -clean -platform darwin/arm64
-mv "$ROOT/build/bin/$APP_NAME.app" "$STAGE/arm64.app"
+# Wails 会执行绑定生成程序，先在构建机原生架构生成，再复用绑定交叉编译。
+native_arch=$(go env GOHOSTARCH)
+case "$native_arch" in
+    amd64) other_arch=arm64 ;;
+    arm64) other_arch=amd64 ;;
+    *) echo "Unsupported macOS host: $native_arch" >&2; exit 1 ;;
+esac
+echo "==> 构建 $native_arch"
+CGO_ENABLED=1 GOARCH="$native_arch" GOOS=darwin "$WAILS" build -clean -platform "darwin/$native_arch"
+mv "$ROOT/build/bin/$APP_NAME.app" "$STAGE/$native_arch.app"
 
-echo "==> 构建 x86_64"
-CGO_ENABLED=1 GOARCH=amd64 GOOS=darwin "$WAILS" build -clean -platform darwin/amd64 -s -skipbindings
-mv "$ROOT/build/bin/$APP_NAME.app" "$STAGE/amd64.app"
+echo "==> 构建 $other_arch"
+CGO_ENABLED=1 GOARCH="$other_arch" GOOS=darwin "$WAILS" build -clean -platform "darwin/$other_arch" -s -skipbindings
+mv "$ROOT/build/bin/$APP_NAME.app" "$STAGE/$other_arch.app"
 
 echo "==> 合并为 universal 二进制"
 mkdir -p "$STAGE/universal.app/Contents/MacOS"

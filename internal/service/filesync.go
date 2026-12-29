@@ -482,7 +482,7 @@ func sameSyncScan(a, b filesync.Task) bool {
 
 func sameSyncConfig(a, b filesync.Task) bool {
 	return sameSyncScan(a, b) && a.Direction == b.Direction && a.Policy == b.Policy && a.Transport == b.Transport &&
-		a.BackupBeforeOverwrite == b.BackupBeforeOverwrite
+		a.BackupBeforeOverwrite == b.BackupBeforeOverwrite && a.DeleteTargetOnly == b.DeleteTargetOnly
 }
 
 func (s *Service) saveSyncBaseline(id string, baseline *syncBaseline) error {

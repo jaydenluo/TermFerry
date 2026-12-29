@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { GetDatabaseRoutine } from '../../../wailsjs/go/main/App';
 import type { service } from '../../../wailsjs/go/models';
 import { copyMenuText } from '../../components/ContextMenu';
@@ -55,7 +55,6 @@ export default function DatabaseRoutines({ workspaceId, connectionId, profileNam
   const type = info?.window ? t('窗口函数') : trigger ? t('触发器函数') : title;
   const canRun = !!info && !detail.error && !detail.busy && !info.window && !trigger &&
     (pg || !proc && info.parameters.every(p => p.mode === 'IN'));
-  useLayoutEffect(() => { if (!visible) setAction(undefined); }, [visible]);
   async function copy(text: string) {
     try { await copyMenuText(text); toast.success(t('已复制')); }
     catch (error) { toast.error(diagnostic(error)); }
@@ -108,7 +107,7 @@ export default function DatabaseRoutines({ workspaceId, connectionId, profileNam
         </div>
       </aside>}
     </div>
-    {visible && action && !readOnly && <DatabaseRoutineDialog action={action} workspaceId={workspaceId}
+    {action && !readOnly && <DatabaseRoutineDialog action={action} workspaceId={workspaceId}
       target={{ connectionId, database, schema, kind: view.kind, rawName: selected?.rawName ?? '', oid: selected?.oid ?? '' }}
       signature={selected?.name} info={info} onClose={() => setAction(undefined)} onChanged={createdName => {
         setAction(undefined);

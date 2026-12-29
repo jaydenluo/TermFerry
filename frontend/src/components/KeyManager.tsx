@@ -1,6 +1,7 @@
+import PageDialog from './PageDialog';
 import { diagnostic, t } from '../i18n';
 import Dropdown from './Dropdown';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import AppAPI from '../api';
 import type { Key } from '../types';
 import { Field } from './ServerDialog';
@@ -22,7 +23,6 @@ function KeyDialog({ mode, onClose, onRefresh }: {
   onClose(): void;
   onRefresh(): Promise<void>;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState('');
   const [comment, setComment] = useState('');
   const [passphrase, setPassphrase] = useState('');
@@ -33,12 +33,6 @@ function KeyDialog({ mode, onClose, onRefresh }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const creating = mode === 'create';
-
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
 
   async function browsePrivateKey() {
     setPicking(true);
@@ -73,7 +67,7 @@ function KeyDialog({ mode, onClose, onRefresh }: {
   }
 
   return (
-    <dialog ref={dialog} className="modal key-dialog" aria-labelledby="key-dialog-title"
+    <PageDialog className="modal key-dialog" aria-labelledby="key-dialog-title"
       onCancel={(event) => { event.preventDefault(); if (!pending) onClose(); }}>
       <form onSubmit={submit}>
         <header className="modal-head">
@@ -134,7 +128,7 @@ function KeyDialog({ mode, onClose, onRefresh }: {
           </footer>
         </div>
       </form>
-    </dialog>
+    </PageDialog>
   );
 }
 

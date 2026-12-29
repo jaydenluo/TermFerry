@@ -6,6 +6,7 @@ import type { workspace, service } from '../../wailsjs/go/models';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { ConnectionChallenge, useConnectionChallenge } from '../components/ConnectionChallenge';
 import { useConfirmation } from '../components/ConfirmationDialog';
+import { useContextMenu } from '../components/ContextMenu';
 import CopyButton from '../components/CopyButton';
 import SponsorCard from '../components/SponsorCard';
 import type { ServerWithKeys, WorkspaceInfo } from '../types';
@@ -306,13 +307,14 @@ export default function RemoteWorkspace({
   tabsRef.current = tabs;
   const fileChecks = useRef(new Map<symbol, symbol>());
   const confirm = useConfirmation();
-  const [closingFileId, setClosingFileId] = useState<string>();
+  const openContextMenu = useContextMenu();
+  const [closingFiles, setClosingFiles] = useState<symbol[]>([]);
   const [savingFileId, setSavingFileId] = useState<string>();
   const [closeSaveError, setCloseSaveError] = useState('');
   const saveInProgress = useRef<symbol>();
   const closeDialog = useRef<HTMLDialogElement>(null);
   const closingFile = tabs.find((tab): tab is Extract<Tab, { kind: 'file' }> =>
-    tab.kind === 'file' && tab.id === closingFileId);
+    tab.kind === 'file' && tab.instance === closingFiles[0]);
   const confirmingClose = !!closingFile;
   useEffect(() => {
     const dialog = closeDialog.current;
@@ -576,6 +578,7 @@ export default function RemoteWorkspace({
     tab: FileTab,
     reportError = (message: string) => onNotify('error', message),
     confirmedVersion?: string,
+    notifySuccess = true,
   ) => {
     if (!connectedWorkspaceId || workspaceIdRef.current !== connectedWorkspaceId || saveInProgress.current) return false;
     const current = tabsRef.current.find((item): item is FileTab =>
@@ -599,7 +602,7 @@ export default function RemoteWorkspace({
         return false;
       }
       updateFileTab(current, (file) => ({ ...file, baseline: content, dirty: file.content !== current.content, remoteChange: undefined }));
-      onNotify('success', t("已保存 {0}（原文件已备份为 .bak）", current.name));
+      if (notifySuccess) onNotify('success', t("已保存 {0}（原文件已备份为 .bak）", current.name));
       return true;
     } catch (err) {
       reportError(diagnostic(err));
@@ -607,6 +610,33 @@ export default function RemoteWorkspace({
     } finally {
       saveInProgress.current = undefined;
       setSavingFileId(undefined);
+    }
+  };
+
+  const saveAllFiles = async () => {
+    if (!connectedWorkspaceId || workspaceIdRef.current !== connectedWorkspaceId || saveInProgress.current) return;
+    const drafts = tabsRef.current.filter((tab): tab is FileTab => tab.kind === 'file' && tab.dirty);
+    const failures: string[] = [];
+    let saved = 0;
+    for (const draft of drafts) {
+      const current = tabsRef.current.find((tab): tab is FileTab => tab.kind === 'file' && tab.instance === draft.instance);
+      if (!current?.dirty) continue;
+      // Don't submit edits typed while an earlier file was being written.
+      if (current.content !== draft.content) {
+        failures.push(current.path + ' · ' + t('草稿已修改，请重新保存'));
+        continue;
+      }
+      let reason = '';
+      if (await saveFile(current, message => { reason = message; }, undefined, false)) {
+        saved++;
+      } else {
+        failures.push(current.path + (reason ? ' · ' + reason : ''));
+      }
+    }
+    if (failures.length) {
+      onNotify('error', t('已保存 {0} 个文件，{1} 个未保存', saved, failures.length) + '\n' + failures.join('\n'));
+    } else if (saved) {
+      onNotify('success', t('已保存 {0} 个文件', saved));
     }
   };
 
@@ -676,6 +706,42 @@ export default function RemoteWorkspace({
   };
 
   const closeTab = (id: string) => closeTabs([id]);
+
+  // Resolve against the current file instances so reopening a path cannot close a new draft.
+  const requestCloseFiles = (instances: symbol[], confirmed?: symbol) => {
+    const requested = new Set(instances);
+    const files = tabsRef.current.filter((tab): tab is FileTab => tab.kind === 'file' && requested.has(tab.instance));
+    if (files.some(file => file.instance === saveInProgress.current)) return;
+    const pending = files.findIndex(file => file.dirty && file.instance !== confirmed);
+    const ready = pending < 0 ? files : files.slice(0, pending);
+    if (ready.length) closeTabs(ready.map(file => file.id));
+    setCloseSaveError('');
+    setClosingFiles(pending < 0 ? [] : files.slice(pending).map(file => file.instance));
+  };
+
+  const showFileTabMenu = (event: React.MouseEvent, file: FileTab, items: Tab[]) => {
+    const files = items.filter((tab): tab is FileTab => tab.kind === 'file');
+    const index = files.indexOf(file);
+    const action = (label: string, targets: FileTab[]) => ({
+      label,
+      disabled: !targets.length || targets.some(target => target.instance === saveInProgress.current),
+      run: () => requestCloseFiles(targets.map(target => target.instance)),
+    });
+    const saveDisabled = !connectedWorkspaceId || !!saveInProgress.current;
+    openContextMenu(event, file.name, [[
+      {
+        label: t('保存'),
+        disabled: saveDisabled || !file.dirty || file.remoteChange !== undefined,
+        run: async () => { await saveFile(file); },
+      },
+      { label: t('全部保存'), disabled: saveDisabled || !dirtyCount, run: saveAllFiles },
+    ], [
+      action(t('关闭'), [file]),
+      action(t('关闭左边'), files.slice(0, index)),
+      action(t('关闭右边'), files.slice(index + 1)),
+      action(t('关闭其他'), files.filter(target => target !== file)),
+    ]]);
+  };
 
   const updateFileContent = (id: string, content: string) => {
     setTabs((current) => current.map((tab) => {
@@ -975,6 +1041,7 @@ export default function RemoteWorkspace({
             key={t.id}
             className={`ws-tab ${t.id === (pane === undefined ? visibleTerminalId : paneSelections[pane]) || (fileVisible && t.id === activeFile?.id) ? 'active' : ''}`}
             onClick={() => selectTab(t)}
+            onContextMenu={event => { if (t.kind === 'file') showFileTabMenu(event, t, items); }}
           >
             <span className="ws-tab-title">
               {t.kind === 'terminal' && (
@@ -993,11 +1060,7 @@ export default function RemoteWorkspace({
               className="ws-tab-close"
               onClick={(e) => {
                 e.stopPropagation();
-                if (t.kind === 'file' && saveInProgress.current === t.instance) return;
-                if (t.kind === 'file' && t.dirty) {
-                  setCloseSaveError('');
-                  setClosingFileId(t.id);
-                }
+                if (t.kind === 'file') requestCloseFiles([t.instance]);
                 else closeTab(t.id);
               }}
             >
@@ -1364,9 +1427,6 @@ export default function RemoteWorkspace({
               onClick={() => setQuickCommand(undefined)}>×</button>
           </form>
         )}
-        <footer className="workspace-status" role="status">
-          {dirtyCount > 0 && <span>{dirtyCount}{' '}{t("个文件未保存")}</span>}
-        </footer>
       </section>
       {workspaceSidebarOpen && (
         <aside className="workspace-right" id={sidebarId} aria-label={t("工作台侧边栏")}>
@@ -1431,26 +1491,25 @@ export default function RemoteWorkspace({
         <dialog ref={closeDialog} className="file-action-dialog" aria-label={t("未保存的修改")}
           onCancel={(event) => {
             event.preventDefault();
-            if (!saveInProgress.current) setClosingFileId(undefined);
+            if (!saveInProgress.current) setClosingFiles([]);
           }}>
           <header className="modal-head"><h2 className="modal-title">{t("未保存的修改")}</h2></header>
           <div className="modal-body">
             <p>{t("要保存「{0}」的修改吗？", closingFile.name)}</p>
+            <div className="file-action-path">{closingFile.path}</div>
             {!connected && <p className="hint">{t("终端未连接")}</p>}
             {closeSaveError && <p className="alert alert-error" role="alert">{closeSaveError}</p>}
-            <footer className="modal-footer file-close-actions">
+            <footer key={closingFile.id} className="modal-footer file-close-actions">
               <button type="button" className="btn btn-ghost" autoFocus disabled={!!savingFileId}
-                onClick={() => setClosingFileId(undefined)}>{t("取消")}</button>
+                onClick={() => setClosingFiles([])}>{t("取消")}</button>
               <button type="button" className="btn btn-danger" disabled={!!savingFileId} onClick={() => {
-                closeTab(closingFile.id);
-                setClosingFileId(undefined);
+                requestCloseFiles(closingFiles, closingFile.instance);
               }}>{t("不保存并关闭")}</button>
               <button type="button" className="btn btn-primary" disabled={!!savingFileId || (!connected && closingFile.dirty)}
                 onClick={async () => {
                   setCloseSaveError('');
                   if (!closingFile.dirty || await saveFile(closingFile, setCloseSaveError)) {
-                    closeTab(closingFile.id);
-                    setClosingFileId(undefined);
+                    requestCloseFiles(closingFiles, closingFile.instance);
                   }
                 }}>{savingFileId === closingFile.id ? t("正在保存…") : t("保存并关闭")}</button>
             </footer>

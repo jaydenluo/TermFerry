@@ -735,7 +735,7 @@ export default function DatabaseWorkspace({ workspaceId, serverName, connected, 
         if (choice !== 'cancel') closeTab(closingTab, choice === 'keep');
         setClosingTab(undefined);
       }} />}
-    {visible && active && connected && draft && <DatabaseProfileForm key={draft.key} workspaceId={workspaceId} initial={draft.profile}
+    {connected && draft && <DatabaseProfileForm key={draft.key} workspaceId={workspaceId} initial={draft.profile}
       servers={draft.profile.id ? connectionServers : undefined}
       onCancel={() => setDraft(undefined)} onSaved={(profile, credential, shouldOpen) => {
         const previous = draft.profile;

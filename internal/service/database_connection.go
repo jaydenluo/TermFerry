@@ -204,6 +204,10 @@ func (s *Service) TestDatabaseConnection(ctx context.Context, workspaceID string
 		if readErr == nil && sameDatabaseCredentialTarget(saved, profile) {
 			profile.HasPassword = saved.HasPassword
 		}
+		if input.RememberPassword && !profile.HasPassword {
+			s.databaseProfileMu.Unlock()
+			return DatabaseConnectionInfo{}, fmt.Errorf("当前连接设置无法复用已保存的密码，请重新输入数据库密码后测试")
+		}
 		input.Password, err = s.databasePassword(ctx, profile, input.Password)
 		s.databaseProfileMu.Unlock()
 		if err != nil {
@@ -460,16 +464,16 @@ func (s *Service) newDatabasePoolWithContext(operation, lifetime context.Context
 		remote, err := ws.dialDatabase(ctx, network, address)
 		if err != nil {
 			if profile.Transport == "direct" {
-				return nil, databaseDialError{fmt.Errorf("无法直接连接数据库地址 %s", address)}
+				return nil, databaseDialError{fmt.Errorf("无法直接连接数据库地址 %s，尚未验证密码。请检查地址、端口及网络连通性", address)}
 			}
 			var denied *ssh.OpenChannelError
 			if errors.As(err, &denied) && denied.Reason == ssh.Prohibited {
-				return nil, databaseDialError{fmt.Errorf("SSH 拒绝数据库转发，请检查密钥和 sshd 权限")}
+				return nil, databaseDialError{fmt.Errorf("SSH 拒绝数据库转发，尚未验证密码。请检查密钥和 sshd 权限")}
 			}
 			if network == "unix" {
-				return nil, databaseDialError{fmt.Errorf("无法访问远端 Unix Socket，请检查路径及 SSH 用户权限")}
+				return nil, databaseDialError{fmt.Errorf("无法访问远端 Unix Socket，尚未验证密码。请检查路径及 SSH 用户权限")}
 			}
-			return nil, databaseDialError{fmt.Errorf("SSH 服务器无法访问数据库地址 %s", address)}
+			return nil, databaseDialError{fmt.Errorf("SSH 服务器无法访问数据库地址 %s，尚未验证密码。请检查服务器到数据库的网络和端口", address)}
 		}
 		return newDatabaseTunnel(lifetime, remote, network, address), nil
 	}
@@ -635,13 +639,41 @@ func formatDatabaseConnectionError(ctx context.Context, err error) error {
 	var tlsAlert tls.AlertError
 	switch {
 	case errors.As(err, &myErr):
+		// Never expose server-provided text, which can contain user and host data.
 		switch myErr.Number {
-		case 1044, 1045, 1130, 1698:
-			return fmt.Errorf("MySQL 数据库认证失败，请检查账号、密码及访问来源")
+		case 1044:
+			return fmt.Errorf("已收到 MySQL 响应（错误 1044），账号无权访问指定数据库。请检查初始数据库名称及账号授权")
+		case 1045:
+			message := strings.TrimSpace(myErr.Message)
+			switch {
+			case strings.HasSuffix(message, "(using password: YES)"):
+				return fmt.Errorf("已收到 MySQL 响应（错误 1045），认证失败，登录被拒绝。已使用密码，请检查用户名、密码及账号允许的来源主机")
+			case strings.HasSuffix(message, "(using password: NO)"):
+				return fmt.Errorf("已收到 MySQL 响应（错误 1045），认证失败，登录被拒绝。未使用密码，请检查是否需要填写数据库密码")
+			}
+			return fmt.Errorf("已收到 MySQL 响应（错误 1045），认证失败，登录被拒绝。请检查用户名、密码及账号允许的来源主机")
+		case 1130:
+			return fmt.Errorf("已收到 MySQL 响应（错误 1130），当前来源主机不允许连接。请检查数据库允许的客户端主机")
+		case 1698:
+			return fmt.Errorf("已收到 MySQL 响应（错误 1698），登录被拒绝。请检查账号允许的登录来源及认证方式，例如是否要求使用 Unix Socket")
 		case 1049:
-			return fmt.Errorf("找不到指定的 MySQL 数据库")
+			return fmt.Errorf("已收到 MySQL 响应（错误 1049），找不到指定的 MySQL 数据库。请检查初始数据库名称")
 		case 3159:
-			return fmt.Errorf("MySQL 要求加密连接，请检查 TLS 模式")
+			return fmt.Errorf("已收到 MySQL 响应（错误 3159），MySQL 要求加密连接，请检查 TLS 模式")
+		case 1129:
+			return fmt.Errorf("已收到 MySQL 响应（错误 1129），来源主机因连接错误过多被阻止，请联系数据库管理员")
+		case 3118:
+			return fmt.Errorf("已收到 MySQL 响应（错误 3118），账号已锁定，请联系数据库管理员解锁")
+		case 1820:
+			return fmt.Errorf("已收到 MySQL 响应（错误 1820），账号需要重置密码，请先修改数据库密码")
+		case 1862:
+			return fmt.Errorf("已收到 MySQL 响应（错误 1862），账号密码已过期，请先修改数据库密码")
+		case 1251:
+			return fmt.Errorf("已收到 MySQL 响应（错误 1251），客户端不支持服务器要求的认证协议，请检查账号的认证插件及客户端兼容性")
+		case 1524:
+			return fmt.Errorf("已收到 MySQL 响应（错误 1524），服务器未加载所需插件，请联系管理员检查认证插件配置")
+		default:
+			return fmt.Errorf("已收到 MySQL 响应（错误 %d），数据库返回错误，请根据错误码检查服务器日志", myErr.Number)
 		}
 	case errors.As(err, &pgErr):
 		switch {

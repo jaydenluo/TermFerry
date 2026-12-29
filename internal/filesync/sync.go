@@ -37,6 +37,7 @@ type Task struct {
 	Policy                string   `json:"policy"`
 	SyncEmptyDirectories  bool     `json:"syncEmptyDirectories"`
 	BackupBeforeOverwrite bool     `json:"backupBeforeOverwrite,omitempty"`
+	DeleteTargetOnly      bool     `json:"deleteTargetOnly,omitempty"`
 	Workers               int      `json:"workers,omitempty"`
 	Transport             string   `json:"transport"`
 	Include               string   `json:"include"`

@@ -16,7 +16,9 @@ export function useDraggableDialogs() {
       const position = moved.get(dialog);
       if (!position) return;
       const bounds = dialog.getBoundingClientRect();
-      position.left = Math.max(0, Math.min(left, window.innerWidth - bounds.width));
+      const layer = dialog.closest('.page-dialog-layer, .app-shell .modal-overlay');
+      const minimum = layer?.getBoundingClientRect().left ?? 0;
+      position.left = Math.max(minimum, Math.min(left, window.innerWidth - bounds.width));
       position.top = Math.max(0, Math.min(top, window.innerHeight - bounds.height));
       Object.assign(dialog.style, {
         position: 'fixed',

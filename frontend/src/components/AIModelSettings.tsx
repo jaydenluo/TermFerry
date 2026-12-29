@@ -1,3 +1,4 @@
+import PageDialog from './PageDialog';
 import AIRoutingSettings from './AIRoutingSettings';
 import PasswordToggle from './PasswordToggle';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -125,7 +126,6 @@ export default function AIModelSettings() {
 }
 
 function ModelEditor({ initial, close, saved }: { initial: Config; close(): void; saved(item: Config): void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const keyId = useId();
   const catalogStatusId = useId();
   const catalogRequest = useRef(0);
@@ -213,17 +213,14 @@ function ModelEditor({ initial, close, saved }: { initial: Config; close(): void
   }
 
   useEffect(() => {
-    const node = dialog.current!;
-    node.showModal();
     return () => {
       catalogRequest.current++;
       fetchingCatalog.current = false;
-      node.close();
     };
   }, []);
 
   return (
-    <dialog ref={dialog} className="file-action-dialog ai-model-editor" aria-labelledby="model-editor-title"
+    <PageDialog className="file-action-dialog ai-model-editor" aria-labelledby="model-editor-title"
       onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
       <header className="modal-head">
         <h2 className="modal-title" id="model-editor-title">{draft.id ? t('编辑模型') : t('添加模型')}</h2>
@@ -293,6 +290,6 @@ function ModelEditor({ initial, close, saved }: { initial: Config; close(): void
           <button type="submit" className="btn btn-primary" disabled={busy || readingKey}>{t('保存')}</button>
         </footer>
       </form>
-    </dialog>
+    </PageDialog>
   );
 }

@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import PageDialog from '../components/PageDialog';
+import { useEffect, useId, useState } from 'react';
 import { GetDockerInstallation, GetDockerMirrors, InstallDocker, SetDockerMirrors } from '../../wailsjs/go/main/App';
 import { diagnostic, t } from '../i18n';
 import type { WorkspaceInfo } from '../types';
@@ -28,7 +29,6 @@ function parseMirrorJSON(value: string): string[] | undefined {
 }
 
 export default function DockerInstallDialog({ info, onClose }: { info: WorkspaceInfo; onClose(): void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const mirrorEditorId = useId();
   const [status, setStatus] = useState<Awaited<ReturnType<typeof GetDockerInstallation>>>();
   const [request, setRequest] = useState(0);
@@ -48,10 +48,6 @@ export default function DockerInstallDialog({ info, onClose }: { info: Workspace
     setSavedMirrors(addresses);
     setMirrorJSON(JSON.stringify(addresses ?? defaultMirrors, null, 2));
   }
-
-  useEffect(() => {
-    if (dialog.current && !dialog.current.open) dialog.current.showModal();
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -134,7 +130,7 @@ export default function DockerInstallDialog({ info, onClose }: { info: Workspace
   const canApply = !!status && (needsInstall ? !!action : !!status.engineVersion);
 
   return (
-    <dialog ref={dialog} className="file-action-dialog docker-install-dialog" aria-label={t("安装 Docker")}
+    <PageDialog className="file-action-dialog docker-install-dialog" aria-label={t("安装 Docker")}
       onCancel={(event) => { event.preventDefault(); if (!operation) onClose(); }}>
       <header className="modal-head">
         <h2 className="modal-title">{t("安装 Docker")}</h2>
@@ -194,6 +190,6 @@ export default function DockerInstallDialog({ info, onClose }: { info: Workspace
             onClick={() => void submit(true)}>{t("确定")}</button>}
         </div>
       </div>
-    </dialog>
+    </PageDialog>
   );
 }

@@ -24,7 +24,7 @@
 .db-profile-form .db-backup-path input { flex: 1; min-width: 0; }
 .db-profile-safety { display: grid; gap: 6px; border-top: 1px solid var(--border); padding-top: 10px; }
 .db-profile-form .db-write-options { grid-column: 2; }
-.db-profile-form .db-database-type .dropdown { width: min(100%, 172px); justify-self: start; }
+.db-profile-form .db-database-type .dropdown { width: min(90%, 172px); justify-self: start; }
 .db-database-type .db-engine-trigger {
   height: 36px;
   border-color: var(--border);
@@ -117,3 +117,10 @@
 .db-environments button:first-child i { border: 1px solid currentColor; background: transparent; }
 .db-environments button[aria-pressed='true'] i { outline: 1px solid currentColor; outline-offset: 2px; }
 .db-write-options label { display: inline-flex; align-items: center; gap: 4px; color: var(--text); }
+
+@media (max-width: 520px) {
+  .db-profile-form { --db-profile-label-width: 68px; }
+  .db-profile-form :is(.modal-body, .modal-head, .db-form-actions) { padding-inline: 8px; }
+  .db-profile-form .db-form-actions { flex-wrap: wrap; gap: 4px; }
+  .db-profile-form .db-form-actions .btn { padding-inline: 6px; }
+}

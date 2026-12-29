@@ -21,13 +21,19 @@ const { outputFiles } = buildSync({
       left: { serverId: 'host', path: '/srv/example' }, right: { serverId: '', path: '/local/example' },
     };
     const download = { ...task, id: 'download-task', name: '下载测试', direction: 'right' };
+    const mirror = { ...task, id: 'mirror-task', name: '镜像测试', policy: 'mirror', deleteTargetOnly: true };
     let progress = { id: '', state: '', errors: [] };
     window.requests = [];
+    window.savedTaskIds = [];
     window.openedFiles = [];
     window.terminalDirectories = [];
     window.runtime = { EventsOnMultiple: () => () => {} };
     window.go = { main: { App: {
-      ListFileSyncTasks: async () => [task, download],
+      ListFileSyncTasks: async () => [task, download, mirror],
+      SaveFileSyncTask: async chosen => {
+        window.savedTaskIds.push(chosen.id);
+        return { ...chosen, id: chosen.id || 'new-task' };
+      },
       LastFileSyncComparison: async () => ({}),
       FileSyncProgress: async () => progress,
       ListFileSyncBackups: async () => [{ id: 'backup-1', runId: 'old-run', path: 'assets/site.css', createdAt: '2026-12-20T01:00:00Z' }],
@@ -38,7 +44,11 @@ const { outputFiles } = buildSync({
       },
       ListFileSyncGitChanges: async () => [{ path: 'app.js', status: ' M' }, { path: 'assets/site.css', status: '??' }],
       RestoreFileSyncBackup: async (chosen, id) => { window.requests.push(['restore', chosen.id, id]); },
-      PreviewFileSync: async () => { window.requests.push(['compare']); },
+      PreviewFileSync: async () => {
+        window.requests.push(['compare']);
+        return { id: 'mirror-preview', leftRoot: '/local/example', rightRoot: '/srv/example',
+          changes: [{ path: 'old.txt', action: 'delete', direction: 'left', bytes: 0, right: { bytes: 6, modified: '2026-12-20T00:00:00Z' } }] };
+      },
       StartFileSyncUpload: async (chosen, directory) => {
         window.requests.push(['upload', chosen.id, directory]);
         progress = { id: 'upload-1', taskId: task.id, uploadDirectory: directory,
@@ -136,13 +146,73 @@ test('remote directory menu opens a task draft with the destination selected', a
   await page.getByRole('button', { name: '打开远程目录测试' }).click();
   await page.getByText('docs', { exact: true }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: '创建同步任务…' }).click();
-  const dialog = page.getByRole('dialog', { name: '新建任务' });
+  const dialog = page.locator('dialog.sync-task-dialog');
+  await dialog.getByRole('heading', { name: '新建任务' }).waitFor();
   await dialog.waitFor();
   assert.equal(await dialog.getByRole('radio', {name: '智能传输'}).isChecked(), true);
   assert.equal(await dialog.getByRole('textbox', { name: '右侧目录' }).inputValue(), '/srv/docs');
   assert.match(await dialog.getByRole('combobox', { name: '右侧位置' }).innerText(), /测试服务器/);
   assert.equal(await dialog.getByRole('textbox', { name: '左侧目录' }).inputValue(), '');
+  await dialog.getByRole('textbox', { name: '左侧目录' }).fill('/local/new-project');
   await dialog.getByRole('checkbox', { name: /覆盖前备份远程文件/ }).check();
+  await dialog.getByRole('button', { name: '仅保存' }).click();
+  await page.getByRole('heading', { name: '编辑任务' }).waitFor();
+  await dialog.getByRole('button', { name: '保存并关闭' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(await page.evaluate(() => window.savedTaskIds), ['', 'new-task']);
+});
+
+test('task selection and task creation remain available while comparison continues in background', async t => {
+  const browser = await (process.env.TERMFERRY_LAYOUT === 'webkit' ? webkit : chromium).launch();
+  t.after(() => browser.close());
+  const page = await openSyncPage(browser, 1060, 750);
+  await page.evaluate(() => {
+    window.go.main.App.PreviewFileSync = () => new Promise(resolve => { window.resolvePreview = resolve; });
+  });
+  await page.getByRole('button', { name: '比较并预览' }).click();
+  await page.getByRole('heading', { name: '目录扫描' }).waitFor();
+  const taskRows = page.locator('.sync-task-list .sync-task');
+  assert.equal(await taskRows.nth(1).isEnabled(), true);
+  await taskRows.nth(1).click();
+  await page.getByRole('heading', { name: '下载测试' }).waitFor();
+  const create = page.getByRole('button', { name: '新建任务' });
+  assert.equal(await create.isEnabled(), true);
+  await create.click();
+  const dialog = page.getByRole('dialog', { name: '新建任务' });
+  await dialog.waitFor();
+  assert.equal(await page.getByText(/正在后台比较任务「上传测试」/).count(), 1);
+  await page.evaluate(() => window.resolvePreview({
+    id: 'background-preview', leftRoot: '/local/example', rightRoot: '/srv/example',
+    changes: [{ path: 'late-result.txt', action: 'copy', bytes: 10 }],
+  }));
+  await dialog.getByRole('button', { name: '取消' }).click();
+  await page.waitForTimeout(50);
+  assert.equal(await page.getByRole('heading', { name: '下载测试' }).count(), 1);
+  assert.equal(await page.getByRole('heading', { name: '同步预览' }).count(), 0);
+});
+
+test('mirror task can preselect target-only deletions while keeping final confirmation', async t => {
+  const browser = await (process.env.TERMFERRY_LAYOUT === 'webkit' ? webkit : chromium).launch();
+  t.after(() => browser.close());
+  const page = await openSyncPage(browser, 1060, 750);
+  await page.locator('.sync-task-list .sync-task').nth(2).click();
+  await page.getByRole('button', { name: '编辑任务' }).click();
+  const dialog = page.getByRole('dialog', { name: '编辑任务' });
+  await dialog.getByRole('radio', { name: '文件镜像' }).check();
+  const setting = dialog.getByRole('checkbox', { name: /预览时自动勾选目标侧独有文件删除/ });
+  assert.equal(await setting.isChecked(), true);
+  await setting.check();
+  await dialog.getByRole('button', { name: '仅保存' }).click();
+  await dialog.getByRole('heading', { name: '编辑任务' }).waitFor();
+  await dialog.getByRole('button', { name: '保存并关闭' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  await page.getByRole('button', { name: '比较并预览' }).click();
+  await page.getByRole('button', { name: '同步所选（1）' }).waitFor();
+  await page.getByRole('button', { name: /收起删除项/ }).waitFor();
+  await page.getByRole('button', { name: '同步所选（1）' }).click();
+  await page.getByRole('alertdialog', { name: '确认删除' }).waitFor();
+  assert.match(await page.locator('#sync-delete-confirmation-message').innerText(), /删除 1 个选中的文件/);
 });
 
 test('directory context menu starts a scoped upload without comparing first', async t => {
@@ -230,4 +300,51 @@ test('active file reveals the tree row without changing focus or server defaults
   await select('/srv/notes.txt');
   assert.equal(await page.evaluate(() => Boolean(window.changedDefault)), false);
   assert.deepEqual(await page.evaluate(() => window.openedFiles), []);
+});
+
+test('remote upload picks local files and folders once and queues them in the right-clicked directory', async t => {
+  const browser = await (process.env.TERMFERRY_LAYOUT === 'webkit' ? webkit : chromium).launch();
+  t.after(() => browser.close());
+  const page = await openSyncPage(browser, 1060, 750);
+  await page.getByRole('button', { name: '打开远程目录测试' }).click();
+  await page.evaluate(() => {
+    window.picks = [];
+    window.transfers = [];
+    window.go.main.App.PickLocalUploadItems = async title => {
+      window.picks.push(title);
+      return window.selection;
+    };
+    window.go.main.App.EnqueueWorkspaceTransfer = async (...args) => window.transfers.push(args);
+    window.go.main.App.ListLocalUploadItems = async () => ({
+      path:'/local', parent:'/', items:[{name:'assets',path:'/local/assets',folder:true}],
+    });
+  });
+  const pick = async (target, selection) => {
+    await page.evaluate(items => { window.selection = items; }, selection);
+    await target.click({button:'right'});
+    await page.getByRole('menuitem', {name:'上传…', exact:true}).click();
+  };
+  const docs = page.getByRole('treeitem').filter({hasText:'docs'});
+  const file = {path:'/local/测试 file.txt',folder:false};
+  const folder = {path:'/local/assets',folder:true};
+  await pick(docs, [file, folder]);
+  await page.waitForFunction(() => window.transfers.length === 2);
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  await pick(docs, []);
+  await pick(page.getByRole('treeitem').filter({hasText:'README'}), [file]);
+  await page.waitForFunction(() => window.transfers.length === 3);
+  assert.deepEqual(await page.evaluate(() => window.picks), [
+    '上传文件和文件夹到 /srv/docs', '上传文件和文件夹到 /srv/docs', '上传文件和文件夹到 /srv',
+  ]);
+  assert.deepEqual(await page.evaluate(() => window.transfers), [
+    ['workspace-1', 'upload', file.path, '/srv/docs', false],
+    ['workspace-1', 'upload', folder.path, '/srv/docs', true],
+    ['workspace-1', 'upload', file.path, '/srv', false],
+  ]);
+  await pick(docs, null);
+  const fallback = page.getByRole('dialog', {name:'选择要上传的文件和文件夹'});
+  await fallback.getByRole('checkbox', {name:'assets'}).check();
+  await fallback.getByRole('button', {name:'上传 (1)'}).click();
+  await page.waitForFunction(() => window.transfers.length === 4);
+  assert.deepEqual(await page.evaluate(() => window.transfers[3]), ['workspace-1', 'upload', folder.path, '/srv/docs', true]);
 });

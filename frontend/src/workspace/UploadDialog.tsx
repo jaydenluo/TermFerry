@@ -1,14 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import PageDialog from '../components/PageDialog';
+import React, { useEffect, useState } from 'react';
 import { diagnostic, t } from '../i18n';
 import { ListLocalUploadItems, PickLocalFolder } from '../../wailsjs/go/main/App';
 import { FileIcon, FolderIcon } from '../components/FileIcons';
 import type { native } from '../../wailsjs/go/models';
 
-export default function UploadDialog({ onClose, onUpload }: {
+export default function UploadDialog({ directory, onClose, onUpload }: {
+  directory: string;
   onClose(): void;
   onUpload(items: { path: string; folder: boolean }[]): void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [listing, setListing] = useState<native.LocalUploadListing>();
   const [selected, setSelected] = useState(() => new Map<string, boolean>());
   const [loading, setLoading] = useState(true);
@@ -27,7 +28,6 @@ export default function UploadDialog({ onClose, onUpload }: {
   };
 
   useEffect(() => {
-    if (!dialog.current?.open) dialog.current?.showModal();
     void navigate('');
   }, []);
 
@@ -52,10 +52,11 @@ export default function UploadDialog({ onClose, onUpload }: {
     }
   };
 
-  return <dialog ref={dialog} className="file-action-dialog upload-folder-dialog"
+  return <PageDialog className="file-action-dialog upload-folder-dialog"
     aria-label={t('选择要上传的文件和文件夹')} onCancel={event => { event.preventDefault(); onClose(); }}>
     <div className="modal-head modal-title">{t('选择要上传的文件和文件夹')}</div>
     <div className="modal-body">
+      <div className="file-action-path">{t('上传文件和文件夹到 {0}', directory)}</div>
       <div className="upload-folder-navigation">
         <span className="field-label">{t('本机目录')}</span>
         <button type="button" className="btn btn-ghost btn-sm" disabled={loading || !listing || listing.parent === listing.path}
@@ -93,5 +94,5 @@ export default function UploadDialog({ onClose, onUpload }: {
           onClick={() => onUpload(Array.from(selected, ([path, folder]) => ({ path, folder })))}>{t('上传')} ({selected.size})</button>
       </div>
     </div>
-  </dialog>;
+  </PageDialog>;
 }

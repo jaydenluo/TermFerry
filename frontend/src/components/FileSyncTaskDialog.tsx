@@ -1,8 +1,9 @@
+import PageDialog from './PageDialog';
 import { diagnostic, t } from '../i18n';
 import FileSyncDirection, { getSyncDirection, syncDirectionSettings } from './FileSyncDirection';
 import Dropdown from './Dropdown';
 import FileSyncDirectoryDialog from './FileSyncDirectoryDialog';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import * as api from '../../wailsjs/go/main/App';
 import { filesync } from '../../wailsjs/go/models';
 import { pickLocalFolder } from '../api';
@@ -27,7 +28,7 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
   task: SyncTask;
   servers: ServerWithKeys[];
   onClose(): void;
-  onSaved(task: filesync.Task): void;
+  onSaved(task: filesync.Task, close: boolean): void;
 }) {
   const [draft, setDraft] = useState(() => ({
     ...task,
@@ -38,8 +39,8 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const [browsingSide, setBrowsingSide] = useState<'left' | 'right'>();
+  const savedTask = useRef<SyncTask>(task);
   const browseServer = browsingSide && servers.find((server) => server.id === draft[browsingSide].serverId);
-  const dialog = useRef<HTMLDialogElement>(null);
   const busy = useRef(false);
   const bothRemote = !!draft.left.serverId && !!draft.right.serverId;
   const bothLocal = !draft.left.serverId && !draft.right.serverId;
@@ -49,11 +50,16 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
   const canBackUp = draft.policy !== 'two-way' && !uploadSource.serverId && !!remoteDestination.serverId;
   const canSave = draft.left.path.trim() && draft.right.path.trim();
 
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
+  function save(close: boolean) {
+    if (!canSave) return;
+    void perform(t(close ? '正在保存并关闭…' : '正在保存…'), async () => {
+      const input = new filesync.Task({ ...draft, id: savedTask.current.id || draft.id });
+      const saved = await api.SaveFileSyncTask(input);
+      savedTask.current = { ...saved };
+      setDraft({ ...saved });
+      onSaved(saved, close);
+    });
+  }
 
   async function perform(label: string, run: () => Promise<void>) {
     if (busy.current) return;
@@ -124,16 +130,13 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
   }
 
   return (
-    <><dialog ref={dialog} className="modal sync-task-dialog" aria-labelledby="sync-task-dialog-title" onCancel={(event) => {
+    <><PageDialog className="modal sync-task-dialog" aria-labelledby="sync-task-dialog-title" onCancel={(event) => {
       event.preventDefault();
       if (!busy.current) onClose();
     }}>
       <form onSubmit={(event) => {
         event.preventDefault();
-        if (!canSave) return;
-        void perform(t("正在保存…"), async () => {
-          onSaved(await api.SaveFileSyncTask(new filesync.Task(draft)));
-        });
+        save(true);
       }}>
         <header className="modal-head">
           <h2 className="modal-title" id="sync-task-dialog-title">{task.id ? t("编辑任务") : t("新建任务")}</h2>
@@ -168,6 +171,14 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
             </div>
             <span className="field-hint" id="sync-policy-help">{draft.policy === 'mirror' ? t("覆盖有差异的文件。目标侧独有文件需在预览中勾选后才会删除。") : t("复制缺失文件，更新源侧较新的文件，保留目标侧独有文件。")}</span>
           </fieldset>}
+          {draft.policy === 'mirror' && <label className="field">
+            <span className="checkbox-inline">
+              <input type="checkbox" checked={!!draft.deleteTargetOnly} disabled={!!pending}
+                onChange={(event) => setDraft({ ...draft, deleteTargetOnly: event.target.checked })} />
+              {t('预览时自动勾选目标侧独有文件删除')}
+            </span>
+            <span className="field-hint">{t('仍会在预览中列出删除项，并在同步前要求确认。')}</span>
+          </label>}
           <label className="field">
             <span className="checkbox-inline">
               <input type="checkbox" checked={!!draft.syncEmptyDirectories} disabled={!!pending}
@@ -281,10 +292,14 @@ export default function FileSyncTaskDialog({ task, servers, onClose, onSaved }: 
         </div>
         <footer className="modal-footer">
           <button type="button" className="btn btn-ghost" disabled={!!pending} onClick={onClose}>{t("取消")}</button>
-          <button type="submit" className="btn btn-primary" disabled={!!pending || !canSave}>{pending || t("保存任务")}</button>
+          <button type="button" className="btn btn-ghost" disabled={!!pending || !canSave}
+            onClick={() => save(false)}>{pending && pending !== t('正在保存并关闭…') ? pending : t('仅保存')}</button>
+          <button type="submit" className="btn btn-primary" disabled={!!pending || !canSave}>
+            {pending === t('正在保存并关闭…') ? pending : t('保存并关闭')}
+          </button>
         </footer>
       </form>
-    </dialog>
+    </PageDialog>
     {browsingSide && browseServer && (
       <FileSyncDirectoryDialog server={browseServer} initialPath={draft[browsingSide].path}
         onClose={() => setBrowsingSide(undefined)}

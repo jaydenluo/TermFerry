@@ -1,3 +1,4 @@
+import { frontDialog } from '../../components/PageDialog';
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -166,7 +167,7 @@ function TabStrip({ owners, enabled, onActivate, onToggleMaximize }: {
     if (!enabled || !tabs.length) return;
     function shortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.repeat ||
-          (!event.metaKey && !event.ctrlKey) || document.querySelector('dialog[open]')) return;
+          (!event.metaKey && !event.ctrlKey) || frontDialog()) return;
       if (event.key === 'Tab') {
         event.preventDefault();
         const index = active ? tabs.indexOf(active) : event.shiftKey ? 0 : -1;

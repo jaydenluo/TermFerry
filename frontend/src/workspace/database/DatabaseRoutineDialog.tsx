@@ -1,3 +1,4 @@
+import PageDialog from '../../components/PageDialog';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { CancelDatabaseRequest, ExecuteDatabaseRoutine } from '../../../wailsjs/go/main/App';
 import { service } from '../../../wailsjs/go/models';
@@ -34,7 +35,6 @@ export default function DatabaseRoutineDialog({ action, target, signature, info,
   workspaceId: string; onClose(): void; onChanged(createdName?: string): void;
 }) {
   const id = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef<string>();
   const toast = useToast();
   const create = action === 'create';
@@ -56,10 +56,7 @@ export default function DatabaseRoutineDialog({ action, target, signature, info,
   const [discard, setDiscard] = useState(false);
   const modified = action === 'edit' ? ddl !== info?.ddl : create && !!(name || params.length || ddl);
   useLayoutEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
     return () => {
-      element.close();
       const request = pending.current;
       pending.current = undefined;
       if (request) void CancelDatabaseRequest(workspaceId, request).catch(() => {});
@@ -114,7 +111,7 @@ export default function DatabaseRoutineDialog({ action, target, signature, info,
   }
   const valid = designer ? name.trim() && (proc || hasOutput(params) || returns.trim()) && params.every(p => p.type.trim())
     : create || action === 'edit' ? ddl.trim() && (create || modified) : true;
-  return <dialog className="file-action-dialog db-routine-dialog" data-action={action} ref={dialog} aria-labelledby={id}
+  return <PageDialog className="file-action-dialog db-routine-dialog" data-action={action} aria-labelledby={id}
     onCancel={e => { e.preventDefault(); close(); }}>
     <header className="modal-head"><strong className="modal-title" id={id}>{title}</strong>
       <span>{[target.database, target.schema !== target.database && target.schema, !create && signature].filter(Boolean).join(' / ')}</span>
@@ -184,5 +181,5 @@ export default function DatabaseRoutineDialog({ action, target, signature, info,
         </>}
       </footer>
     </form>
-  </dialog>;
+  </PageDialog>;
 }

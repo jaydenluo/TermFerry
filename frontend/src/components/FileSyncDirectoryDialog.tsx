@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import PageDialog from './PageDialog';
+import { useEffect, useId, useState } from 'react';
 import { OpenFileSyncBrowser } from '../../wailsjs/go/main/App';
 import { Workspace } from '../api';
 import { diagnostic, t } from '../i18n';
@@ -11,7 +12,6 @@ export default function FileSyncDirectoryDialog({ server, initialPath, onClose, 
   onClose(): void;
   onSelect(path: string): void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const { begin, stop, challenge, answer } = useConnectionChallenge();
   const [connection, setConnection] = useState<WorkspaceInfo>();
@@ -19,12 +19,6 @@ export default function FileSyncDirectoryDialog({ server, initialPath, onClose, 
   const [listing, setListing] = useState<{ path: string; entries: RemoteEntry[] }>();
   const [pending, setPending] = useState(true);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -105,7 +99,7 @@ export default function FileSyncDirectoryDialog({ server, initialPath, onClose, 
   const parent = listing?.path.replace(/\/+$/, '').replace(/\/[^/]*$/, '') || '/';
 
   return (
-    <dialog ref={dialog} className="file-action-dialog sync-directory-dialog" aria-labelledby={titleId}
+    <PageDialog className="file-action-dialog sync-directory-dialog" aria-labelledby={titleId}
       onCancel={(event) => { event.preventDefault(); onClose(); }}>
       <header className="modal-head"><h2 className="modal-title" id={titleId}>{t("浏览远程目录")}</h2></header>
       <div className="modal-body">
@@ -145,6 +139,6 @@ export default function FileSyncDirectoryDialog({ server, initialPath, onClose, 
             onClick={() => { if (listing) onSelect(listing.path); }}>{t("选择当前目录")}</button>}
         </footer>
       </div>
-    </dialog>
+    </PageDialog>
   );
 }

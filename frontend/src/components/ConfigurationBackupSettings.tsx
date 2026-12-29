@@ -1,3 +1,4 @@
+import PageDialog from './PageDialog';
 import React, { useRef, useState } from 'react';
 import {
   GetConfigurationBackup, ImportConfigurationSections, PickLocalFile, PickSavePath,
@@ -117,7 +118,6 @@ function mergeFavorites(serverIds: Record<string, string>, favorites: LocalConfi
 }
 
 export default function ConfigurationBackupSettings({ commandLibrary, onCommandLibraryChange, onImported }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Preview>();
@@ -141,10 +141,6 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
     setError('');
     setIncludePasswords(true);
   }
-
-  React.useEffect(() => {
-    if ((mode || preview) && dialog.current && !dialog.current.open) dialog.current.showModal();
-  }, [mode, preview]);
 
   async function run(action: () => Promise<void>) {
     if (inFlight.current) return;
@@ -247,7 +243,7 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
       {!preview && !mode && error && <p className="settings-save-error" role="alert">{error}</p>}
       {status && <p className="tone-ok" role="status">{status}</p>}
       {mode && (
-        <dialog ref={dialog} className="file-action-dialog configuration-backup-dialog" aria-labelledby="backup-title"
+        <PageDialog className="file-action-dialog configuration-backup-dialog" aria-labelledby="backup-title"
           onCancel={(event) => { event.preventDefault(); if (!busy) resetDialog(); }}>
           <header className="modal-head"><h2 id="backup-title">{mode === 'export' ? t("导出配置备份") : t("解锁配置备份")}</h2></header>
           <form className="modal-body backup-passphrase" onSubmit={(event) => {
@@ -282,10 +278,10 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
               </button>
             </footer>
           </form>
-        </dialog>
+        </PageDialog>
       )}
       {preview && (
-        <dialog ref={dialog} className="file-action-dialog configuration-backup-dialog" aria-labelledby="configuration-preview-title"
+        <PageDialog className="file-action-dialog configuration-backup-dialog" aria-labelledby="configuration-preview-title"
           onCancel={(event) => { event.preventDefault(); if (!busy) resetDialog(); }}>
           <header className="modal-head"><h2 id="configuration-preview-title">{t("预览配置备份")}</h2></header>
           <div className="modal-body">
@@ -328,7 +324,7 @@ export default function ConfigurationBackupSettings({ commandLibrary, onCommandL
               <button type="button" className={replace ? "btn btn-danger" : "btn btn-primary"} disabled={busy || !Object.values(sections).some(Boolean)} onClick={() => void run(() => importBackup(preview))}>{replace ? t("确认替换并导入") : t("确认导入")}</button>
             </footer>
           </div>
-        </dialog>
+        </PageDialog>
       )}
     </section>
   );

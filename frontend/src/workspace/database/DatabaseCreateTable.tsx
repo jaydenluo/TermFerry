@@ -1,3 +1,4 @@
+import PageDialog from '../../components/PageDialog';
 import Dropdown from '../../components/Dropdown';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { CancelDatabaseRequest, CreateDatabaseTable } from '../../../wailsjs/go/main/App';
@@ -11,7 +12,6 @@ export default function DatabaseCreateTable({ workspaceId, target, onClose, onCr
   onClose(): void; onCreated(table: TableTarget): void;
 }) {
   const title = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef<string>();
   const [busy, setBusy] = useState(false);
   const [table, setTable] = useState('');
@@ -21,10 +21,7 @@ export default function DatabaseCreateTable({ workspaceId, target, onClose, onCr
   const [plan, setPlan] = useState<service.DatabaseCreateTablePlan>();
   const [error, setError] = useState('');
   useLayoutEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
     return () => {
-      element?.close();
       const id = pending.current;
       pending.current = undefined;
       if (id) void CancelDatabaseRequest(workspaceId, id).catch(() => {});
@@ -59,7 +56,7 @@ export default function DatabaseCreateTable({ workspaceId, target, onClose, onCr
       if (pending.current === id) { pending.current = undefined; setBusy(false); }
     }
   }
-  return <dialog className="file-action-dialog db-create-table" ref={dialog} aria-labelledby={title}
+  return <PageDialog className="file-action-dialog db-create-table" aria-labelledby={title}
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <header className="modal-head"><strong className="modal-title" id={title}>{t('新建表')} · {[target.database,
       target.database !== target.schema && target.schema].filter(Boolean).join(' / ')}</strong></header>
@@ -107,5 +104,5 @@ export default function DatabaseCreateTable({ workspaceId, target, onClose, onCr
         {plan && <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run(true)}>{t('确认建表')}</button>}
       </footer>
     </form>
-  </dialog>;
+  </PageDialog>;
 }

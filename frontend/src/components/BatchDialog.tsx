@@ -1,6 +1,7 @@
+import PageDialog from './PageDialog';
 import { diagnostic, t } from '../i18n';
 import Dropdown from './Dropdown';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import type { Key, ServerWithKeys } from '../types';
 
 const OPERATIONS = [
@@ -18,7 +19,6 @@ export default function BatchDialog({ servers, keys, initialSelection, onClose, 
   onClose(): void;
   onRun(kind: BatchAction, serverIds: string[], keyId: string, disablePassword: boolean): Promise<void>;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const submitting = useRef(false);
   const [kind, setKind] = useState<BatchAction>('check');
   const [checked, setChecked] = useState(initialSelection);
@@ -38,12 +38,6 @@ export default function BatchDialog({ servers, keys, initialSelection, onClose, 
   const canRun = selectedIds.length > 0 && (!needsKey || keys.some((key) => key.id === keyId));
   const actionLabel = OPERATIONS.find((operation) => operation.value === kind)?.label;
 
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
-
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (!canRun || submitting.current) return;
@@ -61,8 +55,7 @@ export default function BatchDialog({ servers, keys, initialSelection, onClose, 
   }
 
   return (
-    <dialog
-      ref={dialog}
+    <PageDialog
       className="modal batch-dialog"
       aria-labelledby="batch-title"
       onCancel={(event) => {
@@ -146,6 +139,6 @@ export default function BatchDialog({ servers, keys, initialSelection, onClose, 
           </button>
         </footer>
       </form>
-    </dialog>
+    </PageDialog>
   );
 }
